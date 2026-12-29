@@ -1,6 +1,22 @@
 # Aorta
 
-Aorta is a keyboard launcher for Windows, written in Blood. It searches installed applications and files, and evaluates calculator expressions, unit conversions and currency conversions.
+Aorta is a keyboard launcher for Windows, written in Blood. It searches installed applications and files, searches the web, and evaluates calculator expressions, unit conversions and currency conversions. The global shortcut can be changed in settings.
+
+## Install
+
+Download `AortaSetup.exe` from https://github.com/0xmefju/aorta-app/releases/latest, or run in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/0xmefju/aorta-app/main/installer/install.ps1 | iex
+```
+
+Or in Command Prompt:
+
+```bat
+powershell -NoProfile -Command "irm https://raw.githubusercontent.com/0xmefju/aorta-app/main/installer/install.ps1 | iex"
+```
+
+Aorta installs per user without admin rights. The install command starts Aorta when it is done. The installer is not code-signed, so SmartScreen may warn.
 
 ## Building
 

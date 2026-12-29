@@ -577,12 +577,12 @@ fn round_box(g: u64, argb: u32, x: i32, y: i32, w: i32, h: i32, radius: i32) nee
     if w <= 0 || h <= 0 { return }
     let brush: [u64; 1] = [0]
     let _ = Win.plus_brush(argb, mut brush)
-    if radius <= 0 {
+    let r = if radius <= 0 { 0 } else { std.num.min(radius, std.num.min(w, h) / 2) }
+    if r <= 0 {
         let _ = Win.plus_rect(g, brush[0], x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32())
     } else {
         let path: [u64; 1] = [0]
         let _ = Win.plus_path(0, mut path)
-        let r = std.num.min(radius, std.num.min(w, h) / 2)
         let d = (r * 2).to_f32()
         let left = x.to_f32()
         let top = y.to_f32()
@@ -1013,6 +1013,7 @@ fn heading_text(code: u8) -> str {
         1 => "Apps",
         2 => "Files",
         3 => "Folders",
+        4 => "Web",
         _ => "",
     }
 }
@@ -1035,8 +1036,13 @@ priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Pla
         }
     }
     let size = icon_size(l)
-    if u.icons.get_view(hit.target) is .Some(bitmap) {
-        if bitmap != 0 { draw_icon(dc, bitmap, px(l, 30), top + (h - size) / 2, size) }
+    if hit.kind == .Web {
+        let icon_col = if glass != .Off { G_DIM } else if selected { C_MAIN_NAME_SEL } else { C_SEARCH_ICON }
+        magnifier(g, px(l, 30).to_f32(), (top + (h - size) / 2).to_f32(), size.to_f32(), pxf(l, 1.425), icon_col)
+    } else {
+        if u.icons.get_view(hit.target) is .Some(bitmap) {
+            if bitmap != 0 { draw_icon(dc, bitmap, px(l, 30), top + (h - size) / 2, size) }
+        }
     }
     let base = if glass != .Off { G_TEXT } else if selected { C_MAIN_NAME_SEL } else { C_MAIN_NAME }
     let hl = if glass != .Off {
@@ -1045,8 +1051,7 @@ priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Pla
         if selected { c.main_hl_sel } else { c.main_hl }
     }
     let font = if selected { l.main_name_sel } else { l.main_name }
-    let marks = highlights(u.query, hit.name)
-    draw_name(dc, l, font, base, hl, hit.name, marks, px(l, 60), top, h, px(l, 300))
+    let marks: Vec<Mark> = if hit.kind == .Web { [] } else { highlights(u.query, hit.name) }
     let text = if hit.kind == .App { "Application" } else { hit.detail }
     let colour = if glass != .Off {
         if selected { G_PATH_SEL } else { G_DIM }
@@ -1057,7 +1062,17 @@ priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Pla
     } else {
         C_MAIN_PATH
     }
-    write(dc, l.main_path, colour, text, px(l, 312), top, px(l, 690), top + h, PATH_LEFT)
+    if hit.kind == .Web {
+        let left = px(l, 60)
+        let right = px(l, 690)
+        let meta_w = std.num.min(text_width(dc, l.main_path, text), (right - left) * 3 / 5)
+        let meta_x = right - meta_w
+        draw_name(dc, l, font, base, hl, hit.name, marks, left, top, h, meta_x - px(l, 16))
+        write(dc, l.main_path, colour, text, meta_x, top, right, top + h, PATH_RIGHT)
+    } else {
+        draw_name(dc, l, font, base, hl, hit.name, marks, px(l, 60), top, h, px(l, 300))
+        write(dc, l.main_path, colour, text, px(l, 312), top, px(l, 690), top + h, PATH_LEFT)
+    }
 }
 
 priv fn paint_compact_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Placed, hit: Hit, selected: bool, glass: Glass) needs { Win } {
@@ -1080,7 +1095,7 @@ priv fn paint_compact_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: 
         if selected { c.compact_hl_sel } else { c.compact_hl }
     }
     let font = if selected { l.compact_name_sel } else { l.compact_name }
-    let marks = highlights(u.query, hit.name)
+    let marks: Vec<Mark> = if hit.kind == .Web { [] } else { highlights(u.query, hit.name) }
     draw_name(dc, l, font, base, hl, hit.name, marks, left, top, h, meta_x - px(l, 16))
     let meta_col = if glass != .Off {
         if selected { G_PATH_SEL } else { G_PLACEHOLDER }
@@ -1538,6 +1553,34 @@ fn paint_glass_segments(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours
     }
 }
 
+/// Right-aligned clickable shortcut box, styled like the glass segmented control.
+fn paint_shortcut_box(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, u: Ui, glass: Glass) needs { Win } {
+    let r = settings_shortcut_box()
+    let x = px(l, r.x)
+    let y = px(l, r.y)
+    let w = px(l, r.w)
+    let h = px(l, r.h)
+    let radius = px(l, 6)
+    let font = if theme == .Main { l.main_heading } else { l.compact_label }
+    if u.recording {
+        round_box(g, c.base, x, y, w, h, radius)
+        write(dc, font, C_MAIN_BG, "Press keys…", x, y, x + w, y + h, CENTRE)
+        return
+    }
+    if glass != .Off {
+        round_box(g, G_PANEL_CARD, x, y, w, h, radius)
+        glass_outline(g, glass, x, y, w, h, radius, px(l, 1))
+    } else {
+        let border = if theme == .Main { C_ST_BORDER } else { C_ST_BORDER_COMPACT }
+        round_box(g, border, x, y, w, h, radius)
+        let bi = px(l, 1)
+        round_box(g, C_ST_OPT_BG, x + bi, y + bi, w - bi * 2, h - bi * 2, std.num.max(0, radius - bi))
+    }
+    let col = if glass != .Off { G_DIM } else if theme == .Main { C_ST_OPT_INK } else { C_ST_OPT_INK_COMPACT }
+    let label = format_shortcut(u.shortcut)
+    write(dc, font, col, label, x, y, x + w, y + h, CENTRE)
+}
+
 fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
     let theme = u.theme
     let c = accent_colours(u.accent)
@@ -1605,7 +1648,7 @@ fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
         let thumb_w = w - px(l, 20)
         let thumb_h = (thumb_w * 500 + 360) / 720
         let thumb_x = x + px(l, 10)
-        let thumb_y = y + px(l, 10)
+        let thumb_y = y + px(l, 8)
         let thumb_r = if theme == .Main { px(l, 8) } else { px(l, 5) }
         round_box(g, if i == 0 { C_MAIN_BG } else { C_COMPACT_BG }, thumb_x, thumb_y, thumb_w, thumb_h, thumb_r)
         if i == 0 {
@@ -1614,7 +1657,7 @@ fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
             paint_thumb_compact(g, thumb_x, thumb_y, thumb_w, thumb_h, c)
         }
         let foot_top = thumb_y + thumb_h
-        let foot_h = h - px(l, 20) - thumb_h
+        let foot_h = h - px(l, 16) - thumb_h
         let name_x = x + px(l, 16)
         let radio = px(l, 16)
         let radio_x = x + w - px(l, 16) - radio
@@ -1678,6 +1721,12 @@ fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
     let secondary_y = px(l, settings_glass_secondary_y())
     let secondary_col = if glass != .Off { G_DIM } else if theme == .Main { C_ST_LABEL } else { C_ST_LABEL_COMPACT }
     write(dc, l.small, secondary_col, glass_description(u.glass), left + px(l, 12), secondary_y, px(l, 690), secondary_y + px(l, 16), LEFT)
+    let shortcut_y = px(l, settings_shortcut_y())
+    paint_section_heading(dc, g, l, theme, c, "Shortcut", "", left, shortcut_y, heading_h, u.section == .Shortcut, glass)
+    paint_shortcut_box(dc, g, l, theme, c, u, glass)
+    let shortcut_secondary_y = px(l, settings_shortcut_secondary_y())
+    let shortcut_hint = if u.recording { "Esc to cancel" } else { "Space or click to change" }
+    write(dc, l.small, secondary_col, shortcut_hint, left + px(l, 12), shortcut_secondary_y, px(l, 690), shortcut_secondary_y + px(l, 16), LEFT)
     if theme == .Main {
         let top = px(l, 455)
         let h = px(l, 36)

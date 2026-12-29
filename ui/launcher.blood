@@ -27,6 +27,11 @@ pub struct Ui {
     settings: bool
     glass: Glass
     saved_glass: Glass
+    /// The shortcut being previewed or applied in settings.
+    shortcut: Shortcut
+    saved_shortcut: Shortcut
+    /// True while the Shortcut box waits for keys.
+    recording: bool
     /// Raw pointer to the boxed GlassCache, or zero in timing runs.
     glass_cache: u64
     /// Zero marks an icon that was asked for or does not exist.
@@ -120,7 +125,7 @@ fn has_enter(u: Ui) -> bool {
 fn has_folder_hint(u: Ui) -> bool {
     if u.card is .Some(_) { return false }
     match u.pick {
-        .Hit(i) => i < u.hits.len() && u.hits[i].kind != .App,
+        .Hit(i) => i < u.hits.len() && (u.hits[i].kind == .File || u.hits[i].kind == .Folder),
         _ => false,
     }
 }
@@ -284,8 +289,73 @@ fn set_section(mut u: Ui, section: SettingsSection) needs { Win } {
     redraw(u)
 }
 
-/// Put both settings back to what was last saved.
+/// End recording and re-claim the saved shortcut on hotkey id 1.
+fn end_recording(mut u: Ui) needs { Win } {
+    if u.recording {
+        u.recording = false
+        let _ = claim_hotkey(u.window, u.saved_shortcut)
+    }
+}
+
+/// Put the shortcut preview back to what is saved and restore hotkey id 1.
+fn reset_shortcut_preview(mut u: Ui) needs { Win } {
+    u.shortcut = u.saved_shortcut
+    end_recording(mut u)
+}
+
+/// Unregister id 1 so the user can press the current shortcut while recording.
+fn start_recording(mut u: Ui) needs { Win } {
+    if u.recording { return }
+    u.recording = true
+    let _ = Win.drop_hotkey(u.window, 1)
+    u.status = u.idle_status.clone()
+    redraw(u)
+}
+
+fn cancel_recording(mut u: Ui) needs { Win } {
+    reset_shortcut_preview(mut u)
+    u.status = u.idle_status.clone()
+    redraw(u)
+}
+
+/// Modifier state read from Windows at the moment a recording key arrives.
+fn current_mods() -> u32 needs { Win } {
+    let mods: u32 = 0
+    if Win.key_state(0x11) < 0 { mods |= MOD_CTRL }
+    if Win.key_state(0x12) < 0 { mods |= MOD_ALT }
+    if Win.key_state(0x10) < 0 { mods |= MOD_SHIFT }
+    if Win.key_state(0x5B) < 0 || Win.key_state(0x5C) < 0 { mods |= MOD_WIN }
+    mods
+}
+
+/// One key press while recording; modifiers are passed in so it is testable without key state.
+fn on_record_key(mut u: Ui, key: u32, mods: u32) needs { Win } {
+    match key_action(key, mods) {
+        .Ignore => {}
+        .Cancel => cancel_recording(mut u),
+        .Invalid => {
+            u.status = "Use Ctrl, Alt or Win with a key"
+            redraw(u)
+        }
+        .Candidate(s) => {
+            if Win.hotkey(u.window, 2, MOD_NOREPEAT | s.mods, s.key) != 0 {
+                let _ = Win.drop_hotkey(u.window, 2)
+                u.shortcut = s
+                u.status = u.idle_status.clone()
+                end_recording(mut u)
+                redraw(u)
+            } else {
+                u.status = "${format_shortcut(s)} is taken"
+                end_recording(mut u)
+                redraw(u)
+            }
+        }
+    }
+}
+
+/// Put all settings back to what was last saved.
 fn revert_settings(mut u: Ui) needs { Win, std.tasks.Tasks } {
+    reset_shortcut_preview(mut u)
     set_theme(mut u, u.saved_theme)
     set_accent(mut u, u.saved_accent)
     set_glass(mut u, u.saved_glass)
@@ -321,6 +391,7 @@ fn refresh(mut u: Ui, keep: bool, rates_jobs: std.sync.Channel<RateJob>) needs {
         }
     }
     let hits = search(q, u.apps, u.files, u.usage, now)
+    if web_hit(q) is .Some(web) { hits.push(web) }
     let arr = arrange(hits, u.theme)
     let new_cl = layout_of_card(card)
     let new_pick: Pick = .Hit(0)
@@ -419,6 +490,8 @@ fn open_launcher(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Ch
     if u.settings {
         u.settings = false
         revert_settings(mut u)
+    } else {
+        reset_shortcut_preview(mut u)
     }
     let _ = Win.show(u.edit, 5)
     clear_edit(u.edit)
@@ -434,6 +507,7 @@ fn open_launcher(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Ch
 
 /// Open the settings in the same popup, keeping the query for when we return.
 fn open_settings(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    reset_shortcut_preview(mut u)
     u.theme = u.saved_theme
     u.accent = u.saved_accent
     u.glass = u.saved_glass
@@ -453,6 +527,7 @@ fn open_settings(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Ch
 
 fn close_launcher(mut u: Ui) needs { Win } {
     stop_caret_timer(mut u)
+    reset_shortcut_preview(mut u)
     if u.settings {
         u.settings = false
         u.theme = u.saved_theme
@@ -591,7 +666,7 @@ fn act_hit(mut u: Ui, idx: u64, reveal: bool) needs { Win, Com, std.sys.Fs } {
         if hr >= 0 { u.com = true }
     }
     let hit = u.hits[idx]
-    if reveal && hit.kind == .App { return }
+    if reveal && hit.kind != .File && hit.kind != .Folder { return }
     let name = hit.name.clone()
     let target = hit.target.clone()
     // Hidden first: what opens has to get the focus.
@@ -609,9 +684,11 @@ fn act_hit(mut u: Ui, idx: u64, reveal: bool) needs { Win, Com, std.sys.Fs } {
         redraw(u)
         return
     }
-    note_use(mut u.usage, target, now_seconds())
-    // Losing the ranking is not worth interrupting the user, but it should not be silent.
-    try { save_usage(u.folder, u.usage)? } catch { std.sys.IoError { .. } => { u.idle_status = "Could not save usage to ${u.folder}" } }
+    if hit.kind != .Web {
+        note_use(mut u.usage, target, now_seconds())
+        // Losing the ranking is not worth interrupting the user, but it should not be silent.
+        try { save_usage(u.folder, u.usage)? } catch { std.sys.IoError { .. } => { u.idle_status = "Could not save usage to ${u.folder}" } }
+    }
 }
 
 /// Edit controls type a box for Ctrl+Backspace, so the word is removed here.
@@ -629,18 +706,43 @@ fn delete_word(edit: u64) needs { Win } {
     let _ = Win.send_text(edit, 0xC2, 1, wide(""))
 }
 
-/// Apply and save both settings, or revert both and leave the settings view.
+/// Apply and save all settings, or revert them and leave the settings view.
 fn leave_settings(mut u: Ui, apply: bool) needs { Win, std.sys.Fs, std.tasks.Tasks } {
     if apply {
+        end_recording(mut u)
+        let changed = false
+        let claimed_new: Shortcut = u.shortcut
+        if u.shortcut != u.saved_shortcut {
+            changed = true
+            let _ = Win.drop_hotkey(u.window, 1)
+            let claimed = claim_hotkey(u.window, u.shortcut)
+            if claimed is .Some(c) {
+                claimed_new = c
+                u.saved_shortcut = u.shortcut
+            } else {
+                let _ = claim_hotkey(u.window, u.saved_shortcut)
+                u.status = "${format_shortcut(u.shortcut)} is taken"
+                redraw(u)
+                return
+            }
+        }
         u.saved_theme = u.theme
         u.saved_accent = u.accent
         u.saved_glass = u.glass
-        let settings = Settings { theme: u.saved_theme, accent: u.saved_accent, glass: u.saved_glass }
+        let settings = Settings { theme: u.saved_theme, accent: u.saved_accent, glass: u.saved_glass, shortcut: u.saved_shortcut }
+        let save_ok = true
         try { save_settings(u.folder, settings)? } catch { std.sys.IoError { .. } => {
+            save_ok = false
             let msg = "Could not save settings to ${u.folder}"
             u.status = msg.clone()
             u.idle_status = msg
         } }
+        if save_ok && changed {
+            let tip = "Aorta · ${format_shortcut(claimed_new)}"
+            u.idle_status = tip.clone()
+            u.status = tip
+            tray(u.window, 1, u.idle_status)
+        }
     } else {
         revert_settings(mut u)
     }
@@ -669,6 +771,7 @@ fn preview_glass(mut u: Ui, glass: Glass) needs { Win, std.tasks.Tasks } {
 }
 
 fn on_settings_key(mut u: Ui, key: u64) -> bool needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    if u.recording { return true }
     let ctrl = Win.key_state(0x11) < 0
     if ctrl && key == 0xBC {
         leave_settings(mut u, false)
@@ -683,13 +786,19 @@ fn on_settings_key(mut u: Ui, key: u64) -> bool needs { Win, std.sys.Fs, std.tas
             .Theme => preview_theme(mut u, .Main),
             .Accent => preview_accent(mut u, accent_prev(u.accent)),
             .Glass => preview_glass(mut u, glass_prev(u.glass)),
+            .Shortcut => {}
         },
         0x27 => match u.section {
             .Theme => preview_theme(mut u, .Compact),
             .Accent => preview_accent(mut u, accent_next(u.accent)),
             .Glass => preview_glass(mut u, glass_next(u.glass)),
+            .Shortcut => {}
         },
-        0x20 => if u.section == .Glass { preview_glass(mut u, glass_cycle(u.glass)) },
+        0x20 => if u.section == .Glass {
+            preview_glass(mut u, glass_cycle(u.glass))
+        } else if u.section == .Shortcut {
+            start_recording(mut u)
+        },
         _ => {}
     }
     true
@@ -826,6 +935,7 @@ fn ask_icons(mut u: Ui, icons: std.sync.Channel<IconJob>) {
         for p in placed {
             match p.kind {
                 .Hit { index, heading } => {
+                    if u.hits[index].kind == .Web { continue }
                     let target = u.hits[index].target.clone()
                     if u.icons.contains(target) { continue }
                     u.icons.insert(target.clone(), 0)
@@ -838,7 +948,9 @@ fn ask_icons(mut u: Ui, icons: std.sync.Channel<IconJob>) {
     }
     let placed = layout(u.theme, arr.head, u.top)
     for p in placed {
-        let target = u.hits[arr.order[p.row]].target.clone()
+        let hit = u.hits[arr.order[p.row]]
+        if hit.kind == .Web { continue }
+        let target = hit.target.clone()
         if u.icons.contains(target) { continue }
         u.icons.insert(target.clone(), 0)
         let _ = icons.send(IconJob { target: move target, size })
@@ -898,6 +1010,10 @@ fn scaled_rect(l: Look, r: Rect) -> Rect {
 }
 
 fn click_settings(mut u: Ui, x: i32, y: i32) needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    if u.recording {
+        cancel_recording(mut u)
+        return
+    }
     if inside(scaled_rect(u.look, settings_back(u.theme)), x, y) {
         leave_settings(mut u, false)
         return
@@ -927,6 +1043,15 @@ fn click_settings(mut u: Ui, x: i32, y: i32) needs { Win, std.sys.Fs, std.tasks.
         set_section(mut u, .Glass)
         return
     }
+    if inside(scaled_rect(u.look, settings_shortcut_box()), x, y) {
+        set_section(mut u, .Shortcut)
+        start_recording(mut u)
+        return
+    }
+    if inside(scaled_rect(u.look, settings_shortcut_row(u.theme)), x, y) {
+        set_section(mut u, .Shortcut)
+        return
+    }
 }
 
 /// Handle one message. False ends the program.
@@ -936,6 +1061,14 @@ fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.
     // A pointer position is two signed 16-bit halves, already in device pixels.
     let mx = (m[3] & 0xFFFF).to_u16().to_i16().to_i32()
     let my = ((m[3] >> 16) & 0xFFFF).to_u16().to_i16().to_i32()
+    // While recording, the shortcut keys belong to Aorta alone: no translate or dispatch.
+    if u.settings && u.recording &&
+        (what == 0x100 || what == 0x104 || what == 0x101 || what == 0x105) {
+        if what == 0x100 || what == 0x104 {
+            on_record_key(mut u, m[2].to_u32(), current_mods())
+        }
+        return true
+    }
     match what {
         0x312 => if visible { close_launcher(mut u) } else { open_launcher(mut u, jobs, rates_jobs) }
         APP_SHOW => open_launcher(mut u, jobs, rates_jobs)
@@ -985,11 +1118,16 @@ fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.
             } else { let _ = Win.dispatch(m) }
         }
         _ => {
-            if what == 0x100 {
-                if u.settings {
+            if u.settings {
+                if what == 0x100 {
+                    let repeat = (m[3] & (1u64 << 30)) != 0
+                    if repeat && (m[2] == 0x20 || m[2] == 0x0D) { return true }
                     let _ = on_settings_key(mut u, m[2])
                     return true
                 }
+                if what == 0x104 && (m[3] & (1u64 << 30)) != 0 { return true }
+            }
+            if what == 0x100 {
                 if on_key(mut u, m[2], jobs, rates_jobs) { return true }
             }
             let _ = Win.translate(m)
@@ -1015,15 +1153,18 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
     let font = load_bundled_font()
     let window = create_window()
     let edit = create_edit(window)
-    let idle = if claim_hotkey(window) is .Some(name) { "Aorta · $name" } else { "Aorta · Alt+Space is taken, open from the tray" }
-    tray(window, 0, idle)
     let folder = data_folder()
     let index_folder = folder.clone()
     let rates_folder = folder.clone()
+    let saved = load_settings(folder)
+    let idle = match claim_hotkey(window, saved.shortcut) {
+        .Some(c) => "Aorta · ${format_shortcut(c)}",
+        .None => "Aorta · ${format_shortcut(saved.shortcut)} is taken, open from the tray",
+    }
+    tray(window, 0, idle)
     let locale = user_locale()
     let usage = load_usage(folder)
     let apps = load_apps(folder)
-    let saved = load_settings(folder)
     set_theme_data(window, saved.theme, saved.accent, saved.glass)
     let glass_cache = glass_cache_create(window)
     let start_dpi = if hidden { place_window(window) } else { 96 }
@@ -1032,7 +1173,8 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
         hits: [], pick: .Hit(0), top: 0, card: .None, rates: .Missing, rates_loaded: false, rates_loading: false, rates_retry_at: 0,
         locale, query: "", theme: saved.theme, saved_theme: saved.theme,
         accent: saved.accent, saved_accent: saved.accent, section: .Theme, settings: false,
-        glass: saved.glass, saved_glass: saved.glass, glass_cache,
+        glass: saved.glass, saved_glass: saved.glass,
+        shortcut: saved.shortcut, saved_shortcut: saved.shortcut, recording: false, glass_cache,
         icons: Map.new(), ready: false, status: idle.clone(), idle_status: move idle, indexed_at: 0, index_pending: false, app_news: 0, caret_timer: 0,
     }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
@@ -1072,6 +1214,7 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
             if Win.next_message(mut m, 0, 0, 0) <= 0 { break }
             if !on_message(mut u, m, jobs, icons, rates_jobs, news) { break }
         }
+        reset_shortcut_preview(mut u)
         tray(window, 2, "")
         rates_cancel.store(1u64, std.sync.Ordering.AcqRel)
         let active = rates_handle.load(std.sync.Ordering.Acquire)

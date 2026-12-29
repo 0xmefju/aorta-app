@@ -223,14 +223,18 @@ fn on_edit_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
 
 priv fn keep<T>(_v: T) {}
 
-/// Register the shortcut and return its name, or `.None` when other programs hold every choice.
-pub fn claim_hotkey(h: u64) -> Option<str> needs { Win } {
-    if Win.hotkey(h, 1, 0x4001, 0x20) != 0 { return .Some("Alt+Space") }
-    if Win.hotkey(h, 1, 0x4003, 0x20) != 0 { return .Some("Ctrl+Alt+Space") }
+/// Register shortcut id 1 with MOD_NOREPEAT and return what was claimed. The default Alt+Space
+/// falls back to Ctrl+Alt+Space when taken; a custom shortcut has no fallback.
+pub fn claim_hotkey(h: u64, wanted: Shortcut) -> Option<Shortcut> needs { Win } {
+    if Win.hotkey(h, 1, MOD_NOREPEAT | wanted.mods, wanted.key) != 0 { return .Some(wanted) }
+    if wanted == default_shortcut() {
+        let fallback = Shortcut { mods: MOD_CTRL | MOD_ALT, key: 0x20 }
+        if Win.hotkey(h, 1, MOD_NOREPEAT | fallback.mods, fallback.key) != 0 { return .Some(fallback) }
+    }
     .None
 }
 
-/// NIM_ADD is 0, NIM_DELETE is 2.
+/// NIM_ADD is 0, NIM_MODIFY is 1, NIM_DELETE is 2.
 pub fn tray(h: u64, what: u32, tip: str) needs { Win } {
     // NOTIFYICONDATAW is 976 bytes: size, window at 8, id 16, flags 20, callback 24, icon 32, tip 40.
     let d: [u16; 488] = [0; 488]

@@ -8,7 +8,7 @@ pub enum Theme { Main, Compact }
 pub enum Accent { Red, Orange, Yellow, Green, Teal, Blue, Purple, Pink }
 
 @derive(Copy, Eq, Show)
-pub enum SettingsSection { Theme, Accent, Glass }
+pub enum SettingsSection { Theme, Accent, Glass, Shortcut }
 
 /// Backdrop treatment behind the popup.
 @derive(Copy, Eq, Show)
@@ -229,16 +229,18 @@ pub fn accent_colours(a: Accent) -> AccentColours {
 }
 
 @derive(Copy, Eq, Show)
-pub struct Settings { theme: Theme, accent: Accent, glass: Glass }
+pub struct Settings { theme: Theme, accent: Accent, glass: Glass, shortcut: Shortcut }
 
 /// Parse each setting on its own so a missing or damaged line keeps the other settings.
 pub fn parse_settings(text: str) -> Settings {
     let theme: Theme = .Main
     let accent: Accent = .Red
     let glass: Glass = .Off
+    let shortcut: Shortcut = default_shortcut()
     let theme_set = false
     let accent_set = false
     let glass_set = false
+    let shortcut_set = false
     for line in text.lines() {
         let parts = line.trim().split("\t")
         if parts.len() != 2 { continue }
@@ -257,9 +259,14 @@ pub fn parse_settings(text: str) -> Settings {
                 glass = v
                 glass_set = true
             }
+        } else if !shortcut_set && parts[0] == "shortcut" {
+            if parse_shortcut(parts[1]) is .Some(v) {
+                shortcut = v
+                shortcut_set = true
+            }
         }
     }
-    Settings { theme, accent, glass }
+    Settings { theme, accent, glass, shortcut }
 }
 
 pub fn format_settings(s: Settings) -> str {
@@ -269,7 +276,8 @@ pub fn format_settings(s: Settings) -> str {
     }
     let accent_text = accent_name(s.accent)
     let glass_text = glass_name(s.glass)
-    "theme\t$theme_name\naccent\t$accent_text\nglass\t$glass_text\n"
+    let shortcut_text = format_shortcut(s.shortcut)
+    "theme\t$theme_name\naccent\t$accent_text\nglass\t$glass_text\nshortcut\t$shortcut_text\n"
 }
 
 pub fn load_settings(folder: str) -> Settings needs { std.sys.Fs } {

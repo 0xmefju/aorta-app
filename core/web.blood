@@ -1,0 +1,37 @@
+/// The web search row that sits at the end of the results. Pure.
+namespace aorta
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { 'A' + (v - 10) }
+}
+
+/// UTF-8 percent encoding that keeps only RFC 3986 unreserved characters unescaped.
+pub fn encode_query(s: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = s
+    for b in bytes {
+        let keep = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
+            (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~'
+        if keep {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 0x0F))
+        }
+    }
+    out
+}
+
+/// The last row of the results: a web search for the raw query, or none when it is blank.
+pub fn web_hit(query: str) -> Option<Hit> {
+    let q = query.trim()
+    if q.is_empty() { return .None }
+    .Some(Hit {
+        kind: .Web,
+        name: "Search the web for \"$q\"",
+        detail: "Google",
+        target: "https://www.google.com/search?q=${encode_query(q)}",
+        score: 0,
+    })
+}

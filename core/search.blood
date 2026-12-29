@@ -8,7 +8,7 @@ pub struct FileEntry { name_start: u32, name_end: u32, dir: u32, folder: bool }
 pub struct FileIndex { dirs: Vec<str>, entries: Vec<FileEntry>, names: Vec<u8> = [], sigs: Vec<u64> = [], packed: Vec<u8> = [], offsets: Vec<u32> = [] }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { App, File, Folder }
+pub enum Kind { App, File, Folder, Web }
 
 pub struct Hit { kind: Kind, name: str, detail: str, target: str, score: u32 }
 

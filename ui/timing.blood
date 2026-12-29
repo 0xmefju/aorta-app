@@ -121,7 +121,8 @@ fn startup(created: u64) -> Option<StartupStat> needs { Win, Com, std.sys.Fs, st
         hits: [], pick: .Hit(0), top: 0, card: .None, rates: .Missing, rates_loaded: false, rates_loading: false, rates_retry_at: 0,
         locale, query: "", theme: settings.theme, saved_theme: settings.theme,
         accent: settings.accent, saved_accent: settings.accent, section: .Theme, settings: false,
-        glass: settings.glass, saved_glass: settings.glass, glass_cache: 0,
+        glass: settings.glass, saved_glass: settings.glass,
+        shortcut: settings.shortcut, saved_shortcut: settings.shortcut, recording: false, glass_cache: 0,
         icons: Map.new(), ready: false, status: idle.clone(), idle_status: move idle, indexed_at: 0, index_pending: false, app_news: 0, caret_timer: 0,
     }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)

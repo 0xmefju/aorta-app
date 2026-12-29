@@ -61,7 +61,7 @@ fn heading_block() -> i32 { 17 + 2 }
 fn heading_gap() -> i32 { 8 }
 
 /// Displayed hit indices and, for Main, the heading code that precedes each group's first row.
-/// Heading codes: 1 Apps, 2 Files, 3 Folders, 0 none.
+/// Heading codes: 1 Apps, 2 Files, 3 Folders, 4 Web, 0 none.
 pub struct Arrangement { order: Vec<u64>, head: Vec<u8> }
 
 fn kind_code(kind: Kind) -> u8 {
@@ -69,15 +69,23 @@ fn kind_code(kind: Kind) -> u8 {
         .App => 1,
         .File => 2,
         .Folder => 3,
+        .Web => 4,
     }
 }
 
 /// Main groups by kind ordered by each group's best hit; Compact keeps plain score order.
+/// The web search row is always last: its own group in Main, the final row in Compact.
 pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
     let order: Vec<u64> = []
     let head: Vec<u8> = []
     if theme == .Compact {
         for i in 0..hits.len() {
+            if hits[i].kind == .Web { continue }
+            order.push(i)
+            head.push(0)
+        }
+        for i in 0..hits.len() {
+            if hits[i].kind != .Web { continue }
             order.push(i)
             head.push(0)
         }
@@ -87,6 +95,7 @@ pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
     let best: Vec<u32> = []
     let first: Vec<u64> = []
     for i in 0..hits.len() {
+        if hits[i].kind == .Web { continue }
         let code = kind_code(hits[i].kind)
         let at: u64 = 0
         let found = for j in 0..codes.len() {
@@ -138,6 +147,18 @@ pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
                 } else {
                     head.push(0)
                 }
+            }
+        }
+    }
+    let web_started = false
+    for i in 0..hits.len() {
+        if hits[i].kind == .Web {
+            order.push(i)
+            if !web_started {
+                head.push(4)
+                web_started = true
+            } else {
+                head.push(0)
             }
         }
     }
@@ -268,17 +289,17 @@ priv fn footer_hints(right: i32, settings_w: i32, open_w: i32, folder_w: i32, ha
 }
 
 /// Settings geometry at 96 DPI. Both themes share one vertical rhythm so the cards, accent row,
-/// glass row and footer keep even gaps at every scale.
-pub fn settings_heading_y() -> i32 { 100 }
+/// glass row, shortcut row and footer keep even gaps at every scale.
+pub fn settings_heading_y() -> i32 { 84 }
 pub fn settings_heading_height() -> i32 { 17 }
 fn settings_heading_gap() -> i32 { 10 }
 fn settings_section_gap() -> i32 { 18 }
 fn settings_swatch_gap() -> i32 { 10 }
 
-/// The theme cards shrank proportionally from 240x200 to make room for the glass row while
-/// keeping the 322:268 proportions and the 720:500 thumbnail ratio.
-const OPTION_WIDTH: i32 = 204
-const OPTION_HEIGHT: i32 = 170
+/// The theme cards are 168x140, keeping the 240:200 proportions and the 720:500 thumbnail
+/// ratio, and leaving room for the glass and shortcut rows above the footer.
+const OPTION_WIDTH: i32 = 168
+const OPTION_HEIGHT: i32 = 140
 const OPTION_GAP: i32 = 16
 const SWATCH_HIT: i32 = 40
 const SWATCH_GAP: i32 = 10
@@ -290,6 +311,8 @@ const GLASS_SEG_LIQUID: i32 = 64
 const GLASS_SEG_TOTAL: i32 = GLASS_SEG_OFF + GLASS_SEG_FROSTED + GLASS_SEG_LIQUID
 const GLASS_SECONDARY_GAP: i32 = 3
 const GLASS_SECONDARY_HEIGHT: i32 = 16
+const SHORTCUT_BOX_WIDTH: i32 = 270
+const SHORTCUT_BOX_HEIGHT: i32 = 22
 
 fn setting_left(theme: Theme) -> i32 {
     match theme {
@@ -361,6 +384,42 @@ pub fn settings_glass_segment(theme: Theme, index: u64) -> Rect {
     }
 }
 
+/// The Shortcut section sits below the glass row. The label row carries the clickable shortcut
+/// box on the right and the secondary line sits directly under it.
+pub fn settings_shortcut_y() -> i32 {
+    settings_glass_secondary_y() + GLASS_SECONDARY_HEIGHT + settings_section_gap()
+}
+
+pub fn settings_shortcut_secondary_y() -> i32 {
+    settings_shortcut_y() + settings_heading_height() + GLASS_SECONDARY_GAP
+}
+
+fn shortcut_box_offset() -> i32 {
+    (settings_heading_height() - SHORTCUT_BOX_HEIGHT) / 2
+}
+
+/// Right-aligned clickable shortcut box, right edge 690.
+pub fn settings_shortcut_box() -> Rect {
+    Rect {
+        x: 690 - SHORTCUT_BOX_WIDTH,
+        y: settings_shortcut_y() + shortcut_box_offset(),
+        w: SHORTCUT_BOX_WIDTH,
+        h: SHORTCUT_BOX_HEIGHT,
+    }
+}
+
+/// Hit rectangle of the whole shortcut row, clickable box included.
+pub fn settings_shortcut_row(theme: Theme) -> Rect {
+    let left = setting_left(theme)
+    let y = settings_shortcut_y() + shortcut_box_offset()
+    Rect {
+        x: left,
+        y,
+        w: 690 - left,
+        h: settings_shortcut_secondary_y() + GLASS_SECONDARY_HEIGHT - y,
+    }
+}
+
 pub fn settings_back(theme: Theme) -> Rect {
     match theme {
         .Main => Rect { x: 20, y: 12, w: 48, h: 54 },
@@ -368,12 +427,13 @@ pub fn settings_back(theme: Theme) -> Rect {
     }
 }
 
-/// Up and Down step through the three settings sections and stop at the ends.
+/// Up and Down step through the four settings sections and stop at the ends.
 pub fn section_prev(s: SettingsSection) -> SettingsSection {
     match s {
         .Theme => .Theme,
         .Accent => .Theme,
         .Glass => .Accent,
+        .Shortcut => .Glass,
     }
 }
 
@@ -381,7 +441,8 @@ pub fn section_next(s: SettingsSection) -> SettingsSection {
     match s {
         .Theme => .Accent,
         .Accent => .Glass,
-        .Glass => .Glass,
+        .Glass => .Shortcut,
+        .Shortcut => .Shortcut,
     }
 }
 
