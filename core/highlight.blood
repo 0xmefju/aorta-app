@@ -1,0 +1,125 @@
+/// Where the query matched inside the original name. Ranges are byte offsets in the UTF-8 name.
+namespace aorta
+
+@derive(Copy, Eq, Show)
+pub struct Mark { start: u64, end: u64 }
+
+fn char_bytes(c: std.text.Char) -> u64 {
+    let code: u32 = c
+    if code < 0x80 { 1 } else if code < 0x800 { 2 } else if code < 0x10000 { 3 } else { 4 }
+}
+
+/// Fold a trimmed name while remembering which original character produced every folded byte.
+fn fold_mapped(name: str) -> (str, Vec<u64>, Vec<u64>) {
+    let trimmed = name.trim()
+    let base = if trimmed.is_empty() { 0 } else { name.find(trimmed) ?? 0 }
+    let folded: str = ""
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let at = base
+    for c in trimmed.chars() {
+        let before = folded.len()
+        push_fold(mut folded, c)
+        let stop = at + char_bytes(c)
+        for _ in before..folded.len() {
+            starts.push(at)
+            ends.push(stop)
+        }
+        at = stop
+    }
+    (folded, starts, ends)
+}
+
+fn add_mark(mut marks: Vec<Mark>, starts: Vec<u64>, ends: Vec<u64>, from: u64, to: u64) {
+    if from >= to || from >= starts.len() { return }
+    let last = std.num.min(to, starts.len()) - 1
+    marks.push(Mark { start: starts[from], end: ends[last] })
+}
+
+/// Every non-overlapping occurrence of `needle` in `hay`, as folded byte ranges.
+fn add_occurrences(mut marks: Vec<Mark>, hay: str, needle: str, starts: Vec<u64>, ends: Vec<u64>) {
+    if needle.is_empty() { return }
+    let at: u64 = 0
+    while at + needle.len() <= hay.len() {
+        let found = hay.find_from(needle, at) ?? (hay.len() + 1)
+        if found > hay.len() { break }
+        add_mark(mut marks, starts, ends, found, found + needle.len())
+        at = found + needle.len()
+    }
+}
+
+fn merge_marks(mut marks: Vec<Mark>) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    let n = marks.len()
+    if n == 0 { return out }
+    for i in 1..n {
+        let key = Mark { start: marks[i].start, end: marks[i].end }
+        let j = i
+        while j > 0 {
+            let prev = Mark { start: marks[j - 1].start, end: marks[j - 1].end }
+            if prev.start < key.start || (prev.start == key.start && prev.end <= key.end) { break }
+            marks[j] = prev
+            j -= 1
+        }
+        marks[j] = key
+    }
+    for m in marks {
+        if !out.is_empty() && m.start <= out[out.len() - 1].end {
+            if m.end > out[out.len() - 1].end { out[out.len() - 1].end = m.end }
+        } else {
+            out.push(m)
+        }
+    }
+    out
+}
+
+/// The parts of `name` to paint in the highlight colour for `query`.
+/// Whole query first, then every word, then initials and loose letters as search matched them.
+pub fn highlights(query: str, name: str) -> Vec<Mark> {
+    let q = fold(query)
+    if q.is_empty() || name.is_empty() { return [] }
+    let (folded, starts, ends) = fold_mapped(name)
+    if folded.is_empty() { return [] }
+    let whole: Vec<Mark> = []
+    add_occurrences(mut whole, folded, q, starts, ends)
+    if !whole.is_empty() { return merge_marks(mut whole) }
+    let words: Vec<Mark> = []
+    let count: u64 = 0
+    let complete = for word in q.split(" ") {
+        if word.is_empty() { continue }
+        count += 1
+        let before = words.len()
+        add_occurrences(mut words, folded, word, starts, ends)
+        if words.len() == before { break false }
+    } else { true }
+    if complete && count > 1 { return merge_marks(mut words) }
+    if q.len() <= 1 { return [] }
+    let fb = std.bytes.of_str(folded)
+    let qb = std.bytes.of_str(q)
+    let fv = fb.view_of()
+    let qv = qb.view_of()
+    let loose: Vec<Mark> = []
+    if has_initials(fv, qv) {
+        let n: u64 = 0
+        for i in 0..fb.len() {
+            if n == qb.len() { break }
+            if (i == 0 || !is_word(fv[i - 1])) && fv[i] == qv[n] {
+                add_mark(mut loose, starts, ends, i, i + 1)
+                n += 1
+            }
+        }
+        return merge_marks(mut loose)
+    }
+    if q.len() > 2 && is_subsequence(fv, qv) {
+        let n: u64 = 0
+        for i in 0..fb.len() {
+            if n == qb.len() { break }
+            if fv[i] == qv[n] {
+                add_mark(mut loose, starts, ends, i, i + 1)
+                n += 1
+            }
+        }
+        return merge_marks(mut loose)
+    }
+    []
+}

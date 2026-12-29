@@ -1,0 +1,101 @@
+/// Slow work happens on background threads; the window thread only reads what they leave in `news`.
+namespace aorta
+
+@derive(Copy)
+pub enum Job { Index, Apps, Files }
+
+@derive(Copy)
+pub enum RateJob { Fetch }
+
+pub struct IconJob { target: str, size: u32 }
+
+pub enum News {
+    Apps { apps: Vec<App> }
+    Files { files: FileIndex }
+    Icon { target: str, bitmap: u64, size: u32 }
+    Rates { rates: Option<Rates> }
+}
+
+fn tell(news: std.sync.Channel<News>, window: u64, move what: News) needs { Win } {
+    let _ = news.send(move what)
+    let _ = Win.post(window, APP_NEWS, 0, 0)
+}
+
+fn send_apps(folder: str, news: std.sync.Channel<News>, window: u64, move apps: Vec<App>) needs { Win, std.sys.Fs } {
+    if !apps.is_empty() {
+        let _ = try { save_apps(folder, apps)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    tell(news, window, .Apps(move apps))
+}
+
+pub fn serve_index(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, window: u64, folder: str) needs { Win, Com, std.sys.Fs } {
+    let com = false
+    while true {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        match job {
+            .Files => {
+                let files = index_files(jobs)
+                if jobs.is_closed() { break }
+                tell(news, window, .Files(move files))
+            }
+            .Apps => {
+                if !com {
+                    let _ = Win.com_start(0, 2)
+                    com = true
+                }
+                let apps = installed_apps()
+                send_apps(folder, news, window, move apps)
+            }
+            .Index => {
+                if !com {
+                    let _ = Win.com_start(0, 2)
+                    com = true
+                }
+                let apps = installed_apps()
+                send_apps(folder, news, window, move apps)
+                let files = index_files(jobs)
+                if jobs.is_closed() { break }
+                tell(news, window, .Files(move files))
+            }
+        }
+    }
+    if com { Win.com_end() }
+}
+
+pub fn serve_icons(jobs: std.sync.Channel<IconJob>, news: std.sync.Channel<News>, window: u64) needs { Win, Com } {
+    let _ = Win.com_start(0, 0)
+    while true {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        if jobs.is_closed() { break }
+        let bitmap = load_icon(job.target, job.size)
+        tell(news, window, .Icon { target: job.target.clone(), bitmap, size: job.size })
+    }
+    Win.com_end()
+}
+
+/// Fetch exchange rates off the UI thread, parse them, cache them atomically and report back.
+pub fn serve_rates(jobs: std.sync.Channel<RateJob>, news: std.sync.Channel<News>, window: u64, folder: str, cancel: std.sync.Atomic<u64>, handle: std.sync.Atomic<u64>) needs { Win, std.sys.Fs } {
+    while true {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        if cancel.load(std.sync.Ordering.Acquire) != 0 { break }
+        match job {
+            .Fetch => {
+                let fetched = now_seconds()
+                let body = fetch_rates_body(cancel, handle)
+                if cancel.load(std.sync.Ordering.Acquire) != 0 { break }
+                let result: Option<Rates> = match body {
+                    .Some(text) => parse_rates_json(text, fetched),
+                    .None => .None,
+                }
+                if cancel.load(std.sync.Ordering.Acquire) != 0 { break }
+                match result {
+                    .Some(r) => {
+                        let _ = try { save_rates(folder, r)?; true } catch { std.sys.IoError { .. } => false }
+                        tell(news, window, .Rates { rates: .Some(r) })
+                    }
+                    .None => tell(news, window, .Rates { rates: .None }),
+                }
+            }
+        }
+    }
+}

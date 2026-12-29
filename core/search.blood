@@ -1,0 +1,534 @@
+/// Matching and ranking. Everything here is pure.
+namespace aorta
+
+pub struct App { id: str, name: str, folded: str, target: str = "", sig: u64 = 0 }
+
+pub struct FileEntry { name_start: u32, name_end: u32, dir: u32, folder: bool }
+
+pub struct FileIndex { dirs: Vec<str>, entries: Vec<FileEntry>, names: Vec<u8> = [], sigs: Vec<u64> = [], packed: Vec<u8> = [], offsets: Vec<u32> = [] }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { App, File, Folder }
+
+pub struct Hit { kind: Kind, name: str, detail: str, target: str, score: u32 }
+
+@derive(Copy)
+pub struct Use { count: u64, last: u64 }
+
+const APP_LIMIT: u64 = 30
+const FILE_LIMIT: u64 = 40
+const DAY: u64 = 86400
+/// An app goes before a file that matches one tier better, but not before an exact file name.
+const APP_LIFT: u32 = 200
+
+/// Append one character lower case and without accents, the way `fold` does.
+pub fn push_fold(mut out: str, c: std.text.Char) {
+    let l = std.text.lower_char(c)
+    let n: u32 = l
+    match n {
+        0xE0 | 0xE1 | 0xE2 | 0xE3 | 0xE4 | 0xE5 | 0x105 => out.push("a"),
+        0xE7 | 0x107 | 0x10D => out.push("c"),
+        0xE8 | 0xE9 | 0xEA | 0xEB | 0x119 | 0x11B => out.push("e"),
+        0xEC | 0xED | 0xEE | 0xEF => out.push("i"),
+        0x142 => out.push("l"),
+        0xF1 | 0x144 | 0x148 => out.push("n"),
+        0xF2 | 0xF3 | 0xF4 | 0xF5 | 0xF6 | 0xF8 => out.push("o"),
+        0x15B | 0x161 => out.push("s"),
+        0xF9 | 0xFA | 0xFB | 0xFC | 0x16F => out.push("u"),
+        0xFD | 0xFF => out.push("y"),
+        0x17A | 0x17C | 0x17E => out.push("z"),
+        _ => std.text.push_char(mut out, l),
+    }
+}
+
+fn is_trim_ascii(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 12 || b == 13 }
+
+/// Lower case without accents, so that "lodz" finds "Łódź".
+pub fn fold(s: str) -> str {
+    let b: [u8] = s
+    let n = b.len()
+    let start: u64 = 0
+    let end = n
+    while start < end && is_trim_ascii(b[start]) { start += 1 }
+    while end > start && is_trim_ascii(b[end - 1]) { end -= 1 }
+    let ascii = true
+    for i in start..end {
+        if b[i] >= 128 { ascii = false; break }
+    }
+    if ascii {
+        let out = std.text.with_capacity(end - start)
+        for i in start..end {
+            let c = b[i]
+            if c >= 'A' && c <= 'Z' { out.push_byte(c + 32) } else { out.push_byte(c) }
+        }
+        return out
+    }
+    let out: str = ""
+    for c in s.trim().chars() { push_fold(mut out, c) }
+    out
+}
+
+const MASK_BITS: u64 = 26
+const BLOOM_BITS: u64 = 38
+
+/// One bit for each adjacent byte pair, in the upper half of a signature.
+fn bigram_bit(a: u8, b: u8) -> u64 {
+    let x = (a.to_u64() << 8) | b.to_u64()
+    let h = std.u64.wrapping_mul(x, 0x9E3779B97F4A7C15u64)
+    let idx = ((h >> 32) * BLOOM_BITS) >> 32
+    1u64 << (MASK_BITS + idx)
+}
+
+/// Fold UTF-8 bytes into the packed index and return its letter mask and bigram bloom.
+fn fold_bytes_into(b: [u8], mut out: Vec<u8>) -> u64 {
+    let n = b.len()
+    let start: u64 = 0
+    let end = n
+    while start < end && is_trim_ascii(b[start]) { start += 1 }
+    while end > start && is_trim_ascii(b[end - 1]) { end -= 1 }
+    let ascii = true
+    for i in start..end {
+        if b[i] >= 128 { ascii = false; break }
+    }
+    let sig: u64 = 0
+    if ascii {
+        let prev: u8 = 0
+        let have = false
+        for i in start..end {
+            let raw = b[i]
+            let c = if raw >= 'A' && raw <= 'Z' { raw + 32 } else { raw }
+            if c >= 'a' && c <= 'z' { sig = sig | (1u64 << (c - 'a').to_u64()) }
+            if have { sig = sig | bigram_bit(prev, c) }
+            prev = c
+            have = true
+            out.push_byte(c)
+        }
+        return sig
+    }
+    let s = std.text.from_utf8_slice(b) ?? ""
+    let folded = fold(s)
+    let fb: [u8] = folded
+    let m = fb.len()
+    for i in 0..m {
+        let c = fb[i]
+        if c >= 'a' && c <= 'z' { sig = sig | (1u64 << (c - 'a').to_u64()) }
+        if i > 0 { sig = sig | bigram_bit(fb[i - 1], c) }
+        out.push_byte(c)
+    }
+    sig
+}
+
+/// Fold `s` into the packed index and return its letter mask and bigram bloom.
+fn fold_into(s: str, mut out: Vec<u8>) -> u64 {
+    let b: [u8] = s
+    fold_bytes_into(b, mut out)
+}
+
+/// The ASCII letters in a folded name, one bit each. A query letter missing here cannot match.
+fn name_mask(s: str) -> u64 {
+    let b: [u8] = s
+    let m: u64 = 0
+    for c in b {
+        if c >= 'a' && c <= 'z' { m = m | (1u64 << (c - 'a').to_u64()) }
+    }
+    m
+}
+
+fn add_word_bloom(b: [u8], start: u64, end: u64, mut m: u64) -> u64 {
+    if end >= start + 2 {
+        for j in start..end - 1 { m = m | bigram_bit(b[j], b[j + 1]) }
+    }
+    m
+}
+
+/// Every word must match somewhere, so its own adjacent pairs must all be in the name.
+fn query_bloom(q: str) -> u64 {
+    let b: [u8] = q
+    let n = b.len()
+    let m: u64 = 0
+    let start: u64 = 0
+    for i in 0..n {
+        if b[i] == 32 {
+            m = add_word_bloom(b, start, i, mut m)
+            start = i + 1
+        }
+    }
+    add_word_bloom(b, start, n, mut m)
+}
+
+/// Byte ranges of the non-empty space-separated query words, as start/end pairs.
+fn split_words(q: str) -> Vec<u64> {
+    let b: [u8] = q
+    let n = b.len()
+    let out: Vec<u64> = []
+    let start: u64 = 0
+    for i in 0..n {
+        if b[i] == 32 {
+            if i > start {
+                out.push(start)
+                out.push(i)
+            }
+            start = i + 1
+        }
+    }
+    if n > start {
+        out.push(start)
+        out.push(n)
+    }
+    out
+}
+
+fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 128 }
+
+/// How well `needle` sits in `hay`: 3 at the start, 2 at the start of a word, 1 inside, 0 nowhere.
+fn place_of(hay: [u8], needle: [u8]) -> u32 {
+    let hn = hay.len()
+    let nn = needle.len()
+    if nn == 0 || nn > hn { return 0 }
+    let first = needle[0]
+    let last = hn - nn
+    let best: u32 = 0
+    let pos: u64 = 0
+    while pos <= last {
+        let i = std.bytes.find_byte(hay, pos, last + 1, first)
+        if i > last { break }
+        let n: u64 = 1
+        while n < nn && hay[i + n] == needle[n] { n += 1 }
+        if n == nn {
+            if i == 0 { return 3 }
+            if !is_word(hay[i - 1]) { return 2 }
+            best = 1
+        }
+        pos = i + 1
+    }
+    best
+}
+
+/// "vsc" for "visual studio code".
+fn has_initials(hay: [u8], needle: [u8]) -> bool {
+    let n: u64 = 0
+    for i in 0..hay.len() {
+        if n == needle.len() { break }
+        if (i == 0 || !is_word(hay[i - 1])) && hay[i] == needle[n] { n += 1 }
+    }
+    n == needle.len()
+}
+
+fn is_subsequence(hay: [u8], needle: [u8]) -> bool {
+    let hn = hay.len()
+    let nn = needle.len()
+    let n: u64 = 0
+    let pos: u64 = 0
+    while n < nn {
+        let i = std.bytes.find_byte(hay, pos, hn, needle[n])
+        if i >= hn { return false }
+        pos = i + 1
+        n += 1
+    }
+    true
+}
+
+fn score_prepared(q: [u8], words: [u64], name: [u8], loose: bool) -> u32 {
+    let qlen = q.len()
+    let nlen = name.len()
+    if qlen == 0 || nlen == 0 { return 0 }
+    let shorter = 99 - std.num.min(nlen, 99).to_u32()
+    if nlen == qlen && std.bytes.eq(name, q) { return 1100 }
+    match place_of(name, q) {
+        3 => { return 900 + shorter }
+        2 => { return 800 + shorter }
+        1 => { return 500 + shorter }
+        _ => {}
+    }
+    if words.len() > 2 {
+        let count: u32 = 0
+        let sum: u32 = 0
+        let all = true
+        for k in 0..words.len() / 2 {
+            let p = place_of(name, q[words[k * 2]..words[k * 2 + 1]])
+            if p == 0 {
+                all = false
+                break
+            }
+            count += 1
+            sum += p
+        }
+        if all && count > 1 { return 400 + 100 * sum / count + shorter }
+    }
+    if loose && qlen > 1 {
+        if has_initials(name, q) { return 700 + shorter }
+        if qlen > 2 && is_subsequence(name, q) { return 100 + shorter }
+    }
+    0
+}
+
+/// Rank a folded name for a folded query; zero is no match. `loose` also takes initials and letters
+/// in order, which is right for a few hundred apps and noise for a hundred thousand files.
+pub fn score(query: str, name: str, loose: bool) -> u32 {
+    let qb: [u8] = query
+    let nb: [u8] = name
+    let space = false
+    for b in qb {
+        if b == 32 {
+            space = true
+            break
+        }
+    }
+    if !space {
+        let none: [u64] = []
+        return score_prepared(qb, none, nb, loose)
+    }
+    let words = split_words(query)
+    score_prepared(qb, words, nb, loose)
+}
+
+/// What opening something before is worth. It can lift a match by about one tier, never bury a
+/// better one for good.
+pub fn boost(u: Use, now: u64) -> u32 {
+    let age = if now > u.last { now - u.last } else { 0 }
+    let recent: u32 = if age < DAY { 40 } else if age < 7 * DAY { 20 } else { 0 }
+    std.num.min(u.count, 10).to_u32() * 8 + recent
+}
+
+fn boost_of(usage: Map<str, Use>, id: str, now: u64) -> u32 {
+    if usage.get_view(id) is .Some(u) { boost(u, now) } else { 0 }
+}
+
+/// Stable sort by `cmp`, keeping equal items in their order. Small lists merge u16 indices on
+/// the stack; larger ones merge two u32 index buffers and apply the permutation with swaps.
+fn stable_sort_by<T: ?Discard>(mut items: Vec<T>, cmp: |T, T| -> Ordering from { cmp }) {
+    let n = items.len()
+    if n < 2 { return }
+    if n <= 16 {
+        for i in 1..n {
+            let j = i
+            while j > 0 && cmp(items[j], items[j - 1]) == .Less {
+                items.swap(j, j - 1)
+                j -= 1
+            }
+        }
+        return
+    }
+    let ordered = true
+    for i in 1..n {
+        if cmp(items[i], items[i - 1]) == .Less {
+            ordered = false
+            break
+        }
+    }
+    if ordered { return }
+    if n <= 512 {
+        let src: [u16; 512] = [0; 512]
+        let dst: [u16; 512] = [0; 512]
+        for i in 0..n { src[i] = i.to_u16() }
+        let width = 1u64
+        while width < n {
+            let start = 0u64
+            while start < n {
+                let mid = std.num.min(start + width, n)
+                let end = std.num.min(start + width * 2, n)
+                let i = start
+                let j = mid
+                let k = start
+                while i < mid && j < end {
+                    if cmp(items[src[j].to_u64()], items[src[i].to_u64()]) == .Less {
+                        dst[k] = src[j]
+                        j += 1
+                    } else {
+                        dst[k] = src[i]
+                        i += 1
+                    }
+                    k += 1
+                }
+                while i < mid { dst[k] = src[i]; i += 1; k += 1 }
+                while j < end { dst[k] = src[j]; j += 1; k += 1 }
+                start = end
+            }
+            for i in 0..n { src[i] = dst[i] }
+            width = width * 2
+        }
+        let dest: [u16; 512] = [0; 512]
+        for k in 0..n { dest[src[k].to_u64()] = k.to_u16() }
+        for k in 0..n {
+            while dest[k].to_u64() != k {
+                let j = dest[k].to_u64()
+                items.swap(k, j)
+                let t = dest[k]
+                dest[k] = dest[j]
+                dest[j] = t
+            }
+        }
+        return
+    }
+    let src: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n { src.push(i.to_u32()) }
+    let dst: Vec<u32> = Vec.with_capacity(n)
+    let width = 1u64
+    while width < n {
+        let start = 0u64
+        while start < n {
+            let mid = std.num.min(start + width, n)
+            let end = std.num.min(start + width * 2, n)
+            let i = start
+            let j = mid
+            while i < mid && j < end {
+                if cmp(items[src[j].to_u64()], items[src[i].to_u64()]) == .Less {
+                    dst.push(src[j])
+                    j += 1
+                } else {
+                    dst.push(src[i])
+                    i += 1
+                }
+            }
+            while i < mid { dst.push(src[i]); i += 1 }
+            while j < end { dst.push(src[j]); j += 1 }
+            start = end
+        }
+        std.mem.swap(mut src, mut dst)
+        dst.clear()
+        width = width * 2
+    }
+    let dest: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    for k in 0..n { dest[src[k].to_u64()] = k.to_u32() }
+    for k in 0..n {
+        while dest[k].to_u64() != k {
+            let j = dest[k].to_u64()
+            items.swap(k, j)
+            dest.swap(k, j)
+        }
+    }
+}
+
+@derive(Copy)
+struct Ranked { at: u64, score: u32 }
+
+/// The best `limit` of a stream, kept in a heap whose root is the worst kept item.
+struct Best { items: Vec<Ranked>, limit: u64 }
+
+fn ranks_before(a: Ranked, b: Ranked) -> bool {
+    if a.score == b.score { a.at < b.at } else { a.score > b.score }
+}
+
+fn Best.floor(b: Best) -> u32 {
+    if b.items.len() < b.limit { 0 } else { b.items[0].score }
+}
+
+fn Best.add(mut b: Best, at: u64, score: u32) {
+    let cand = Ranked { at, score }
+    if b.items.len() < b.limit {
+        b.items.push(cand)
+        let mut_i = b.items.len() - 1
+        while mut_i > 0 {
+            let parent = (mut_i - 1) / 2
+            if !ranks_before(b.items[parent], b.items[mut_i]) { break }
+            b.items.swap(parent, mut_i)
+            mut_i = parent
+        }
+        return
+    }
+    if !ranks_before(cand, b.items[0]) { return }
+    b.items[0] = cand
+    let mut_i: u64 = 0
+    while true {
+        let left = mut_i * 2 + 1
+        if left >= b.items.len() { break }
+        let right = left + 1
+        let worse = if right < b.items.len() && ranks_before(b.items[left], b.items[right]) { right } else { left }
+        if !ranks_before(b.items[mut_i], b.items[worse]) { break }
+        b.items.swap(mut_i, worse)
+        mut_i = worse
+    }
+}
+
+fn Best.settle(mut b: Best) {
+    stable_sort_by(mut b.items, { x, y => if x.score == y.score { x.at.cmp(y.at) } else { y.score.cmp(x.score) } })
+}
+
+pub fn app_target(id: str) -> str { "shell:AppsFolder\\$id" }
+
+/// The rows to show. `apps` must be sorted by name: that order breaks ties.
+pub fn search(query: str, apps: Vec<App>, files: FileIndex, usage: Map<str, Use>, now: u64) -> Vec<Hit> {
+    let q = fold(query)
+    let qb: [u8] = q
+    let qlen = qb.len()
+    let space = false
+    for b in qb {
+        if b == 32 {
+            space = true
+            break
+        }
+    }
+    let words: Vec<u64> = if space { split_words(q) } else { [] }
+    let qmask = name_mask(q)
+    let hits: Vec<Hit> = []
+    let best = Best { items: [], limit: APP_LIMIT }
+    for i in 0..apps.len() {
+        let a = apps[i]
+        if qlen != 0 && a.sig != 0 && (a.sig & qmask) != qmask { continue }
+        // Every app is a match for nothing, and the ones in use go first.
+        let base = if qlen == 0 { 1 } else { score_prepared(qb, words, a.folded, true) }
+        if base > 0 {
+            let extra = if usage.is_empty() {
+                0
+            } else if a.target.is_empty() {
+                boost_of(usage, app_target(a.id), now)
+            } else {
+                boost_of(usage, a.target, now)
+            }
+            best.add(i, base + APP_LIFT + extra)
+        }
+    }
+    best.settle()
+    for r in best.items {
+        let a = apps[r.at]
+        let target: str = if a.target.is_empty() { app_target(a.id) } else { a.target.clone() }
+        hits.push(Hit { kind: .App, name: a.name.clone(), detail: "", target, score: r.score })
+    }
+    // One letter matches half of the disk.
+    if qlen < 2 { return hits }
+    if files.offsets.len() != files.entries.len() + 1 { return hits }
+    let need = qmask | query_bloom(q)
+    let use_sigs = files.sigs.len() == files.entries.len()
+    let packed_bytes: [u8] = files.packed
+    let name_bytes: [u8] = files.names
+    let found = Best { items: [], limit: FILE_LIMIT }
+    for i in 0..files.entries.len() {
+        if use_sigs && need != 0 && (files.sigs[i] & need) != need { continue }
+        let start = files.offsets[i].to_u64()
+        let end = files.offsets[i + 1].to_u64()
+        let flen = end - start
+        let floor = found.floor()
+        if floor != 0 {
+            let top = if flen == qlen { 1100u32 } else { 900 + 99 - std.num.min(flen, 99).to_u32() }
+            if top <= floor { continue }
+        }
+        let base = score_prepared(qb, words, packed_bytes[start..end], false)
+        if base > 0 { found.add(i, base) }
+    }
+    found.settle()
+    let shortcuts: Set<str> = Set.new()
+    let have_shortcuts = false
+    for r in found.items {
+        let e = files.entries[r.at]
+        let start = files.offsets[r.at].to_u64()
+        let end = files.offsets[r.at + 1].to_u64()
+        let shortcut = if end >= start + 4 && std.bytes.ends_with(packed_bytes[start..end], ".lnk") {
+            let stem: str = std.text.from_utf8_slice(packed_bytes[start..end - 4]) ?? ""
+            if !have_shortcuts {
+                for a in apps { let _ = shortcuts.insert(a.folded.clone()) }
+                have_shortcuts = true
+            }
+            shortcuts.contains(stem)
+        } else {
+            false
+        }
+        if shortcut { continue }
+        let dir = files.dirs[e.dir.to_u64()]
+        let name = std.text.from_utf8_slice(name_bytes[e.name_start.to_u64()..e.name_end.to_u64()]) ?? ""
+        let target = "$dir\\$name"
+        let lifted = if usage.is_empty() { r.score } else { r.score + boost_of(usage, target, now) }
+        hits.push(Hit { kind: if e.folder { .Folder } else { .File }, name, detail: dir.clone(), target: move target, score: lifted })
+    }
+    stable_sort_by(mut hits, { a, b => b.score.cmp(a.score) })
+    hits
+}

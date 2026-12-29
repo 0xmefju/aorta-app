@@ -1,0 +1,1823 @@
+/// Pure liquid-glass image processing: pixel buffers in, pixel buffers out.
+/// Pixels are 0xAARRGGBB, matching a 32bpp BGRA DIB in little-endian memory.
+namespace aorta
+
+/// Rounded window corner radius at 96 DPI.
+pub const CORNER_RADIUS: i32 = 14
+/// Width of the refracting lens band along the window edge at 96 DPI.
+pub const REFRACTION_BAND: i32 = 20
+/// Largest outward sample displacement at the very edge at 96 DPI.
+pub const REFRACTION_DEPTH: i32 = 24
+/// Captured margin around the window so the lens can sample beyond its bounds.
+pub const CAPTURE_MARGIN: i32 = 32
+/// The dark neutral tint.
+const TINT_R: f64 = 20.0
+const TINT_G: f64 = 21.0
+const TINT_B: f64 = 25.0
+/// Interior luminance ceiling (WCAG linear), keeping panels/text legible.
+const GLASS_MAX_LUMA: f32 = 0.065
+/// Liquid interior blur sigma at 96 DPI.
+const LIQUID_SIGMA: f64 = 6.0
+/// Frosted matte blur sigma at 96 DPI.
+const FROST_SIGMA: f64 = 24.0
+/// Saturation applied to the Liquid source.
+const GLASS_SATURATION: u32 = 155
+/// Saturation applied to the Frosted source.
+const FROST_SATURATION: u32 = 130
+/// Fine deterministic monochrome grain amplitude in 8-bit levels.
+const FROST_GRAIN: i32 = 2
+/// Frosted window border: 1px white line, slightly brighter on top.
+const FROST_BORDER_WIDTH: f64 = 1.0
+const FROST_BORDER_ALPHA: f64 = 0.18
+const FROST_BORDER_TOP: f64 = 0.06
+/// Adaptive tint: base alpha rises with backdrop luma; the clear edge stays light.
+const TINT_BASE_MIN: f64 = 0.35
+const TINT_BASE_SLOPE: f64 = 0.30
+const TINT_BASE_MAX: f64 = 0.70
+const TINT_EDGE: f64 = 0.20
+/// Continuous edge-to-interior falloff, in 96-DPI pixels from the field boundary.
+const RAMP_START: f64 = 1.0
+const RAMP_END: f64 = 20.0
+/// At depth 20 the corner field has corner radius 38px; rounding rate k = (38-14)/20.
+const FIELD_RADIUS: i32 = 38
+const FIELD_ROUNDING: f64 = 1.2
+/// Geometric luminance ceiling from the bright edge to the dark interior.
+const L_EDGE: f64 = 0.45
+/// Specular rim geometry in 96-DPI pixels.
+const RIM_WIDTH: f64 = 1.15
+const RIM_DARK: f64 = 0.9
+const RIM_GLOW: f64 = 3.0
+const RIM_BASE: f64 = 0.17
+const RIM_TOP_LEFT: f64 = 0.58
+const RIM_BOTTOM_RIGHT: f64 = 0.28
+const RIM_DARK_ALPHA: f64 = 0.08
+const RIM_GLOW_ALPHA: f64 = 0.18
+const TOP_HIGHLIGHT: f64 = 0.035
+/// COLORREF 0x2F2A3A as ARGB: the opaque-mode inner border.
+pub const FRAME_BORDER: u32 = 0xFF3A2A2F
+const PI_4: f64 = 0.7071067811865476
+const INV_STEPS: u32 = 1023
+/// Worker split used by the parallel pixel passes.
+const GLASS_SPLIT: u64 = 4u64
+
+@inline(always)
+fn glass_rows_per(h: i32) -> i32 {
+    if h <= 0 { return 1 }
+    let per = ((h.to_u64() + GLASS_SPLIT - 1u64) / GLASS_SPLIT).to_i32()
+    if per < 1 { 1 } else { per }
+}
+
+pub struct Bitmap { w: i32, h: i32, px: Vec<u32> }
+
+/// Colour tables shared by every glass composition: sRGB <-> linear and the edge ceiling ramp.
+@repr(C)
+@derive(Copy)
+pub struct GlassLuts {
+    lin_lut: [f32; 256],
+    inv_lut: [u8; 1024],
+    ceil_lut: [f32; 1025],
+}
+
+pub fn glass_luts_zero() -> GlassLuts {
+    GlassLuts { lin_lut: [0.0; 256], inv_lut: [0; 1024], ceil_lut: [0.0; 1025] }
+}
+
+pub fn glass_luts() -> GlassLuts {
+    let lin_lut: [f32; 256] = [0.0; 256]
+    for i in 0..256u64 { lin_lut[i] = srgb_linear(i.to_f64()).to_f32() }
+    let inv_lut: [u8; 1024] = [0; 1024]
+    for i in 0..1024u64 {
+        let v = std.f64.clamp(linear_srgb(i.to_f64() / 1023.0) * 255.0, 0.0, 255.0)
+        inv_lut[i] = (v + 0.5).to_u32().to_u8()
+    }
+    let target = GLASS_MAX_LUMA * 0.995
+    let ceil_lut: [f32; 1025] = [0.0; 1025]
+    let ratio_step = (GLASS_MAX_LUMA.to_f64() / L_EDGE)
+    for _ in 0..10u64 { ratio_step = std.f64.sqrt(ratio_step) }
+    let cv = L_EDGE * 0.995
+    for i in 0..1024u64 {
+        ceil_lut[i] = cv.to_f32()
+        cv *= ratio_step
+    }
+    ceil_lut[1024] = target
+    GlassLuts { lin_lut, inv_lut, ceil_lut }
+}
+
+
+pub fn corner_radius(dpi: i32) -> i32 { scaled_px(CORNER_RADIUS, dpi) }
+pub fn refraction_band(dpi: i32) -> i32 { scaled_px(REFRACTION_BAND, dpi) }
+priv fn field_radius(dpi: i32) -> i32 { scaled_px(FIELD_RADIUS, dpi) }
+pub fn refraction_depth(dpi: i32) -> i32 { scaled_px(REFRACTION_DEPTH, dpi) }
+pub fn capture_margin(dpi: i32) -> i32 { scaled_px(CAPTURE_MARGIN, dpi) }
+
+pub fn downscale_factor(dpi: i32) -> i32 {
+    let f = (dpi + 12) / 24
+    if f < 2 { 2 } else { f }
+}
+
+pub fn bitmap_flat(w: i32, h: i32, argb: u32) -> Bitmap {
+    let n = if w > 0 && h > 0 { w.to_u64() * h.to_u64() } else { 0 }
+    Bitmap { w, h, px: Vec.filled<u32>(n, argb) }
+}
+
+@inline(always) fn clamp_round(v: f64) -> u32 {
+    (std.f64.clamp(v, 0.0, 255.0) + 0.5).to_u32() & 0xFF
+}
+
+@inline(always) fn pack(r: f64, g: f64, b: f64) -> u32 {
+    0xFF000000 | (clamp_round(r) << 16) | (clamp_round(g) << 8) | clamp_round(b)
+}
+
+@inline(always) fn unpack_r(argb: u32) -> f64 { ((argb >> 16) & 0xFF).to_f64() }
+@inline(always) fn unpack_g(argb: u32) -> f64 { ((argb >> 8) & 0xFF).to_f64() }
+@inline(always) fn unpack_b(argb: u32) -> f64 { (argb & 0xFF).to_f64() }
+
+/// Moving-radius corner distance used by the falloff and refraction. Its zero contour matches
+/// the real radius-14 outline, while deeper iso-lines become rounder: at depth d the corner arc
+/// has centre r0 + k*d and radius r0 + (k-1)*d, so at depth 20 it is a radius-18 arc centred 38px
+/// from the corner (equivalent to a 38px corner radius). Returns (local d, inward nx, inward ny).
+@inline(always)
+fn corner_field(a: f64, b: f64, r0: f64) -> (f64, f64, f64) {
+    let k = FIELD_ROUNDING
+    let kk = k * k
+    let qa = kk + 2.0 * k - 1.0
+    let qb = -2.0 * kk * (a + b) - 2.0 * r0 * (k - 1.0)
+    let qc = kk * (a * a + b * b) - r0 * r0
+    let disc = qb * qb - 4.0 * qa * qc
+    if disc < 0.0 { return (1e9, 0.0, 0.0) }
+    let sq = std.f64.sqrt(disc)
+    let s = (-qb + sq) / (2.0 * qa)
+    // Only the corner arc sector counts: beyond the tangency point the nearest edge is straight.
+    if s < a - 1e-9 || s < b - 1e-9 { return (1e9, 0.0, 0.0) }
+    let d = (s - r0) / k
+    let rad = s - d
+    if rad <= 1e-9 { return (d, 0.0, 0.0) }
+    (d, (s - a) / rad, (s - b) / rad)
+}
+
+/// Signed distance and inward normal of the lens field (rounds interior corners smoothly).
+@inline(always)
+pub fn lens_field(px: f64, py: f64, w: f64, h: f64, r0: f64) -> (f64, f64, f64) {
+    let dl = px
+    let dr = w - px
+    let dt = py
+    let db = h - py
+    let best: f64 = dl
+    let nx: f64 = 1.0
+    let ny: f64 = 0.0
+    if dr < best { best = dr; nx = -1.0; ny = 0.0 }
+    if dt < best { best = dt; nx = 0.0; ny = 1.0 }
+    if db < best { best = db; nx = 0.0; ny = -1.0 }
+    let c_end = r0 * (1.0 + FIELD_ROUNDING * RAMP_END / 14.0)
+    if (dl < c_end || dr < c_end) && (dt < c_end || db < c_end) {
+        if dl < c_end {
+            if dt < c_end {
+                let cf = corner_field(dl, dt, r0)
+                if cf.0 < best { best = cf.0; nx = cf.1; ny = cf.2 }
+            }
+            if db < c_end {
+                let cf = corner_field(dl, db, r0)
+                if cf.0 < best { best = cf.0; nx = cf.1; ny = -cf.2 }
+            }
+        }
+        if dr < c_end {
+            if dt < c_end {
+                let cf = corner_field(dr, dt, r0)
+                if cf.0 < best { best = cf.0; nx = -cf.1; ny = cf.2 }
+            }
+            if db < c_end {
+                let cf = corner_field(dr, db, r0)
+                if cf.0 < best { best = cf.0; nx = -cf.1; ny = -cf.2 }
+            }
+        }
+    }
+    (best, nx, ny)
+}
+
+@inline(always) fn cover(v: f64) -> f64 { std.f64.clamp(v + 0.5, 0.0, 1.0) }
+
+@inline(always)
+fn smootherstep(v: f64) -> f64 {
+    let x = std.f64.clamp(v, 0.0, 1.0)
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
+
+fn srgb_linear(v: f64) -> f64 {
+    let c = v / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+fn linear_srgb(x: f64) -> f64 {
+    let c = std.f64.clamp(x, 0.0, 1.0)
+    if c <= 0.0031308 { 12.92 * c } else { 1.055 * std.f64.pow(c, 1.0 / 2.4) - 0.055 }
+}
+
+@inline(always)
+fn bilinear_at(src: Bitmap, x0: i32, x1: i32, qx0: u32, qx1: u32, y0: i32, y1: i32, qy0: u32, qy1: u32) -> u32 {
+    let sp = src.px.view_of()
+    let w = src.w
+    let r0 = (y0 * w).to_u64()
+    let r1 = (y1 * w).to_u64()
+    let a = sp[r0 + x0.to_u64()]
+    let b = sp[r0 + x1.to_u64()]
+    let c = sp[r1 + x0.to_u64()]
+    let d = sp[r1 + x1.to_u64()]
+    let tr = ((((a >> 16) & 0xFF) * qx0 + ((b >> 16) & 0xFF) * qx1 + 128) >> 8)
+    let tg = ((((a >> 8) & 0xFF) * qx0 + ((b >> 8) & 0xFF) * qx1 + 128) >> 8)
+    let tb = (((a & 0xFF) * qx0 + (b & 0xFF) * qx1 + 128) >> 8)
+    let br = ((((c >> 16) & 0xFF) * qx0 + ((d >> 16) & 0xFF) * qx1 + 128) >> 8)
+    let bg = ((((c >> 8) & 0xFF) * qx0 + ((d >> 8) & 0xFF) * qx1 + 128) >> 8)
+    let bb = (((c & 0xFF) * qx0 + (d & 0xFF) * qx1 + 128) >> 8)
+    let rr = (tr * qy0 + br * qy1 + 128) >> 8
+    let gg = (tg * qy0 + bg * qy1 + 128) >> 8
+    let bl = (tb * qy0 + bb * qy1 + 128) >> 8
+    0xFF000000 | (rr << 16) | (gg << 8) | bl
+}
+
+/// Q8 bilinear weights for an index-space coordinate, packed like the x weight tables.
+@inline(always)
+fn axis_weight(limit: i32, idx: f64) -> u64 {
+    let cx = std.f64.clamp(idx, 0.0, limit.to_f64() - 1.0)
+    let i0 = std.f64.floor(cx).to_i32()
+    let i1 = std.num.min(i0 + 1, limit - 1)
+    let q1 = ((cx - i0.to_f64()) * 256.0 + 0.5).to_u32()
+    let q0 = 256 - q1
+    (i0.to_u64() << 48) | (i1.to_u64() << 32) | (q0.to_u64() << 16) | q1.to_u64()
+}
+
+fn downscale_rows(src: Bitmap, xw_a: [u64], xw_b: [u64], yw_a: [u64], yw_b: [u64], rw: i32, amount: f64, y0: i32, rows: i32, mut out: [u32]) {
+    let rw_u = rw.to_u64()
+    for dy in 0..rows {
+        let ry = y0 + dy
+        let ya = yw_a[ry.to_u64()]
+        let yb = yw_b[ry.to_u64()]
+        let ya0 = ((ya >> 48) & 0xFFFF).to_i32()
+        let ya1 = ((ya >> 32) & 0xFFFF).to_i32()
+        let yaq0 = ((ya >> 16) & 0xFFFF).to_u32()
+        let yaq1 = (ya & 0xFFFF).to_u32()
+        let yb0 = ((yb >> 48) & 0xFFFF).to_i32()
+        let yb1 = ((yb >> 32) & 0xFFFF).to_i32()
+        let ybq0 = ((yb >> 16) & 0xFFFF).to_u32()
+        let ybq1 = (yb & 0xFFFF).to_u32()
+        let row = dy.to_u64() * rw_u
+        for rx in 0..rw {
+            let xa = xw_a[rx.to_u64()]
+            let xb = xw_b[rx.to_u64()]
+            let xa0 = ((xa >> 48) & 0xFFFF).to_i32()
+            let xa1 = ((xa >> 32) & 0xFFFF).to_i32()
+            let xaq0 = ((xa >> 16) & 0xFFFF).to_u32()
+            let xaq1 = (xa & 0xFFFF).to_u32()
+            let xb0 = ((xb >> 48) & 0xFFFF).to_i32()
+            let xb1 = ((xb >> 32) & 0xFFFF).to_i32()
+            let xbq0 = ((xb >> 16) & 0xFFFF).to_u32()
+            let xbq1 = (xb & 0xFFFF).to_u32()
+            let a = bilinear_at(src, xa0, xa1, xaq0, xaq1, ya0, ya1, yaq0, yaq1)
+            let b = bilinear_at(src, xb0, xb1, xbq0, xbq1, ya0, ya1, yaq0, yaq1)
+            let c = bilinear_at(src, xa0, xa1, xaq0, xaq1, yb0, yb1, ybq0, ybq1)
+            let d = bilinear_at(src, xb0, xb1, xbq0, xbq1, yb0, yb1, ybq0, ybq1)
+            let r = ((((a >> 16) & 0xFF) + ((b >> 16) & 0xFF) + ((c >> 16) & 0xFF) + ((d >> 16) & 0xFF) + 2) >> 2)
+            let g = ((((a >> 8) & 0xFF) + ((b >> 8) & 0xFF) + ((c >> 8) & 0xFF) + ((d >> 8) & 0xFF) + 2) >> 2)
+            let bl = (((a & 0xFF) + (b & 0xFF) + (c & 0xFF) + (d & 0xFF) + 2) >> 2)
+            if amount > 0.0 {
+                let rf = r.to_f64()
+                let gf = g.to_f64()
+                let bf = bl.to_f64()
+                let luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf
+                out[row + rx.to_u64()] = pack(luma + (rf - luma) * amount, luma + (gf - luma) * amount, luma + (bf - luma) * amount)
+            } else {
+                out[row + rx.to_u64()] = 0xFF000000 | (r << 16) | (g << 8) | bl
+            }
+        }
+    }
+}
+
+/// Downscale by an integer factor, averaging four bilinear samples per reduced pixel (a small
+/// 2x2 box approximation that preserves flat colours exactly and avoids aliasing sharp detail).
+pub fn downscale_box(src: Bitmap, factor: i32) -> Bitmap needs { std.tasks.Tasks } { downscale_impl(src, factor, 0.0) }
+
+fn downscale_saturated(src: Bitmap, factor: i32, percent: u32) -> Bitmap needs { std.tasks.Tasks } {
+    downscale_impl(src, factor, percent.to_f64() / 100.0)
+}
+
+fn downscale_impl(src: Bitmap, factor: i32, amount: f64) -> Bitmap needs { std.tasks.Tasks } {
+    let f = if factor < 1 { 1 } else { factor }
+    if src.w <= 0 || src.h <= 0 { return bitmap_flat(0, 0, 0) }
+    let rw = (src.w + f - 1) / f
+    let rh = (src.h + f - 1) / f
+    let out = Vec.filled<u32>(rw.to_u64() * rh.to_u64(), 0)
+    let ff = f.to_f64()
+    let q1 = ff * 0.25
+    let q3 = ff * 0.75
+    let xw_a = Vec.with_capacity<u64>(rw.to_u64())
+    let xw_b = Vec.with_capacity<u64>(rw.to_u64())
+    for rx in 0..rw {
+        let cx0 = rx.to_f64() * ff + q1
+        let cx1 = rx.to_f64() * ff + q3
+        xw_a.push(axis_weight(src.w, cx0 - 0.5))
+        xw_b.push(axis_weight(src.w, cx1 - 0.5))
+    }
+    let yw_a = Vec.with_capacity<u64>(rh.to_u64())
+    let yw_b = Vec.with_capacity<u64>(rh.to_u64())
+    for ry in 0..rh {
+        let cy0 = ry.to_f64() * ff + q1
+        let cy1 = ry.to_f64() * ff + q3
+        yw_a.push(axis_weight(src.h, cy0 - 0.5))
+        yw_b.push(axis_weight(src.h, cy1 - 0.5))
+    }
+    let xav = xw_a.view_of()
+    let xbv = xw_b.view_of()
+    let yav = yw_a.view_of()
+    let ybv = yw_b.view_of()
+    let total = rw.to_u64() * rh.to_u64()
+    let rows_per = glass_rows_per(rh)
+    let chunk_len = rows_per.to_u64() * rw.to_u64()
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, total), chunk_len, { ci, mut chunk => {
+        let y0 = (ci * rows_per.to_u64()).to_i32()
+        let rows = (chunk.len() / rw.to_u64()).to_i32()
+        downscale_rows(src, xav, xbv, yav, ybv, rw, amount, y0, rows, mut chunk)
+    } })
+    Bitmap { w: rw, h: rh, px: out }
+}
+
+/// Scale saturation around the sRGB luma; `percent` is 100 for unchanged.
+pub fn saturate(src: Bitmap, percent: u32) -> Bitmap {
+    let amount = percent.to_f64() / 100.0
+    let out = Vec.with_capacity<u32>(src.px.len())
+    let sp = src.px.view_of()
+    for i in 0..sp.len() {
+        let p = sp[i]
+        let r = unpack_r(p)
+        let g = unpack_g(p)
+        let b = unpack_b(p)
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        out.push(pack(luma + (r - luma) * amount, luma + (g - luma) * amount, luma + (b - luma) * amount))
+    }
+    Bitmap { w: src.w, h: src.h, px: out }
+}
+
+fn blur_h_rows(src: Bitmap, kernel: [f64], w: i32, h: i32, r: i32, n: u64, y0: i32, rows: i32, mut out: [u32]) {
+    let w_u = w.to_u64()
+    let sp = src.px.view_of()
+    for dy in 0..rows {
+        let y = y0 + dy
+        let row = dy.to_u64() * w_u
+        let left_end = std.num.min(r, w)
+        for x in 0..left_end {
+            let sr = 0.0
+            let sg = 0.0
+            let sb = 0.0
+            for i in 0..n {
+                let sx = x + i.to_i32() - r
+                let cx = if sx < 0 { 0 } else if sx >= w { w - 1 } else { sx }
+                let p = sp[((y * w + cx).to_u64())]
+                let k = kernel[i]
+                sr += unpack_r(p) * k
+                sg += unpack_g(p) * k
+                sb += unpack_b(p) * k
+            }
+            out[row + x.to_u64()] = pack(sr, sg, sb)
+        }
+        let right_start = std.num.max(left_end, w - r)
+        for x in left_end..right_start {
+            let sr = 0.0
+            let sg = 0.0
+            let sb = 0.0
+            let base = (y * w + x - r).to_u64()
+            for i in 0..n {
+                let p = sp[base + i]
+                let k = kernel[i]
+                sr += unpack_r(p) * k
+                sg += unpack_g(p) * k
+                sb += unpack_b(p) * k
+            }
+            out[row + x.to_u64()] = pack(sr, sg, sb)
+        }
+        for x in right_start..w {
+            let sr = 0.0
+            let sg = 0.0
+            let sb = 0.0
+            for i in 0..n {
+                let sx = x + i.to_i32() - r
+                let cx = if sx < 0 { 0 } else if sx >= w { w - 1 } else { sx }
+                let p = sp[((y * w + cx).to_u64())]
+                let k = kernel[i]
+                sr += unpack_r(p) * k
+                sg += unpack_g(p) * k
+                sb += unpack_b(p) * k
+            }
+            out[row + x.to_u64()] = pack(sr, sg, sb)
+        }
+    }
+}
+
+fn blur_v_rows(tp: [u32], kernel: [f64], w: i32, h: i32, r: i32, n: u64, y0: i32, rows: i32, mut out: [u32]) {
+    let w_u = w.to_u64()
+    let top_end = std.num.min(r, h)
+    let bottom_start = std.num.max(top_end, h - r)
+    for dy in 0..rows {
+        let y = y0 + dy
+        let row = dy.to_u64() * w_u
+        if y < top_end || y >= bottom_start {
+            for x in 0..w {
+                let sr = 0.0
+                let sg = 0.0
+                let sb = 0.0
+                for i in 0..n {
+                    let sy = y + i.to_i32() - r
+                    let cy = if sy < 0 { 0 } else if sy >= h { h - 1 } else { sy }
+                    let p = tp[(cy * w + x).to_u64()]
+                    let k = kernel[i]
+                    sr += unpack_r(p) * k
+                    sg += unpack_g(p) * k
+                    sb += unpack_b(p) * k
+                }
+                out[row + x.to_u64()] = pack(sr, sg, sb)
+            }
+        } else {
+            let base = ((y - r) * w).to_u64()
+            let step = w_u
+            for x in 0..w {
+                let sr = 0.0
+                let sg = 0.0
+                let sb = 0.0
+                let col = base + x.to_u64()
+                for i in 0..n {
+                    let p = tp[col + i * step]
+                    let k = kernel[i]
+                    sr += unpack_r(p) * k
+                    sg += unpack_g(p) * k
+                    sb += unpack_b(p) * k
+                }
+                out[row + x.to_u64()] = pack(sr, sg, sb)
+            }
+        }
+    }
+}
+
+/// Separable Gaussian blur with edge clamping.
+pub fn blur_gaussian(src: Bitmap, sigma: f64) -> Bitmap needs { std.tasks.Tasks } {
+    if src.w <= 0 || src.h <= 0 { return bitmap_flat(0, 0, 0) }
+    if sigma <= 0.0 {
+        let copy = Vec.with_capacity<u32>(src.px.len())
+        for p in src.px { copy.push(p) }
+        return Bitmap { w: src.w, h: src.h, px: copy }
+    }
+    let radius = std.f64.ceil(sigma * 2.0).to_i32()
+    let r = if radius < 1 { 1 } else { radius }
+    let n = (r * 2 + 1).to_u64()
+    let kernel = Vec.with_capacity<f64>(n)
+    let total = 0.0
+    for k in -r..=r {
+        let x = k.to_f64()
+        let v = std.f64.exp(-(x * x) / (2.0 * sigma * sigma))
+        kernel.push(v)
+        total += v
+    }
+    for i in 0..n { kernel[i] = kernel[i] / total }
+    let w = src.w
+    let h = src.h
+    let kernelv = kernel.view_of()
+    let total = (w * h).to_u64()
+    let w_u = w.to_u64()
+    let temp = Vec.filled<u32>(total, 0)
+    let out = Vec.filled<u32>(total, 0)
+    let rows_per = glass_rows_per(h)
+    let chunk_len = rows_per.to_u64() * w_u
+    std.tasks.par_for_chunks_mut(mut temp.items.slice_mut(0, total), chunk_len, { ci, mut chunk => {
+        let y0 = (ci * rows_per.to_u64()).to_i32()
+        let rows = (chunk.len() / w_u).to_i32()
+        blur_h_rows(src, kernelv, w, h, r, n, y0, rows, mut chunk)
+    } })
+    let tp = temp.view_of()
+    std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, total), chunk_len, { ci, mut chunk => {
+        let y0 = (ci * rows_per.to_u64()).to_i32()
+        let rows = (chunk.len() / w_u).to_i32()
+        blur_v_rows(tp, kernelv, w, h, r, n, y0, rows, mut chunk)
+    } })
+    Bitmap { w, h, px: out }
+}
+
+/// Signed distance from the rounded rectangle boundary, positive inside, at a point.
+@inline(always)
+pub fn rounded_sd(px: f64, py: f64, w: f64, h: f64, r: f64) -> (f64, f64, f64) {
+    let cx = std.f64.clamp(px, r, w - r)
+    let cy = std.f64.clamp(py, r, h - r)
+    let vx = px - cx
+    let vy = py - cy
+    let dv = std.f64.sqrt(vx * vx + vy * vy)
+    if dv > 0.000001 {
+        return (r - dv, -vx / dv, -vy / dv)
+    }
+    let dl = px - r
+    let dr = w - r - px
+    let dt = py - r
+    let db = h - r - py
+    let mn = std.f64.min(std.f64.min(dl, dr), std.f64.min(dt, db))
+    let nx: f64 = if mn == dl { 1.0 } else if mn == dr { -1.0 } else { 0.0 }
+    let ny: f64 = if mn == dt { 1.0 } else if mn == db { -1.0 } else { 0.0 }
+    let out: (f64, f64, f64) = (r + mn, nx, ny)
+    out
+}
+
+@derive(Copy)
+pub struct RefractPoint { sx: f64, sy: f64, sd: f64, nx: f64, ny: f64 }
+
+/// Where a pixel samples the captured backdrop: inside the refraction band the sample moves
+/// smoothly outward along the lens-field normal, decaying over `band`. The field's zero contour
+/// matches the radius-14 outline while deeper iso-lines stay round. Coordinates are in the
+/// captured source image (pixel centers at i+0.5) and are clamped to its bounds.
+@inline(always)
+priv fn refract_point(px: f64, py: f64, w: f64, h: f64, r0: f64, band: f64, depth: f64, off_x: f64, off_y: f64, src_w: f64, src_h: f64) -> RefractPoint {
+    let geo = lens_field(px, py, w, h, r0)
+    let sd = geo.0
+    let nx = geo.1
+    let ny = geo.2
+    let sd_f = std.f64.max(sd, 0.0)
+    let t = std.f64.clamp(1.0 - sd_f / band, 0.0, 1.0)
+    let disp = depth * smootherstep(t)
+    let sx = std.f64.clamp(off_x + px - nx * disp, 0.0, src_w)
+    let sy = std.f64.clamp(off_y + py - ny * disp, 0.0, src_h)
+    RefractPoint { sx, sy, sd, nx, ny }
+}
+
+/// Bilinear sample with index coordinates (pixel centers at 0..w-1), Q8 fixed point.
+@inline(always)
+fn sample_index(src: Bitmap, x: f64, y: f64) -> u32 {
+    if src.w <= 0 || src.h <= 0 { return 0xFF000000 }
+    let wf = src.w.to_f64()
+    let hf = src.h.to_f64()
+    let cx = std.f64.clamp(x, 0.0, wf - 1.0)
+    let cy = std.f64.clamp(y, 0.0, hf - 1.0)
+    let x0 = std.f64.floor(cx).to_i32()
+    let y0 = std.f64.floor(cy).to_i32()
+    let x1 = std.num.min(x0 + 1, src.w - 1)
+    let y1 = std.num.min(y0 + 1, src.h - 1)
+    let qx1 = ((cx - x0.to_f64()) * 256.0 + 0.5).to_u32()
+    let qx0 = 256 - qx1
+    let qy1 = ((cy - y0.to_f64()) * 256.0 + 0.5).to_u32()
+    let qy0 = 256 - qy1
+    let sp = src.px.view_of()
+    let w = src.w
+    let r0 = (y0 * w).to_u64()
+    let r1 = (y1 * w).to_u64()
+    let x0u = x0.to_u64()
+    let x1u = x1.to_u64()
+    let a = sp[r0 + x0u]
+    let b = sp[r0 + x1u]
+    let c = sp[r1 + x0u]
+    let d = sp[r1 + x1u]
+    let tr = ((((a >> 16) & 0xFF) * qx0 + ((b >> 16) & 0xFF) * qx1 + 128) >> 8)
+    let tg = ((((a >> 8) & 0xFF) * qx0 + ((b >> 8) & 0xFF) * qx1 + 128) >> 8)
+    let tb = (((a & 0xFF) * qx0 + (b & 0xFF) * qx1 + 128) >> 8)
+    let br = ((((c >> 16) & 0xFF) * qx0 + ((d >> 16) & 0xFF) * qx1 + 128) >> 8)
+    let bg = ((((c >> 8) & 0xFF) * qx0 + ((d >> 8) & 0xFF) * qx1 + 128) >> 8)
+    let bb = (((c & 0xFF) * qx0 + (d & 0xFF) * qx1 + 128) >> 8)
+    let rr = (tr * qy0 + br * qy1 + 128) >> 8
+    let gg = (tg * qy0 + bg * qy1 + 128) >> 8
+    let bl = (tb * qy0 + bb * qy1 + 128) >> 8
+    0xFF000000 | (rr << 16) | (gg << 8) | bl
+}
+
+/// Bilinear sample with continuous pixel-center coordinates (pixel i center at i+0.5).
+@inline(always)
+fn sample_center(src: Bitmap, cx: f64, cy: f64) -> u32 {
+    sample_index(src, cx - 0.5, cy - 0.5)
+}
+
+/// Precompute bilinear row indices and Q8 weights for an index-space y coordinate.
+@inline(always)
+fn sample_y_weights(src: Bitmap, y_idx: f64) -> (i32, i32, u32, u32) {
+    let cy = std.f64.clamp(y_idx, 0.0, src.h.to_f64() - 1.0)
+    let y0 = std.f64.floor(cy).to_i32()
+    let y1 = std.num.min(y0 + 1, src.h - 1)
+    let qy1 = ((cy - y0.to_f64()) * 256.0 + 0.5).to_u32()
+    (y0, y1, 256 - qy1, qy1)
+}
+
+/// Bilinear sample with precomputed row indices/weights and index-space x coordinate.
+@inline(always)
+fn sample_precomp(src: Bitmap, x_idx: f64, y0: i32, y1: i32, qy0: u32, qy1: u32) -> u32 {
+    let cx = std.f64.clamp(x_idx, 0.0, src.w.to_f64() - 1.0)
+    let x0 = std.f64.floor(cx).to_i32()
+    let x1 = std.num.min(x0 + 1, src.w - 1)
+    let qx1 = ((cx - x0.to_f64()) * 256.0 + 0.5).to_u32()
+    let qx0 = 256 - qx1
+    let sp = src.px.view_of()
+    let w = src.w
+    let r0 = (y0 * w).to_u64()
+    let r1 = (y1 * w).to_u64()
+    let a = sp[r0 + x0.to_u64()]
+    let b = sp[r0 + x1.to_u64()]
+    let c = sp[r1 + x0.to_u64()]
+    let d = sp[r1 + x1.to_u64()]
+    let tr = ((((a >> 16) & 0xFF) * qx0 + ((b >> 16) & 0xFF) * qx1 + 128) >> 8)
+    let tg = ((((a >> 8) & 0xFF) * qx0 + ((b >> 8) & 0xFF) * qx1 + 128) >> 8)
+    let tb = (((a & 0xFF) * qx0 + (b & 0xFF) * qx1 + 128) >> 8)
+    let br = ((((c >> 16) & 0xFF) * qx0 + ((d >> 16) & 0xFF) * qx1 + 128) >> 8)
+    let bg = ((((c >> 8) & 0xFF) * qx0 + ((d >> 8) & 0xFF) * qx1 + 128) >> 8)
+    let bb = (((c & 0xFF) * qx0 + (d & 0xFF) * qx1 + 128) >> 8)
+    let rr = (tr * qy0 + br * qy1 + 128) >> 8
+    let gg = (tg * qy0 + bg * qy1 + 128) >> 8
+    let bl = (tb * qy0 + bb * qy1 + 128) >> 8
+    0xFF000000 | (rr << 16) | (gg << 8) | bl
+}
+
+/// Hue-preserving luminance clamp: scale linear RGB down to the ceiling, keeping ratios.
+@inline(always)
+fn clamp_hue(hr: u32, hg: u32, hb: u32, lin_lut: [f32; 256], inv_lut: [u8; 1024], target: f32) -> u32 {
+    let lr = lin_lut[hr.to_u64()]
+    let lg = lin_lut[hg.to_u64()]
+    let lb = lin_lut[hb.to_u64()]
+    let l0 = lr * 0.2126 + lg * 0.7152 + lb * 0.0722
+    if l0 <= target { return 0xFF000000 | (hr << 16) | (hg << 8) | hb }
+    let k = target / l0 * 1023.0
+    let r = std.num.min((lr * k + 0.5).to_u32(), INV_STEPS)
+    let g = std.num.min((lg * k + 0.5).to_u32(), INV_STEPS)
+    let b = std.num.min((lb * k + 0.5).to_u32(), INV_STEPS)
+    let rr = inv_lut[r.to_u64()].to_u32()
+    let gg = inv_lut[g.to_u64()].to_u32()
+    let bb = inv_lut[b.to_u64()].to_u32()
+    0xFF000000 | (rr << 16) | (gg << 8) | bb
+}
+
+struct GlassCtx {
+    blurred: Bitmap,
+    off_x: f64,
+    off_y: f64,
+    src_wf: f64,
+    src_hf: f64,
+    wf: f64,
+    hf: f64,
+    radius: f64,
+    band: f64,
+    depth: f64,
+    scale: f64,
+    rim_full: bool,
+    a0: f64,
+    a_edge: f64,
+    keep_q: u32,
+    tr_q: u32,
+    tg_q: u32,
+    tb_q: u32,
+    inv_f: f64,
+    rwf: f64,
+    rhf: f64,
+    rw: i32,
+    rh: i32,
+    target: f32,
+    ceil_lut: [f32; 1025],
+    lin_lut: [f32; 256],
+    inv_lut: [u8; 1024],
+}
+
+@inline(always)
+fn edge_pixel(ctx: GlassCtx, src: Bitmap, px: f64, py: f64, hl_q: u32, omh_q: u32, hlw_q: u32) -> u32 {
+    let geo_f = lens_field(px, py, ctx.wf, ctx.hf, ctx.radius)
+    let sd_f = std.f64.max(geo_f.0, 0.0)
+    let nx = geo_f.1
+    let ny = geo_f.2
+    let t = std.f64.clamp(1.0 - sd_f / ctx.band, 0.0, 1.0)
+    let disp = ctx.depth * smootherstep(t)
+    let sx = std.f64.clamp(ctx.off_x + px - nx * disp, 0.0, ctx.src_wf)
+    let sy = std.f64.clamp(ctx.off_y + py - ny * disp, 0.0, ctx.src_hf)
+    let ramp = smootherstep((sd_f - RAMP_START * ctx.scale) / ((RAMP_END - RAMP_START) * ctx.scale))
+    let sharp = 1.0 - ramp
+    let b0 = sample_index(ctx.blurred, sx * ctx.inv_f - 0.5, sy * ctx.inv_f - 0.5)
+    let bsr = (b0 >> 16) & 0xFF
+    let bsg = (b0 >> 8) & 0xFF
+    let bsb = b0 & 0xFF
+    let ssr: u32 = bsr
+    let ssg: u32 = bsg
+    let ssb: u32 = bsb
+    if sharp >= 0.5 {
+        let soff = 0.9 * ctx.scale
+        let s0 = sample_center(src, sx - soff, sy - soff)
+        let s1 = sample_center(src, sx + soff, sy + soff)
+        ssr = (((s0 >> 16) & 0xFF) + ((s1 >> 16) & 0xFF) + 1) >> 1
+        ssg = (((s0 >> 8) & 0xFF) + ((s1 >> 8) & 0xFF) + 1) >> 1
+        ssb = ((s0 & 0xFF) + (s1 & 0xFF) + 1) >> 1
+    } else if sharp > 0.0 {
+        let s0 = sample_center(src, sx, sy)
+        ssr = (s0 >> 16) & 0xFF
+        ssg = (s0 >> 8) & 0xFF
+        ssb = s0 & 0xFF
+    }
+    let swq = (sharp * 256.0 + 0.5).to_u32()
+    let bwq = 256 - swq
+    let sr = (ssr * swq + bsr * bwq + 128) >> 8
+    let sg = (ssg * swq + bsg * bwq + 128) >> 8
+    let sb = (ssb * swq + bsb * bwq + 128) >> 8
+    let a = ctx.a_edge * sharp + ctx.a0 * ramp
+    let keep_q = ((1.0 - a) * 256.0 + 0.5).to_u32()
+    let tr_q = (TINT_R * a * 256.0 + 0.5).to_u32()
+    let tg_q = (TINT_G * a * 256.0 + 0.5).to_u32()
+    let tb_q = (TINT_B * a * 256.0 + 0.5).to_u32()
+    let mul_r = keep_q * omh_q
+    let mul_g = keep_q * omh_q
+    let mul_b = keep_q * omh_q
+    let add_r = tr_q * omh_q + (hlw_q + 128) * 256
+    let add_g = tg_q * omh_q + (hlw_q + 128) * 256
+    let add_b = tb_q * omh_q + (hlw_q + 128) * 256
+    let hr0 = (sr * mul_r + add_r) >> 16
+    let hg0 = (sg * mul_g + add_g) >> 16
+    let hb0 = (sb * mul_b + add_b) >> 16
+    let ci = std.num.min(1024, (ramp * 1024.0 + 0.5).to_u32())
+    let cp = clamp_hue(hr0, hg0, hb0, ctx.lin_lut, ctx.inv_lut, ctx.ceil_lut[ci])
+    let ri = (cp >> 16) & 0xFF
+    let gi = (cp >> 8) & 0xFF
+    let bi = cp & 0xFF
+    let rim_w = RIM_WIDTH * ctx.scale
+    let dark_w = RIM_DARK * ctx.scale
+    let glow_w = RIM_GLOW * ctx.scale
+    let rim_outer = rim_w + dark_w + glow_w
+    // When the corner radius is not clamped, lens_field sd >= rim_outer + 0.5 proves the rounded
+    // distance is outside the rim too (scale-invariant; exact at 96 and >= 120 DPI).
+    if ctx.rim_full && (ctx.scale == 1.0 || ctx.scale >= 1.25) && geo_f.0 >= rim_outer + 0.5 {
+        return 0xFF000000 | (cp & 0xFFFFFF)
+    }
+    let dl = px
+    let dr = ctx.wf - px
+    let dt = py
+    let db = ctx.hf - py
+    let mn = std.f64.min(std.f64.min(dl, dr), std.f64.min(dt, db))
+    let near_corner = (dl < ctx.radius || dr < ctx.radius) && (dt < ctx.radius || db < ctx.radius)
+    let sd = mn
+    let nxo: f64 = if mn == dl { 1.0 } else if mn == dr { -1.0 } else { 0.0 }
+    let nyo: f64 = if mn == dt { 1.0 } else if mn == db { -1.0 } else { 0.0 }
+    if near_corner {
+        let go = rounded_sd(px, py, ctx.wf, ctx.hf, ctx.radius)
+        sd = go.0
+        nxo = go.1
+        nyo = go.2
+    }
+    if sd >= rim_outer + 0.5 {
+        return 0xFF000000 | (cp & 0xFFFFFF)
+    }
+    let c0 = cover(sd)
+    let c1 = cover(sd - rim_w)
+    let c2 = cover(sd - rim_w - dark_w)
+    let c3 = cover(sd - rim_outer)
+    let rim_mask = c0 - c1
+    let dark_mask = c1 - c2
+    let glow_mask = c2 - c3
+    let u = std.f64.clamp(1.0 - (sd - rim_w - dark_w) / glow_w, 0.0, 1.0)
+    let glow_wgt = u * u
+    let dot = nxo * PI_4 + nyo * PI_4
+    let pos = std.f64.max(dot, 0.0)
+    let neg = std.f64.max(-dot, 0.0)
+    let p2 = pos * pos
+    let p4 = p2 * p2
+    let p8 = p4 * p4
+    let n2 = neg * neg
+    let n4 = n2 * n2
+    let n8 = n4 * n4
+    let rim_a = (RIM_BASE + RIM_TOP_LEFT * p8 + RIM_BOTTOM_RIGHT * n8) * rim_mask
+    let dark_a = RIM_DARK_ALPHA * dark_mask
+    let glow_a = RIM_GLOW_ALPHA * p2 * glow_wgt * glow_mask
+    let fr: f64 = ri.to_f64()
+    let fg: f64 = gi.to_f64()
+    let fb: f64 = bi.to_f64()
+    if dark_a > 0.0 {
+        let k = 1.0 - dark_a
+        fr = fr * k
+        fg = fg * k
+        fb = fb * k
+    }
+    if glow_a > 0.0 {
+        let k = 1.0 - glow_a
+        fr = fr * k + 255.0 * glow_a
+        fg = fg * k + 255.0 * glow_a
+        fb = fb * k + 255.0 * glow_a
+    }
+    if rim_a > 0.0 {
+        let k = 1.0 - rim_a
+        fr = fr * k + 255.0 * rim_a
+        fg = fg * k + 255.0 * rim_a
+        fb = fb * k + 255.0 * rim_a
+    }
+    let rr = (fr + 0.5).to_u32() & 0xFF
+    let gg = (fg + 0.5).to_u32() & 0xFF
+    let bb = (fb + 0.5).to_u32() & 0xFF
+    0xFF000000 | (rr << 16) | (gg << 8) | bb
+}
+
+/// Build the glass backdrop for a `w` x `h` window whose top-left sits at (`off_x`, `off_y`)
+/// inside the captured `src` image. The returned bitmap is window-sized; `finish_glass`
+/// applies corner coverage afterwards.
+pub fn compose_glass(src: Bitmap, w: i32, h: i32, off_x: i32, off_y: i32, dpi: i32) -> Bitmap needs { std.tasks.Tasks } {
+    compose_glass_luts(src, w, h, off_x, off_y, dpi, glass_luts())
+}
+
+@inline(always)
+fn x_weights(src_w: i32, x_idx: f64) -> (i32, i32, u32, u32) {
+    let cx = std.f64.clamp(x_idx, 0.0, src_w.to_f64() - 1.0)
+    let x0 = std.f64.floor(cx).to_i32()
+    let x1 = std.num.min(x0 + 1, src_w - 1)
+    let q1 = ((cx - x0.to_f64()) * 256.0 + 0.5).to_u32()
+    (x0, x1, 256 - q1, q1)
+}
+
+/// Precomputed geometry for one column of a straight vertical lens edge. The straight edge
+/// geometry depends only on the column, so the per-pixel work is just bilinear samples, tint,
+/// ceiling and rim blending, identical to `edge_pixel`.
+@derive(Copy)
+struct EdgeCol {
+    bx0: i32,
+    bx1: i32,
+    bq0: u32,
+    bq1: u32,
+    ax0: i32,
+    ax1: i32,
+    aq0: u32,
+    aq1: u32,
+    cx0: i32,
+    cx1: i32,
+    cq0: u32,
+    cq1: u32,
+    dx0: i32,
+    dx1: i32,
+    dq0: u32,
+    dq1: u32,
+    mode: u8,
+    swq: u32,
+    keep_q: u32,
+    tr_q: u32,
+    tg_q: u32,
+    tb_q: u32,
+    dark_a: f64,
+    glow_a: f64,
+    rim_a: f64,
+    target: f32,
+}
+
+fn edge_col(ctx: GlassCtx, src: Bitmap, x: i32, nx: f64, sd: f64) -> EdgeCol {
+    let px = x.to_f64() + 0.5
+    let t = std.f64.clamp(1.0 - sd / ctx.band, 0.0, 1.0)
+    let disp = ctx.depth * smootherstep(t)
+    let sx = std.f64.clamp(ctx.off_x + px - nx * disp, 0.0, ctx.src_wf)
+    let ramp = smootherstep((sd - RAMP_START * ctx.scale) / ((RAMP_END - RAMP_START) * ctx.scale))
+    let sharp = 1.0 - ramp
+    let a = TINT_EDGE * sharp + ctx.a0 * ramp
+    let keep_q = ((1.0 - a) * 256.0 + 0.5).to_u32()
+    let tr_q = (TINT_R * a * 256.0 + 0.5).to_u32()
+    let tg_q = (TINT_G * a * 256.0 + 0.5).to_u32()
+    let tb_q = (TINT_B * a * 256.0 + 0.5).to_u32()
+    let swq = (sharp * 256.0 + 0.5).to_u32()
+    let mode: u8 = if sharp >= 0.5 { 2 } else if sharp > 0.0 { 1 } else { 0 }
+    let soff = 0.9 * ctx.scale
+    let bw = x_weights(ctx.rw, sx * ctx.inv_f - 0.5)
+    let aw = x_weights(src.w, sx - soff - 0.5)
+    let cw = x_weights(src.w, sx + soff - 0.5)
+    let dw = x_weights(src.w, sx - 0.5)
+    let ci = std.num.min(1024, (ramp * 1024.0 + 0.5).to_u32())
+    let target = ctx.ceil_lut[ci.to_u64()]
+    let dark_a = 0.0
+    let glow_a = 0.0
+    let rim_a = 0.0
+    let rim_w = RIM_WIDTH * ctx.scale
+    let dark_w = RIM_DARK * ctx.scale
+    let glow_w = RIM_GLOW * ctx.scale
+    let rim_outer = rim_w + dark_w + glow_w
+    if sd < rim_outer + 0.5 {
+        let c0 = cover(sd)
+        let c1 = cover(sd - rim_w)
+        let c2 = cover(sd - rim_w - dark_w)
+        let c3 = cover(sd - rim_outer)
+        let rim_mask = c0 - c1
+        let dark_mask = c1 - c2
+        let glow_mask = c2 - c3
+        let u = std.f64.clamp(1.0 - (sd - rim_w - dark_w) / glow_w, 0.0, 1.0)
+        let glow_wgt = u * u
+        let dot = nx * PI_4
+        let pos = std.f64.max(dot, 0.0)
+        let neg = std.f64.max(-dot, 0.0)
+        let p2 = pos * pos
+        let p4 = p2 * p2
+        let p8 = p4 * p4
+        let n2 = neg * neg
+        let n4 = n2 * n2
+        let n8 = n4 * n4
+        rim_a = (RIM_BASE + RIM_TOP_LEFT * p8 + RIM_BOTTOM_RIGHT * n8) * rim_mask
+        dark_a = RIM_DARK_ALPHA * dark_mask
+        glow_a = RIM_GLOW_ALPHA * p2 * glow_wgt * glow_mask
+    }
+    EdgeCol {
+        bx0: bw.0, bx1: bw.1, bq0: bw.2, bq1: bw.3,
+        ax0: aw.0, ax1: aw.1, aq0: aw.2, aq1: aw.3,
+        cx0: cw.0, cx1: cw.1, cq0: cw.2, cq1: cw.3,
+        dx0: dw.0, dx1: dw.1, dq0: dw.2, dq1: dw.3,
+        mode, swq, keep_q, tr_q, tg_q, tb_q, dark_a, glow_a, rim_a, target,
+    }
+}
+
+@inline(always)
+fn edge_col_pixel(ctx: GlassCtx, src: Bitmap, col: EdgeCol, omh_q: u32, hlw_q: u32,
+    by0: i32, by1: i32, byq0: u32, byq1: u32,
+    ya0: i32, ya1: i32, yaq0: u32, yaq1: u32,
+    yb0: i32, yb1: i32, ybq0: u32, ybq1: u32,
+    ys0: i32, ys1: i32, ysq0: u32, ysq1: u32) -> u32 {
+    let b0 = bilinear_at(ctx.blurred, col.bx0, col.bx1, col.bq0, col.bq1, by0, by1, byq0, byq1)
+    let bsr = (b0 >> 16) & 0xFF
+    let bsg = (b0 >> 8) & 0xFF
+    let bsb = b0 & 0xFF
+    let ssr: u32 = bsr
+    let ssg: u32 = bsg
+    let ssb: u32 = bsb
+    if col.mode == 2 {
+        let s0 = bilinear_at(src, col.ax0, col.ax1, col.aq0, col.aq1, ya0, ya1, yaq0, yaq1)
+        let s1 = bilinear_at(src, col.cx0, col.cx1, col.cq0, col.cq1, yb0, yb1, ybq0, ybq1)
+        ssr = (((s0 >> 16) & 0xFF) + ((s1 >> 16) & 0xFF) + 1) >> 1
+        ssg = (((s0 >> 8) & 0xFF) + ((s1 >> 8) & 0xFF) + 1) >> 1
+        ssb = ((s0 & 0xFF) + (s1 & 0xFF) + 1) >> 1
+    } else if col.mode == 1 {
+        let s0 = bilinear_at(src, col.dx0, col.dx1, col.dq0, col.dq1, ys0, ys1, ysq0, ysq1)
+        ssr = (s0 >> 16) & 0xFF
+        ssg = (s0 >> 8) & 0xFF
+        ssb = s0 & 0xFF
+    }
+    let bwq = 256 - col.swq
+    let sr = (ssr * col.swq + bsr * bwq + 128) >> 8
+    let sg = (ssg * col.swq + bsg * bwq + 128) >> 8
+    let sb = (ssb * col.swq + bsb * bwq + 128) >> 8
+    let mul_r = col.keep_q * omh_q
+    let mul_g = col.keep_q * omh_q
+    let mul_b = col.keep_q * omh_q
+    let add_r = col.tr_q * omh_q + (hlw_q + 128) * 256
+    let add_g = col.tg_q * omh_q + (hlw_q + 128) * 256
+    let add_b = col.tb_q * omh_q + (hlw_q + 128) * 256
+    let hr0 = (sr * mul_r + add_r) >> 16
+    let hg0 = (sg * mul_g + add_g) >> 16
+    let hb0 = (sb * mul_b + add_b) >> 16
+    let cp = clamp_hue(hr0, hg0, hb0, ctx.lin_lut, ctx.inv_lut, col.target)
+    let fr = ((cp >> 16) & 0xFF).to_f64()
+    let fg = ((cp >> 8) & 0xFF).to_f64()
+    let fb = (cp & 0xFF).to_f64()
+    if col.dark_a > 0.0 {
+        let k = 1.0 - col.dark_a
+        fr = fr * k
+        fg = fg * k
+        fb = fb * k
+    }
+    if col.glow_a > 0.0 {
+        let k = 1.0 - col.glow_a
+        fr = fr * k + 255.0 * col.glow_a
+        fg = fg * k + 255.0 * col.glow_a
+        fb = fb * k + 255.0 * col.glow_a
+    }
+    if col.rim_a > 0.0 {
+        let k = 1.0 - col.rim_a
+        fr = fr * k + 255.0 * col.rim_a
+        fg = fg * k + 255.0 * col.rim_a
+        fb = fb * k + 255.0 * col.rim_a
+    }
+    let rr = (fr + 0.5).to_u32() & 0xFF
+    let gg = (fg + 0.5).to_u32() & 0xFF
+    let bb = (fb + 0.5).to_u32() & 0xFF
+    0xFF000000 | (rr << 16) | (gg << 8) | bb
+}
+
+fn glass_rows(ctx: GlassCtx, src: Bitmap, xwv: [u64], lcv: [EdgeCol], rcv: [EdgeCol],
+    corner_x0: i32, corner_x1: i32, straight_ix0: i32, straight_ix1: i32, have_straight: bool,
+    ramp_end_px: f64, r_end: f64, c_end: f64, soff: f64, hl_scale: f64,
+    y0: i32, rows: i32, w: i32, h: i32, mut out: [u32]) {
+    let wf = ctx.wf
+    let hf = ctx.hf
+    let w_u = w.to_u64()
+    let rw = ctx.rw
+    let rh = ctx.rh
+    let rw_u = rw.to_u64()
+    let inv_f = ctx.inv_f
+    let rhf = ctx.rhf
+    let off_xf = ctx.off_x
+    let off_yf = ctx.off_y
+    let src_hf = ctx.src_hf
+    let band = ctx.band
+    let depth = ctx.depth
+    let scale = ctx.scale
+    let a0 = ctx.a0
+    let keep_q = ctx.keep_q
+    let tr_q = ctx.tr_q
+    let tg_q = ctx.tg_q
+    let tb_q = ctx.tb_q
+    let radius = ctx.radius
+    let ceil_lut = ctx.ceil_lut
+    let lin_lut = ctx.lin_lut
+    let inv_lut = ctx.inv_lut
+    let target = ctx.target
+    let bp = ctx.blurred.px.view_of()
+    let vrow = Vec.filled<u32>(rw_u, 0)
+    for dy in 0..rows {
+        let y = y0 + dy
+        let py = y.to_f64() + 0.5
+        let hl = TOP_HIGHLIGHT * std.f64.exp(-py / hl_scale)
+        let hl_q = (hl * 256.0 + 0.5).to_u32()
+        let omh_q = 256 - hl_q
+        let hlw_q = 255 * hl_q
+        let row = dy.to_u64() * w_u
+        if py < ramp_end_px || py > hf - ramp_end_px {
+            for x in 0..corner_x0 {
+                out[row + x.to_u64()] = edge_pixel(ctx, src, x.to_f64() + 0.5, py, hl_q, omh_q, hlw_q)
+            }
+            if corner_x1 > corner_x0 {
+                let top = py < ramp_end_px
+                let sd = if top { py } else { hf - py }
+                let ny: f64 = if top { 1.0 } else { -1.0 }
+                let tt = std.f64.clamp(1.0 - sd / band, 0.0, 1.0)
+                let disp = depth * smootherstep(tt)
+                let sy = std.f64.clamp(off_yf + py - ny * disp, 0.0, src_hf)
+                let ramp = smootherstep((sd - RAMP_START * scale) / ((RAMP_END - RAMP_START) * scale))
+                let sharp = 1.0 - ramp
+                let a = TINT_EDGE * sharp + a0 * ramp
+                let keep_r = ((1.0 - a) * 256.0 + 0.5).to_u32()
+                let tr_r = (TINT_R * a * 256.0 + 0.5).to_u32()
+                let tg_r = (TINT_G * a * 256.0 + 0.5).to_u32()
+                let tb_r = (TINT_B * a * 256.0 + 0.5).to_u32()
+                let swq = (sharp * 256.0 + 0.5).to_u32()
+                let bwq = 256 - swq
+                let ci = std.num.min(1024, (ramp * 1024.0 + 0.5).to_u32())
+                let target = ceil_lut[ci]
+                let mul_r = keep_r * omh_q
+                let mul_g = keep_r * omh_q
+                let mul_b = keep_r * omh_q
+                let add_r = tr_r * omh_q + (hlw_q + 128) * 256
+                let add_g = tg_r * omh_q + (hlw_q + 128) * 256
+                let add_b = tb_r * omh_q + (hlw_q + 128) * 256
+                let byw = sample_y_weights(ctx.blurred, sy * inv_f - 0.5)
+                let by0 = byw.0
+                let by1 = byw.1
+                let byq0 = byw.2
+                let byq1 = byw.3
+                let ya0 = 0
+                let ya1 = 0
+                let yaq0 = 0u32
+                let yaq1 = 0u32
+                let yb0 = 0
+                let yb1 = 0
+                let ybq0 = 0u32
+                let ybq1 = 0u32
+                let ys0 = 0
+                let ys1 = 0
+                let ysq0 = 0u32
+                let ysq1 = 0u32
+                if sharp >= 0.5 {
+                    let wa = sample_y_weights(src, sy - soff - 0.5)
+                    ya0 = wa.0
+                    ya1 = wa.1
+                    yaq0 = wa.2
+                    yaq1 = wa.3
+                    let wb = sample_y_weights(src, sy + soff - 0.5)
+                    yb0 = wb.0
+                    yb1 = wb.1
+                    ybq0 = wb.2
+                    ybq1 = wb.3
+                } else if sharp > 0.0 {
+                    let ws = sample_y_weights(src, sy - 0.5)
+                    ys0 = ws.0
+                    ys1 = ws.1
+                    ysq0 = ws.2
+                    ysq1 = ws.3
+                }
+                let rim_w = RIM_WIDTH * scale
+                let dark_w = RIM_DARK * scale
+                let glow_w = RIM_GLOW * scale
+                let rim_outer = rim_w + dark_w + glow_w
+                let has_rim = sd < rim_outer + 0.5
+                let rim_mul: f64 = 1.0
+                let rim_add: f64 = 0.0
+                if has_rim {
+                    let c0 = cover(sd)
+                    let c1 = cover(sd - rim_w)
+                    let c2 = cover(sd - rim_w - dark_w)
+                    let c3 = cover(sd - rim_outer)
+                    let rim_mask = c0 - c1
+                    let dark_mask = c1 - c2
+                    let glow_mask = c2 - c3
+                    let u = std.f64.clamp(1.0 - (sd - rim_w - dark_w) / glow_w, 0.0, 1.0)
+                    let glow_wgt = u * u
+                    let dot = ny * PI_4
+                    let pos = std.f64.max(dot, 0.0)
+                    let neg = std.f64.max(-dot, 0.0)
+                    let p2 = pos * pos
+                    let p4 = p2 * p2
+                    let p8 = p4 * p4
+                    let n2 = neg * neg
+                    let n4 = n2 * n2
+                    let n8 = n4 * n4
+                    let rim_a = (RIM_BASE + RIM_TOP_LEFT * p8 + RIM_BOTTOM_RIGHT * n8) * rim_mask
+                    let dark_a = RIM_DARK_ALPHA * dark_mask
+                    let glow_a = RIM_GLOW_ALPHA * p2 * glow_wgt * glow_mask
+                    rim_mul = (1.0 - dark_a) * (1.0 - glow_a) * (1.0 - rim_a)
+                    rim_add = 255.0 * (glow_a * (1.0 - rim_a) + rim_a)
+                }
+                for x in corner_x0..corner_x1 {
+                    let px = x.to_f64() + 0.5
+                    let sx = off_xf + px
+                    let b0 = sample_precomp(ctx.blurred, sx * inv_f - 0.5, by0, by1, byq0, byq1)
+                    let bsr = (b0 >> 16) & 0xFF
+                    let bsg = (b0 >> 8) & 0xFF
+                    let bsb = b0 & 0xFF
+                    let ssr: u32 = bsr
+                    let ssg: u32 = bsg
+                    let ssb: u32 = bsb
+                    if sharp >= 0.5 {
+                        let s0 = sample_precomp(src, sx - soff - 0.5, ya0, ya1, yaq0, yaq1)
+                        let s1 = sample_precomp(src, sx + soff - 0.5, yb0, yb1, ybq0, ybq1)
+                        ssr = (((s0 >> 16) & 0xFF) + ((s1 >> 16) & 0xFF) + 1) >> 1
+                        ssg = (((s0 >> 8) & 0xFF) + ((s1 >> 8) & 0xFF) + 1) >> 1
+                        ssb = ((s0 & 0xFF) + (s1 & 0xFF) + 1) >> 1
+                    } else if sharp > 0.0 {
+                        let s0 = sample_precomp(src, sx - 0.5, ys0, ys1, ysq0, ysq1)
+                        ssr = (s0 >> 16) & 0xFF
+                        ssg = (s0 >> 8) & 0xFF
+                        ssb = s0 & 0xFF
+                    }
+                    let sr = (ssr * swq + bsr * bwq + 128) >> 8
+                    let sg = (ssg * swq + bsg * bwq + 128) >> 8
+                    let sb = (ssb * swq + bsb * bwq + 128) >> 8
+                    let hr0 = (sr * mul_r + add_r) >> 16
+                    let hg0 = (sg * mul_g + add_g) >> 16
+                    let hb0 = (sb * mul_b + add_b) >> 16
+                    let cp = clamp_hue(hr0, hg0, hb0, lin_lut, inv_lut, target)
+                    if has_rim {
+                        let rr = (((((cp >> 16) & 0xFF).to_f64()) * rim_mul + rim_add + 0.5).to_u32()) & 0xFF
+                        let gg = (((((cp >> 8) & 0xFF).to_f64()) * rim_mul + rim_add + 0.5).to_u32()) & 0xFF
+                        let bb = ((((cp & 0xFF).to_f64()) * rim_mul + rim_add + 0.5).to_u32()) & 0xFF
+                        out[row + x.to_u64()] = 0xFF000000 | (rr << 16) | (gg << 8) | bb
+                    } else {
+                        out[row + x.to_u64()] = cp
+                    }
+                }
+            }
+            for x in corner_x1..w {
+                out[row + x.to_u64()] = edge_pixel(ctx, src, x.to_f64() + 0.5, py, hl_q, omh_q, hlw_q)
+            }
+        } else {
+            let ix0 = 0
+            let ix1 = 0
+            if py >= c_end && py <= hf - c_end {
+                ix0 = std.num.max(0, std.f64.ceil(ramp_end_px - 0.5).to_i32())
+                ix1 = std.num.min(w, std.f64.floor(wf - ramp_end_px - 0.5).to_i32() + 1)
+            } else {
+                let dy2 = if py < c_end { c_end - py } else { py - (hf - c_end) }
+                let rem = r_end * r_end - dy2 * dy2
+                if rem >= 0.0 {
+                    let off = std.f64.sqrt(std.f64.max(rem, 0.0))
+                    ix0 = std.num.max(0, std.f64.ceil(c_end - off - 0.5).to_i32())
+                    ix1 = std.num.min(w, std.f64.floor(wf - c_end + off - 0.5).to_i32() + 1)
+                }
+            }
+            if ix0 >= ix1 { ix0 = 0; ix1 = 0 }
+            let straight = have_straight && py >= c_end && py <= hf - c_end
+            if straight {
+                let sy = std.f64.clamp(off_yf + py, 0.0, src_hf)
+                let by = sample_y_weights(ctx.blurred, sy * inv_f - 0.5)
+                let ya = sample_y_weights(src, sy - soff - 0.5)
+                let yb = sample_y_weights(src, sy + soff - 0.5)
+                let ys = sample_y_weights(src, sy - 0.5)
+                for x in 0..ix0 {
+                    out[row + x.to_u64()] = edge_col_pixel(ctx, src, lcv[x.to_u64()], omh_q, hlw_q,
+                        by.0, by.1, by.2, by.3, ya.0, ya.1, ya.2, ya.3,
+                        yb.0, yb.1, yb.2, yb.3, ys.0, ys.1, ys.2, ys.3)
+                }
+            } else {
+                for x in 0..ix0 {
+                    out[row + x.to_u64()] = edge_pixel(ctx, src, x.to_f64() + 0.5, py, hl_q, omh_q, hlw_q)
+                }
+            }
+            if ix1 > ix0 {
+                let csy = off_yf + py
+                let ry = std.f64.clamp(csy * inv_f - 0.5, 0.0, rhf - 1.0)
+                let y0r = std.f64.floor(ry).to_i32()
+                let y1r = std.num.min(y0r + 1, rh - 1)
+                let fy = ry - y0r.to_f64()
+                let qy1 = (fy * 256.0 + 0.5).to_u32()
+                let qy0 = 256 - qy1
+                let r0 = y0r.to_u64() * rw_u
+                let r1 = y1r.to_u64() * rw_u
+                for i in 0..rw {
+                    let iu = i.to_u64()
+                    let a = bp[r0 + iu]
+                    let b = bp[r1 + iu]
+                    let tr = ((((a >> 16) & 0xFF) * qy0 + ((b >> 16) & 0xFF) * qy1 + 128) >> 8)
+                    let tg = ((((a >> 8) & 0xFF) * qy0 + ((b >> 8) & 0xFF) * qy1 + 128) >> 8)
+                    let tb = (((a & 0xFF) * qy0 + (b & 0xFF) * qy1 + 128) >> 8)
+                    vrow[iu] = 0xFF000000 | (tr << 16) | (tg << 8) | tb
+                }
+                let im_r = keep_q * omh_q
+                let im_g = keep_q * omh_q
+                let im_b = keep_q * omh_q
+                let ia_r = tr_q * omh_q + (hlw_q + 128) * 256
+                let ia_g = tg_q * omh_q + (hlw_q + 128) * 256
+                let ia_b = tb_q * omh_q + (hlw_q + 128) * 256
+                let base = row + ix0.to_u64()
+                let len = (ix1 - ix0).to_u64()
+                let xu = ix0.to_u64()
+                let prev_hr: u32 = 0xFFFFFFFF
+                let prev_hg: u32 = 0
+                let prev_hb: u32 = 0
+                let prev_cp: u32 = 0
+                for k in 0..len {
+                    let xw = xwv[xu]
+                    let va = vrow[(xw >> 48) & 0xFFFF]
+                    let vb = vrow[(xw >> 32) & 0xFFFF]
+                    let w0 = ((xw >> 16) & 0xFFFF).to_u32()
+                    let w1 = (xw & 0xFFFF).to_u32()
+                    let sr = ((((va >> 16) & 0xFF) * w0 + ((vb >> 16) & 0xFF) * w1 + 128) >> 8)
+                    let sg = ((((va >> 8) & 0xFF) * w0 + ((vb >> 8) & 0xFF) * w1 + 128) >> 8)
+                    let sb = (((va & 0xFF) * w0 + (vb & 0xFF) * w1 + 128) >> 8)
+                    let hr = (sr * im_r + ia_r) >> 16
+                    let hg = (sg * im_g + ia_g) >> 16
+                    let hb = (sb * im_b + ia_b) >> 16
+                    let cp: u32 = 0
+                    if hr == prev_hr && hg == prev_hg && hb == prev_hb {
+                        cp = prev_cp
+                    } else {
+                        cp = clamp_hue(hr, hg, hb, lin_lut, inv_lut, target)
+                        prev_hr = hr
+                        prev_hg = hg
+                        prev_hb = hb
+                        prev_cp = cp
+                    }
+                    out[base + k] = cp
+                    xu += 1
+                }
+            }
+            if straight {
+                let sy = std.f64.clamp(off_yf + py, 0.0, src_hf)
+                let by = sample_y_weights(ctx.blurred, sy * inv_f - 0.5)
+                let ya = sample_y_weights(src, sy - soff - 0.5)
+                let yb = sample_y_weights(src, sy + soff - 0.5)
+                let ys = sample_y_weights(src, sy - 0.5)
+                for x in ix1..w {
+                    out[row + x.to_u64()] = edge_col_pixel(ctx, src, rcv[(x - ix1).to_u64()], omh_q, hlw_q,
+                        by.0, by.1, by.2, by.3, ya.0, ya.1, ya.2, ya.3,
+                        yb.0, yb.1, yb.2, yb.3, ys.0, ys.1, ys.2, ys.3)
+                }
+            } else {
+                for x in ix1..w {
+                    out[row + x.to_u64()] = edge_pixel(ctx, src, x.to_f64() + 0.5, py, hl_q, omh_q, hlw_q)
+                }
+            }
+        }
+    }
+}
+
+pub fn compose_glass_luts(src: Bitmap, w: i32, h: i32, off_x: i32, off_y: i32, dpi: i32, luts: GlassLuts) -> Bitmap needs { std.tasks.Tasks } {
+    if w <= 0 || h <= 0 { return bitmap_flat(w, h, 0xFF000000) }
+    let scale = dpi.to_f64() / 96.0
+    let f = downscale_factor(dpi)
+    let sat = downscale_saturated(src, f, GLASS_SATURATION)
+    let sigma = LIQUID_SIGMA * scale / f.to_f64()
+    let blurred = blur_gaussian(sat, sigma)
+    let rw = blurred.w
+    let rh = blurred.h
+    let sum_luma = 0.0
+    for p in blurred.px {
+        sum_luma += 0.2126 * ((p >> 16) & 0xFF).to_f64() + 0.7152 * ((p >> 8) & 0xFF).to_f64() + 0.0722 * (p & 0xFF).to_f64()
+    }
+    let avg = if blurred.px.is_empty() { 0.5 } else { sum_luma / blurred.px.len().to_f64() / 255.0 }
+    let a0 = std.f64.clamp(TINT_BASE_MIN + TINT_BASE_SLOPE * avg, TINT_BASE_MIN, TINT_BASE_MAX)
+    let keep = 1.0 - a0
+    let keep_q = (keep * 256.0 + 0.5).to_u32()
+    let tr_q = (TINT_R * a0 * 256.0 + 0.5).to_u32()
+    let tg_q = (TINT_G * a0 * 256.0 + 0.5).to_u32()
+    let tb_q = (TINT_B * a0 * 256.0 + 0.5).to_u32()
+    let lin_lut = luts.lin_lut
+    let inv_lut = luts.inv_lut
+    let ceil_lut = luts.ceil_lut
+    let target = GLASS_MAX_LUMA * 0.995
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let radius = std.num.min(corner_radius(dpi), std.num.min(w, h) / 2).to_f64()
+    let band = refraction_band(dpi).to_f64()
+    let depth = refraction_depth(dpi).to_f64()
+    let hl_scale = 110.0 * scale
+    let inv_f = 1.0 / f.to_f64()
+    let rwf = rw.to_f64()
+    let rhf = rh.to_f64()
+    let rw_u = rw.to_u64()
+    let w_u = w.to_u64()
+    let off_xf = off_x.to_f64()
+    let off_yf = off_y.to_f64()
+    let src_wf = src.w.to_f64()
+    let src_hf = src.h.to_f64()
+    let xws = Vec.with_capacity<u64>(w_u)
+    for x in 0..w {
+        let csx = off_xf + x.to_f64() + 0.5
+        let rx = std.f64.clamp(csx * inv_f - 0.5, 0.0, rwf - 1.0)
+        let x0 = std.f64.floor(rx).to_i32()
+        let x1 = std.num.min(x0 + 1, rw - 1)
+        let fx = rx - x0.to_f64()
+        let q1 = (fx * 256.0 + 0.5).to_u64()
+        let q0 = 256 - q1
+        xws.push((x0.to_u64() << 48) | (x1.to_u64() << 32) | (q0 << 16) | q1)
+    }
+    let ramp_end_px = RAMP_END * scale
+    let c_end = radius * (1.0 + FIELD_ROUNDING * RAMP_END / 14.0)
+    let r_end = std.f64.max(0.0, c_end - ramp_end_px)
+    let out = Vec.filled<u32>(w_u * (h.to_u64()), 0)
+    let ctx = GlassCtx {
+        blurred, off_x: off_xf, off_y: off_yf, src_wf, src_hf, wf, hf, radius, band, depth, scale,
+        rim_full: radius == corner_radius(dpi).to_f64(),
+        a0, a_edge: TINT_EDGE, keep_q, tr_q, tg_q, tb_q, inv_f, rwf, rhf, rw, rh, target, ceil_lut, lin_lut, inv_lut,
+    }
+    let xwv = xws.view_of()
+    let corner_x0 = std.num.min(w, std.num.max(0, std.f64.ceil(c_end - 0.5).to_i32()))
+    let corner_x1 = std.num.max(corner_x0, std.num.min(w, std.f64.floor(wf - c_end - 0.5).to_i32() + 1))
+    let soff = 0.9 * scale
+    let straight_ix0 = std.num.max(0, std.f64.ceil(ramp_end_px - 0.5).to_i32())
+    let straight_ix1 = std.num.min(w, std.f64.floor(wf - ramp_end_px - 0.5).to_i32() + 1)
+    let have_straight = straight_ix0 < straight_ix1
+    let left_cols: Vec<EdgeCol> = []
+    let right_cols: Vec<EdgeCol> = []
+    if have_straight {
+        for x in 0..straight_ix0 {
+            left_cols.push(edge_col(ctx, src, x, 1.0, x.to_f64() + 0.5))
+        }
+        for x in straight_ix1..w {
+            right_cols.push(edge_col(ctx, src, x, -1.0, wf - (x.to_f64() + 0.5)))
+        }
+    }
+    let lcv = left_cols.view_of()
+    let rcv = right_cols.view_of()
+    let total = w_u * h.to_u64()
+    let workers = std.tasks.Tasks.width()
+    if workers <= 1u64 || h <= 2 {
+        glass_rows(ctx, src, xwv, lcv, rcv, corner_x0, corner_x1, straight_ix0, straight_ix1, have_straight, ramp_end_px, r_end, c_end, soff, hl_scale, 0, h, w, h, mut out.items.slice_mut(0, total))
+    } else {
+        let rows_per = glass_rows_per(h)
+        let chunk_len = rows_per.to_u64() * w_u
+        std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, total), chunk_len, { ci, mut chunk => {
+            let y0 = (ci * rows_per.to_u64()).to_i32()
+            let rows = (chunk.len() / w_u).to_i32()
+            glass_rows(ctx, src, xwv, lcv, rcv, corner_x0, corner_x1, straight_ix0, straight_ix1, have_straight, ramp_end_px, r_end, c_end, soff, hl_scale, y0, rows, w, h, mut chunk)
+        } })
+    }
+    Bitmap { w, h, px: out }
+}
+
+struct FrostCtx {
+    blurred: Bitmap,
+    off_yf: f64,
+    inv_f: f64,
+    rwf: f64,
+    rhf: f64,
+    rw: i32,
+    rh: i32,
+    keep_q: u32,
+    tr_q: u32,
+    tg_q: u32,
+    tb_q: u32,
+    target: f32,
+    lin_lut: [f32; 256],
+    inv_lut: [u8; 1024],
+}
+
+fn frosted_rows(ctx: FrostCtx, xwv: [u64], gxv: [u64], w: i32, y0: i32, rows: i32, mut out: [u32]) {
+    let w_u = w.to_u64()
+    let rw = ctx.rw
+    let rh = ctx.rh
+    let rw_u = rw.to_u64()
+    let inv_f = ctx.inv_f
+    let rwf = ctx.rwf
+    let rhf = ctx.rhf
+    let off_yf = ctx.off_yf
+    let keep_q = ctx.keep_q
+    let tr_q = ctx.tr_q
+    let tg_q = ctx.tg_q
+    let tb_q = ctx.tb_q
+    let lin_lut = ctx.lin_lut
+    let inv_lut = ctx.inv_lut
+    let target = ctx.target
+    let bp = ctx.blurred.px.view_of()
+    let vrow = Vec.filled<u32>(rw_u, 0)
+    for dy in 0..rows {
+        let y = y0 + dy
+        let py = y.to_f64() + 0.5
+        let csy = off_yf + py
+        let ry = std.f64.clamp(csy * inv_f - 0.5, 0.0, rhf - 1.0)
+        let y0r = std.f64.floor(ry).to_i32()
+        let y1r = std.num.min(y0r + 1, rh - 1)
+        let fy = ry - y0r.to_f64()
+        let qy1 = (fy * 256.0 + 0.5).to_u32()
+        let qy0 = 256 - qy1
+        let r0 = y0r.to_u64() * rw_u
+        let r1 = y1r.to_u64() * rw_u
+        for i in 0..rw {
+            let iu = i.to_u64()
+            let a = bp[r0 + iu]
+            let b = bp[r1 + iu]
+            let tr = ((((a >> 16) & 0xFF) * qy0 + ((b >> 16) & 0xFF) * qy1 + 128) >> 8)
+            let tg = ((((a >> 8) & 0xFF) * qy0 + ((b >> 8) & 0xFF) * qy1 + 128) >> 8)
+            let tb = (((a & 0xFF) * qy0 + (b & 0xFF) * qy1 + 128) >> 8)
+            vrow[iu] = 0xFF000000 | (tr << 16) | (tg << 8) | tb
+        }
+        let row = dy.to_u64() * w_u
+        let hy = (y.to_u64() * 668265263u64) & 0xFFFFFFFF
+        let xu = 0u64
+        let prev_hr: u32 = 0xFFFFFFFF
+        let prev_hg: u32 = 0
+        let prev_hb: u32 = 0
+        let prev_cp: u32 = 0
+        for k in 0..w_u {
+            let xw = xwv[xu]
+            let va = vrow[(xw >> 48) & 0xFFFF]
+            let vb = vrow[(xw >> 32) & 0xFFFF]
+            let w0 = ((xw >> 16) & 0xFFFF).to_u32()
+            let w1 = (xw & 0xFFFF).to_u32()
+            let sr = ((((va >> 16) & 0xFF) * w0 + ((vb >> 16) & 0xFF) * w1 + 128) >> 8)
+            let sg = ((((va >> 8) & 0xFF) * w0 + ((vb >> 8) & 0xFF) * w1 + 128) >> 8)
+            let sb = (((va & 0xFF) * w0 + (vb & 0xFF) * w1 + 128) >> 8)
+            let hr = (sr * keep_q + tr_q + 128) >> 8
+            let hg = (sg * keep_q + tg_q + 128) >> 8
+            let hb = (sb * keep_q + tb_q + 128) >> 8
+            let cp: u32 = 0
+            if hr == prev_hr && hg == prev_hg && hb == prev_hb {
+                cp = prev_cp
+            } else {
+                cp = clamp_hue(hr, hg, hb, lin_lut, inv_lut, target)
+                prev_hr = hr
+                prev_hg = hg
+                prev_hb = hb
+                prev_cp = cp
+            }
+            let h0 = gxv[xu] ^ hy
+            let h2 = ((h0 ^ (h0 >> 13)) * 1274126177u64) & 0xFFFFFFFF
+            let h3 = h2 ^ (h2 >> 16)
+            let g = (h3 % (FROST_GRAIN * 2 + 1).to_u64()).to_i32() - FROST_GRAIN
+            let rr = std.num.clamp(((cp >> 16) & 0xFF).to_i32() + g, 0, 255).to_u32()
+            let gg = std.num.clamp(((cp >> 8) & 0xFF).to_i32() + g, 0, 255).to_u32()
+            let bb = std.num.clamp((cp & 0xFF).to_i32() + g, 0, 255).to_u32()
+            out[row + k] = 0xFF000000 | (rr << 16) | (gg << 8) | bb
+            xu += 1
+        }
+    }
+}
+
+/// Build the Frosted backdrop: uniform heavy blur, no refraction or edge band, flat adaptive
+/// tint and luminance ceiling, then very fine deterministic monochrome grain.
+pub fn compose_frosted(src: Bitmap, w: i32, h: i32, off_x: i32, off_y: i32, dpi: i32) -> Bitmap needs { std.tasks.Tasks } {
+    compose_frosted_luts(src, w, h, off_x, off_y, dpi, glass_luts())
+}
+
+pub fn compose_frosted_luts(src: Bitmap, w: i32, h: i32, off_x: i32, off_y: i32, dpi: i32, luts: GlassLuts) -> Bitmap needs { std.tasks.Tasks } {
+    if w <= 0 || h <= 0 { return bitmap_flat(w, h, 0xFF000000) }
+    let scale = dpi.to_f64() / 96.0
+    let f = downscale_factor(dpi)
+    let sat = downscale_saturated(src, f, FROST_SATURATION)
+    let sigma = FROST_SIGMA * scale / f.to_f64()
+    let blurred = blur_gaussian(sat, sigma)
+    let rw = blurred.w
+    let rh = blurred.h
+    let sum_luma = 0.0
+    for p in blurred.px {
+        sum_luma += 0.2126 * ((p >> 16) & 0xFF).to_f64() + 0.7152 * ((p >> 8) & 0xFF).to_f64() + 0.0722 * (p & 0xFF).to_f64()
+    }
+    let avg = if blurred.px.is_empty() { 0.5 } else { sum_luma / blurred.px.len().to_f64() / 255.0 }
+    let a0 = std.f64.clamp(TINT_BASE_MIN + TINT_BASE_SLOPE * avg, TINT_BASE_MIN, TINT_BASE_MAX)
+    let keep_q = ((1.0 - a0) * 256.0 + 0.5).to_u32()
+    let tr_q = (TINT_R * a0 * 256.0 + 0.5).to_u32()
+    let tg_q = (TINT_G * a0 * 256.0 + 0.5).to_u32()
+    let tb_q = (TINT_B * a0 * 256.0 + 0.5).to_u32()
+    let lin_lut = luts.lin_lut
+    let inv_lut = luts.inv_lut
+    let target = GLASS_MAX_LUMA * 0.995
+    let w_u = w.to_u64()
+    let inv_f = 1.0 / f.to_f64()
+    let rwf = rw.to_f64()
+    let rhf = rh.to_f64()
+    let rw_u = rw.to_u64()
+    let off_xf = off_x.to_f64()
+    let off_yf = off_y.to_f64()
+    let xws = Vec.with_capacity<u64>(w_u)
+    for x in 0..w {
+        let csx = off_xf + x.to_f64() + 0.5
+        let rx = std.f64.clamp(csx * inv_f - 0.5, 0.0, rwf - 1.0)
+        let x0 = std.f64.floor(rx).to_i32()
+        let x1 = std.num.min(x0 + 1, rw - 1)
+        let fx = rx - x0.to_f64()
+        let q1 = (fx * 256.0 + 0.5).to_u64()
+        let q0 = 256 - q1
+        xws.push((x0.to_u64() << 48) | (x1.to_u64() << 32) | (q0 << 16) | q1)
+    }
+    let out = Vec.filled<u32>(w_u * (h.to_u64()), 0)
+    let gx = Vec.filled<u64>(w_u, 0)
+    for x in 0..w { gx[x.to_u64()] = (x.to_u64() * 374761393u64) & 0xFFFFFFFF }
+    let xwv = xws.view_of()
+    let gxv = gx.view_of()
+    let ctx = FrostCtx {
+        blurred, off_yf, inv_f, rwf, rhf, rw, rh, keep_q, tr_q, tg_q, tb_q, target, lin_lut, inv_lut,
+    }
+    let total = w_u * h.to_u64()
+    let workers = std.tasks.Tasks.width()
+    if workers <= 1u64 || h <= 2 {
+        frosted_rows(ctx, xwv, gxv, w, 0, h, mut out.items.slice_mut(0, total))
+    } else {
+        let rows_per = glass_rows_per(h)
+        let chunk_len = rows_per.to_u64() * w_u
+        std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, total), chunk_len, { ci, mut chunk => {
+            let y0 = (ci * rows_per.to_u64()).to_i32()
+            let rows = (chunk.len() / w_u).to_i32()
+            frosted_rows(ctx, xwv, gxv, w, y0, rows, mut chunk)
+        } })
+    }
+    Bitmap { w, h, px: out }
+}
+
+/// Glass-mode frame: only corner coverage blended with the captured backdrop. The specular
+/// rim is already painted by `compose_glass`; there is no dark border in glass mode.
+pub fn finish_glass(mut img: Bitmap, backdrop: Bitmap, off_x: i32, off_y: i32, radius: i32) {
+    let w = img.w
+    let h = img.h
+    if w < 2 || h < 2 { return }
+    let r = std.num.max(1, std.num.min(radius, std.num.min(w, h) / 2))
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let rf = r.to_f64()
+    let has_bg = off_x >= 0 && off_y >= 0 && off_x + w <= backdrop.w && off_y + h <= backdrop.h && backdrop.px.len() == (backdrop.w * backdrop.h).to_u64()
+    let corners: [[i32; 2]; 4] = [[0, 0], [w - r, 0], [0, h - r], [w - r, h - r]]
+    for ci in 0..4u64 {
+        let ox = corners[ci][0]
+        let oy = corners[ci][1]
+        for yy in 0..r {
+            let y = oy + yy
+            let py = y.to_f64() + 0.5
+            let row = (y * w).to_u64()
+            for xx in 0..r {
+                let x = ox + xx
+                let px = x.to_f64() + 0.5
+                let sd = rounded_sd(px, py, wf, hf, rf).0
+                let cov = std.f64.clamp(sd + 0.5, 0.0, 1.0)
+                if cov < 1.0 {
+                    let idx = row + x.to_u64()
+                    let p = img.px[idx]
+                    let cr = unpack_r(p)
+                    let cg = unpack_g(p)
+                    let cb = unpack_b(p)
+                    if has_bg {
+                        let q = backdrop.px[((off_y + y) * backdrop.w + off_x + x).to_u64()]
+                        img.px[idx] = pack(unpack_r(q) * (1.0 - cov) + cr * cov, unpack_g(q) * (1.0 - cov) + cg * cov, unpack_b(q) * (1.0 - cov) + cb * cov)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Alpha of the Frosted 1px light border at a point: even white 0.18, slightly brighter on top.
+@inline(always)
+fn frost_border_alpha(px: f64, py: f64, wf: f64, hf: f64, rf: f64, bw: f64) -> f64 {
+    let sd = rounded_sd(px, py, wf, hf, rf)
+    let cov = std.f64.clamp(sd.0 + 0.5, 0.0, 1.0)
+    let inner = std.f64.clamp(sd.0 - bw + 0.5, 0.0, 1.0)
+    let ring = cov - inner
+    if ring <= 0.0 { return 0.0 }
+    let top = std.f64.max(sd.2, 0.0)
+    (FROST_BORDER_ALPHA + FROST_BORDER_TOP * top) * ring
+}
+
+/// Straight-edge border alpha, identical to `frost_border_alpha` away from the corners.
+@inline(always)
+fn frost_border_straight(sd: f64, top: f64, bw: f64) -> f64 {
+    let cov = std.f64.clamp(sd + 0.5, 0.0, 1.0)
+    let inner = std.f64.clamp(sd - bw + 0.5, 0.0, 1.0)
+    let ring = cov - inner
+    if ring <= 0.0 { return 0.0 }
+    (FROST_BORDER_ALPHA + FROST_BORDER_TOP * top) * ring
+}
+
+/// Frosted frame: thin even light border (slightly brighter on top) plus anti-aliased corner
+/// coverage blended with the captured backdrop.
+pub fn finish_frosted(mut img: Bitmap, backdrop: Bitmap, off_x: i32, off_y: i32, radius: i32, dpi: i32) {
+    let w = img.w
+    let h = img.h
+    if w < 2 || h < 2 { return }
+    let r = std.num.max(1, std.num.min(radius, std.num.min(w, h) / 2))
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let rf = r.to_f64()
+    let bw = FROST_BORDER_WIDTH * dpi.to_f64() / 96.0
+    let edge = std.f64.ceil(bw + 1.5).to_i32()
+    let band = bw + 1.5
+    for y in 0..h {
+        let py = y.to_f64() + 0.5
+        let row = (y * w).to_u64()
+        if py < band || py > hf - band {
+            let top = py < rf
+            let bottom = py > hf - rf
+            let sd_y = if top { py } else { hf - py }
+            let top_f = if top { 1.0 } else { 0.0 }
+            for x in 0..w {
+                let px = x.to_f64() + 0.5
+                let a = if (top || bottom) && x >= r && x < w - r {
+                    frost_border_straight(sd_y, top_f, bw)
+                } else {
+                    frost_border_alpha(px, py, wf, hf, rf, bw)
+                }
+                if a > 0.0 {
+                    let idx = row + x.to_u64()
+                    let p = img.px[idx]
+                    img.px[idx] = pack(unpack_r(p) * (1.0 - a) + 255.0 * a, unpack_g(p) * (1.0 - a) + 255.0 * a, unpack_b(p) * (1.0 - a) + 255.0 * a)
+                }
+            }
+        } else {
+            let straight_y = py >= rf && py <= hf - rf
+            for x in 0..edge {
+                let px = x.to_f64() + 0.5
+                let a = if straight_y && px < rf {
+                    frost_border_straight(px, 0.0, bw)
+                } else {
+                    frost_border_alpha(px, py, wf, hf, rf, bw)
+                }
+                if a > 0.0 {
+                    let idx = row + x.to_u64()
+                    let p = img.px[idx]
+                    img.px[idx] = pack(unpack_r(p) * (1.0 - a) + 255.0 * a, unpack_g(p) * (1.0 - a) + 255.0 * a, unpack_b(p) * (1.0 - a) + 255.0 * a)
+                }
+            }
+            for x in w - edge..w {
+                let px = x.to_f64() + 0.5
+                let a = if straight_y && px > wf - rf {
+                    frost_border_straight(wf - px, 0.0, bw)
+                } else {
+                    frost_border_alpha(px, py, wf, hf, rf, bw)
+                }
+                if a > 0.0 {
+                    let idx = row + x.to_u64()
+                    let p = img.px[idx]
+                    img.px[idx] = pack(unpack_r(p) * (1.0 - a) + 255.0 * a, unpack_g(p) * (1.0 - a) + 255.0 * a, unpack_b(p) * (1.0 - a) + 255.0 * a)
+                }
+            }
+        }
+    }
+    let has_bg = off_x >= 0 && off_y >= 0 && off_x + w <= backdrop.w && off_y + h <= backdrop.h && backdrop.px.len() == (backdrop.w * backdrop.h).to_u64()
+    let corners: [[i32; 2]; 4] = [[0, 0], [w - r, 0], [0, h - r], [w - r, h - r]]
+    for ci in 0..4u64 {
+        let ox = corners[ci][0]
+        let oy = corners[ci][1]
+        for yy in 0..r {
+            let y = oy + yy
+            let py = y.to_f64() + 0.5
+            let row = (y * w).to_u64()
+            for xx in 0..r {
+                let x = ox + xx
+                let px = x.to_f64() + 0.5
+                let sd = rounded_sd(px, py, wf, hf, rf).0
+                let cov = std.f64.clamp(sd + 0.5, 0.0, 1.0)
+                if cov < 1.0 {
+                    let idx = row + x.to_u64()
+                    let p = img.px[idx]
+                    let cr = unpack_r(p)
+                    let cg = unpack_g(p)
+                    let cb = unpack_b(p)
+                    if has_bg {
+                        let q = backdrop.px[((off_y + y) * backdrop.w + off_x + x).to_u64()]
+                        img.px[idx] = pack(unpack_r(q) * (1.0 - cov) + cr * cov, unpack_g(q) * (1.0 - cov) + cg * cov, unpack_b(q) * (1.0 - cov) + cb * cov)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Apply the opaque-mode 1px inner border and the anti-aliased rounded corners.
+priv fn finish_frame(mut img: Bitmap, backdrop: Bitmap, radius: i32) {
+    let w = img.w
+    let h = img.h
+    if w < 2 || h < 2 { return }
+    let r = std.num.max(1, std.num.min(radius, std.num.min(w, h) / 2))
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let rf = r.to_f64()
+    let br = unpack_r(FRAME_BORDER)
+    let bg = unpack_g(FRAME_BORDER)
+    let bb = unpack_b(FRAME_BORDER)
+    let has_bg = backdrop.w == w && backdrop.h == h && backdrop.px.len() == img.px.len()
+    for y in r..h - r {
+        let row = (y * w).to_u64()
+        img.px[row] = FRAME_BORDER
+        img.px[row + (w - 1).to_u64()] = FRAME_BORDER
+    }
+    for x in r..w - r {
+        img.px[x.to_u64()] = FRAME_BORDER
+        img.px[((h - 1) * w + x).to_u64()] = FRAME_BORDER
+    }
+    let corners: [[i32; 2]; 4] = [[0, 0], [w - r, 0], [0, h - r], [w - r, h - r]]
+    for ci in 0..4u64 {
+        let ox = corners[ci][0]
+        let oy = corners[ci][1]
+        for yy in 0..r {
+            let y = oy + yy
+            let py = y.to_f64() + 0.5
+            let row = (y * w).to_u64()
+            for xx in 0..r {
+                let x = ox + xx
+                let px = x.to_f64() + 0.5
+                let sd = rounded_sd(px, py, wf, hf, rf).0
+                let cov = std.f64.clamp(sd + 0.5, 0.0, 1.0)
+                let inner = std.f64.clamp(sd - 0.5, 0.0, 1.0)
+                let ring = std.f64.clamp(cov - inner, 0.0, 1.0)
+                let idx = row + x.to_u64()
+                let p = img.px[idx]
+                let cr = unpack_r(p)
+                let cg = unpack_g(p)
+                let cb = unpack_b(p)
+                if ring > 0.0 {
+                    cr = cr * (1.0 - ring) + br * ring
+                    cg = cg * (1.0 - ring) + bg * ring
+                    cb = cb * (1.0 - ring) + bb * ring
+                }
+                if has_bg && cov < 1.0 {
+                    let q = backdrop.px[idx]
+                    cr = unpack_r(q) * (1.0 - cov) + cr * cov
+                    cg = unpack_g(q) * (1.0 - cov) + cg * cov
+                    cb = unpack_b(q) * (1.0 - cov) + cb * cov
+                }
+                img.px[idx] = pack(cr, cg, cb)
+            }
+        }
+    }
+}
+
+/// One rounded corner patch (r x r) of the opaque frame: border ring, corner coverage and
+/// backdrop blend. Corner 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
+/// The window's top-left sits at (`off_x`, `off_y`) inside `backdrop`.
+/// One rounded corner patch from an r x r block of backdrop pixels already at that corner.
+/// `block[(yy * r + xx)]` is the backdrop pixel at the corner's window coordinate.
+pub fn corner_patch_block(block: [u32], has_bg: bool, bg_argb: u32, w: i32, h: i32, radius: i32, corner: u64) -> Bitmap {
+    let half = std.num.min(w, h) / 2
+    let r = std.num.max(1, std.num.min(radius, half))
+    if w < 2 || h < 2 || half < 1 { return bitmap_flat(0, 0, 0) }
+    let ox = if corner == 1 || corner == 3 { w - r } else { 0 }
+    let oy = if corner == 2 || corner == 3 { h - r } else { 0 }
+    let out = Vec.filled<u32>((r * r).to_u64(), 0)
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let rf = r.to_f64()
+    let br = unpack_r(FRAME_BORDER)
+    let bgc = unpack_g(FRAME_BORDER)
+    let bbc = unpack_b(FRAME_BORDER)
+    let fr = unpack_r(bg_argb)
+    let fg = unpack_g(bg_argb)
+    let fb = unpack_b(bg_argb)
+    for yy in 0..r {
+        let y = oy + yy
+        let py = y.to_f64() + 0.5
+        for xx in 0..r {
+            let x = ox + xx
+            let px = x.to_f64() + 0.5
+            let sd = rounded_sd(px, py, wf, hf, rf).0
+            let cov = std.f64.clamp(sd + 0.5, 0.0, 1.0)
+            let inner = std.f64.clamp(sd - 0.5, 0.0, 1.0)
+            let ring = std.f64.clamp(cov - inner, 0.0, 1.0)
+            let cr = fr * (1.0 - ring) + br * ring
+            let cg = fg * (1.0 - ring) + bgc * ring
+            let cb = fb * (1.0 - ring) + bbc * ring
+            let q = block[(yy * r + xx).to_u64()]
+            let out_r = if has_bg && cov < 1.0 { unpack_r(q) * (1.0 - cov) + cr * cov } else { cr }
+            let out_g = if has_bg && cov < 1.0 { unpack_g(q) * (1.0 - cov) + cg * cov } else { cg }
+            let out_b = if has_bg && cov < 1.0 { unpack_b(q) * (1.0 - cov) + cb * cov } else { cb }
+            out[(yy * r + xx).to_u64()] = pack(out_r, out_g, out_b)
+        }
+    }
+    Bitmap { w: r, h: r, px: out }
+}
+
+pub fn corner_patch(backdrop: Bitmap, off_x: i32, off_y: i32, bg_argb: u32, w: i32, h: i32, radius: i32, corner: u64) -> Bitmap {
+    let half = std.num.min(w, h) / 2
+    let r = std.num.max(1, std.num.min(radius, half))
+    if w < 2 || h < 2 || half < 1 { return bitmap_flat(0, 0, 0) }
+    let ox = if corner == 1 || corner == 3 { w - r } else { 0 }
+    let oy = if corner == 2 || corner == 3 { h - r } else { 0 }
+    let has_bg = off_x >= 0 && off_y >= 0 && off_x + w <= backdrop.w && off_y + h <= backdrop.h && backdrop.px.len() == (backdrop.w * backdrop.h).to_u64()
+    let block = Vec.filled<u32>((r * r).to_u64(), 0)
+    if has_bg {
+        for yy in 0..r {
+            for xx in 0..r {
+                block[(yy * r + xx).to_u64()] = backdrop.px[((off_y + oy + yy) * backdrop.w + off_x + ox + xx).to_u64()]
+            }
+        }
+    }
+    corner_patch_block(block.view_of(), has_bg, bg_argb, w, h, radius, corner)
+}
+
+/// Alpha-blend a constant colour over every pixel; used for the search-field panel under the edit.
+priv fn overlay_argb(src: Bitmap, argb: u32) -> Bitmap {
+    let a = ((argb >> 24) & 0xFF).to_f64() / 255.0
+    let sr = unpack_r(argb)
+    let sg = unpack_g(argb)
+    let sb = unpack_b(argb)
+    let out = Vec.with_capacity<u32>(src.px.len())
+    let sp = src.px.view_of()
+    if a >= 1.0 {
+        for i in 0..sp.len() { out.push(argb) }
+        return Bitmap { w: src.w, h: src.h, px: out }
+    }
+    let keep = 1.0 - a
+    for i in 0..sp.len() {
+        let p = sp[i]
+        out.push(pack(unpack_r(p) * keep + sr * a, unpack_g(p) * keep + sg * a, unpack_b(p) * keep + sb * a))
+    }
+    Bitmap { w: src.w, h: src.h, px: out }
+}
+

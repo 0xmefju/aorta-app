@@ -1,0 +1,464 @@
+/// Query interpretation: units first, then currencies and crypto, then the calculator.
+namespace aorta
+
+pub const ARROW: str = "→"
+pub const EQUALS: str = "="
+
+pub struct OtherValue { text: str, label: str, copy: str }
+
+pub struct Card {
+    money: bool,
+    middle: str,
+    left_value: str,
+    left_label: str,
+    right_value: str,
+    right_label: str,
+    rate_line: str,
+    others: Vec<OtherValue>,
+    copy: Option<str>,
+}
+
+const ISO_CODES: str = " AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CLF CLP CNY COP COU CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL "
+
+const COIN_CODES: str = " BTC ETH SOL XRP DOGE ADA BNB USDT USDC LTC DOT AVAX LINK TRX BCH XLM XMR ATOM UNI MATIC SHIB ICP NEAR APT ARB OP FIL ETC ALGO VET HBAR SUI TON AAVE MKR LDO PEPE WIF BONK JUP INJ TIA SEI STX IMX "
+
+fn in_words(list: str, code: str) -> bool {
+    if code.is_empty() { return false }
+    for w in list.split(" ") {
+        if w == code { return true }
+    }
+    false
+}
+
+pub fn is_iso(code: str) -> bool { in_words(ISO_CODES, code) }
+pub fn is_curated_coin(code: str) -> bool { in_words(COIN_CODES, code) }
+
+@derive(Copy, Eq, Show)
+pub enum CurrencyKind { Fiat, Crypto }
+
+pub fn currency_kind(code: str) -> CurrencyKind {
+    if is_iso(code) { .Fiat } else { .Crypto }
+}
+
+const CURRENCY_DATA: str = "USD=US dollar|$|us dollar|us dollars|dollar|dollars|buck|bucks\nEUR=Euro|€|euro|euros\nGBP=British pound|£|british pound|british pounds|pound sterling|pounds sterling|sterling\nPLN=Polish złoty|zl|polish zloty|polish zlotys|zloty|zlotys|zlote\nCHF=Swiss franc|swiss franc|swiss francs\nJPY=Japanese yen|¥|japanese yen|yen\nCAD=Canadian dollar|canadian dollar|canadian dollars\nAUD=Australian dollar|australian dollar|australian dollars\nNZD=New Zealand dollar|new zealand dollar|new zealand dollars\nCNY=Chinese yuan|chinese yuan|yuan|renminbi\nINR=Indian rupee|indian rupee|indian rupees\nUAH=Ukrainian hryvnia|ukrainian hryvnia|hryvnia\nCZK=Czech koruna|czech koruna|czech korunas\nHUF=Hungarian forint|hungarian forint|forint\nSEK=Swedish krona|swedish krona|swedish kronor\nNOK=Norwegian krone|norwegian krone|norwegian kroner\nDKK=Danish krone|danish krone|danish kroner\nTRY=Turkish lira|turkish lira|turkish liras\nBRL=Brazilian real|brazilian real|brazilian reais\nMXN=Mexican peso|mexican peso|mexican pesos\nKRW=South Korean won|south korean won|korean won\nZAR=South African rand|south african rand|rand\nRUB=Russian ruble|russian ruble|russian rubles|rouble|rubles\nILS=Israeli shekel|israeli shekel|israeli shekels|shekel|shekels\nSAR=Saudi riyal|saudi riyal|saudi riyals|riyal|riyals\nAED=UAE dirham|uae dirham|uae dirhams|dirham|dirhams\nTHB=Thai baht|thai baht|baht\nIDR=Indonesian rupiah|indonesian rupiah|rupiah\nMYR=Malaysian ringgit|malaysian ringgit|ringgit\nPHP=Philippine peso|philippine peso|philippine pesos\nVND=Vietnamese dong|vietnamese dong|dong\nNGN=Nigerian naira|nigerian naira|naira\nEGP=Egyptian pound|egyptian pound|egyptian pounds\nARS=Argentine peso|argentine peso|argentine pesos\nCLP=Chilean peso|chilean peso|chilean pesos\nCOP=Colombian peso|colombian peso|colombian pesos\nPEN=Peruvian sol|peruvian sol|peruvian soles\nRON=Romanian leu|romanian leu|romanian lei\nBGN=Bulgarian lev|bulgarian lev|bulgarian leva\nSGD=Singapore dollar|singapore dollar|singapore dollars\nHKD=Hong Kong dollar|hong kong dollar|hong kong dollars\nTWD=New Taiwan dollar|taiwan dollar|taiwan dollars\nISK=Icelandic króna|icelandic krona|icelandic kronur\nKWD=Kuwaiti dinar\nQAR=Qatari riyal\nBHD=Bahraini dinar\nOMR=Omani rial\nJOD=Jordanian dinar\nLBP=Lebanese pound\nMAD=Moroccan dirham\nTND=Tunisian dinar\nKES=Kenyan shilling\nGHS=Ghanaian cedi\nPKR=Pakistani rupee|pakistani rupee|pakistani rupees\nBDT=Bangladeshi taka\nLKR=Sri Lankan rupee\nNPR=Nepalese rupee\nMMK=Myanmar kyat\nKHR=Cambodian riel\nLAK=Lao kip\nMNT=Mongolian tögrög\nKZT=Kazakhstani tenge\nUZS=Uzbekistani sum\nAZN=Azerbaijani manat\nGEL=Georgian lari\nAMD=Armenian dram\nBYN=Belarusian ruble\nMDL=Moldovan leu\nRSD=Serbian dinar\nBAM=Bosnia-Herzegovina convertible mark\nMKD=Macedonian denar\nALL=Albanian lek\nBTC=Bitcoin|₿|bitcoin|bitcoins\nETH=Ethereum|ethereum|ether|ethers\nSOL=Solana|solana\nXRP=XRP|ripple\nDOGE=Dogecoin|dogecoin\nADA=Cardano|cardano\nBNB=BNB|binance coin\nUSDT=Tether|tether\nUSDC=USD Coin|usd coin\nLTC=Litecoin|litecoin\nDOT=Polkadot|polkadot\nAVAX=Avalanche|avalanche\nLINK=Chainlink|chainlink\nTRX=TRON|tron\nBCH=Bitcoin Cash|bitcoin cash\nXLM=Stellar|stellar\nXMR=Monero|monero\nATOM=Cosmos|cosmos\nUNI=Uniswap|uniswap\nMATIC=Polygon|polygon\nSHIB=Shiba Inu|shiba inu\nICP=Internet Computer|internet computer\nNEAR=NEAR Protocol|near protocol\nAPT=Aptos|aptos\nARB=Arbitrum|arbitrum\nOP=Optimism|optimism\nFIL=Filecoin|filecoin\nETC=Ethereum Classic|ethereum classic\nALGO=Algorand|algorand\nVET=VeChain|vechain\nHBAR=Hedera|hedera\nSUI=Sui\nTON=Toncoin|toncoin\nAAVE=Aave|aave\nMKR=Maker|maker\nLDO=Lido DAO|lido dao\nPEPE=Pepe|pepe\nWIF=dogwifhat|dogwifhat\nBONK=Bonk|bonk\nJUP=Jupiter|jupiter\nINJ=Injective|injective\nTIA=Celestia|celestia\nSEI=Sei|sei\nSTX=Stacks|stacks\nIMX=Immutable|immutable\n"
+
+fn card_find_byte(b: [u8], from: u64, ch: u8) -> u64 {
+    let i = from
+    while i < b.len() && b[i] != ch { i += 1 }
+    i
+}
+
+pub fn currency_name(code: str) -> str {
+    let b: [u8] = CURRENCY_DATA
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        let eq = card_find_byte(b, i, 61)
+        if eq >= n { break }
+        let end = card_find_byte(b, eq + 1, 10)
+        if CURRENCY_DATA[i..eq] == code {
+            let bar = card_find_byte(b, eq + 1, 124)
+            let stop = if bar < end { bar } else { end }
+            return CURRENCY_DATA[eq + 1..stop].clone()
+        }
+        i = end + 1
+    }
+    code.clone()
+}
+
+fn is_ticker(s: str) -> bool {
+    let n = s.len()
+    if n < 3 || n > 12 { return false }
+    let has_letter = false
+    for i in 0..n {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' { continue }
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+            has_letter = true
+            continue
+        }
+        return false
+    }
+    has_letter
+}
+
+fn upper_ascii(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' { out.push_byte(b - 32) } else { out.push_byte(b) }
+    }
+    out
+}
+
+fn symbol_prefix(s: str) -> Option<(u64, str)> {
+    if s.starts_with("$") { return .Some((1, "USD")) }
+    if s.starts_with("€") { return .Some((3, "EUR")) }
+    if s.starts_with("£") { return .Some((2, "GBP")) }
+    if s.starts_with("¥") { return .Some((2, "JPY")) }
+    if s.starts_with("₿") { return .Some((3, "BTC")) }
+    if s.starts_with("zł") || s.starts_with("Zł") || s.starts_with("ZŁ") { return .Some((3, "PLN")) }
+    if s.starts_with("zl") || s.starts_with("ZL") || s.starts_with("Zl") || s.starts_with("zL") { return .Some((2, "PLN")) }
+    .None
+}
+
+/// Turn a currency token, symbol or common name into an upper-case code. `allow_ambiguous`
+/// admits "pound(s)" as GBP, which only makes sense when the target is a currency.
+/// Turn a currency token, symbol or common name into an upper-case code. `allow_ambiguous`
+/// admits "pound(s)" as GBP, which only makes sense when the target is a currency.
+pub fn currency_code(s: str, allow_ambiguous: bool) -> Option<str> {
+    let raw = s.trim()
+    let norm = norm_words(raw)
+    if norm.is_empty() { return .None }
+    if allow_ambiguous && (norm == "pound" || norm == "pounds") { return .Some("GBP") }
+    let b: [u8] = CURRENCY_DATA
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        let eq = card_find_byte(b, i, 61)
+        if eq >= n { break }
+        let end = card_find_byte(b, eq + 1, 10)
+        let bar = card_find_byte(b, eq + 1, 124)
+        let code = CURRENCY_DATA[i..eq]
+        let p = if bar < end { bar + 1 } else { end }
+        while p < end {
+            let next = card_find_byte(b, p, 124)
+            let stop = if next < end { next } else { end }
+            if CURRENCY_DATA[p..stop] == norm { return .Some(code.clone()) }
+            p = if next < end { next + 1 } else { end }
+        }
+        i = end + 1
+    }
+    if is_ticker(raw) { return .Some(upper_ascii(raw)) }
+    .None
+}
+
+pub struct ParsedMoney { value: f64, code: str, auto_ok: bool }
+
+/// Parse an amount with its currency on either side: `50 usd`, `50usd`, `$50`, `50 zł`.
+pub fn parse_amount_currency(s: str, target_context: bool) -> Option<ParsedMoney> {
+    let text = s.trim()
+    if text.is_empty() { return .None }
+    if symbol_prefix(text) is .Some(pre) {
+        let rest = text[pre.0..].trim()
+        let (v, used) = if parse_amount(rest) is .Some(p) { p } else { return .None }
+        if !rest[used..].trim().is_empty() { return .None }
+        let code = pre.1
+        let auto_ok = is_iso(code) || is_curated_coin(code)
+        return .Some(ParsedMoney { value: v, code, auto_ok })
+    }
+    let (v, used) = if parse_amount(text) is .Some(p) { p } else { return .None }
+    let rest = text[used..].trim()
+    if rest.is_empty() { return .None }
+    let code = if currency_code(rest, target_context) is .Some(c) { c } else { return .None }
+    let auto_ok = is_iso(code) || is_curated_coin(code)
+    .Some(ParsedMoney { value: v, code, auto_ok })
+}
+
+pub struct QuerySplit { left: str, target: str, has_connector: bool }
+
+fn split_last_token(s: str) -> Option<(str, str)> {
+    let text = s.trim()
+    let end = text.len()
+    while end > 0 && is_space_byte(text.byte(end - 1)) { end -= 1 }
+    let cut = end
+    while cut > 0 && !is_space_byte(text.byte(cut - 1)) { cut -= 1 }
+    if cut == 0 { return .None }
+    let left = text[0..cut].trim()
+    let right = text[cut..end].trim()
+    if left.is_empty() || right.is_empty() { return .None }
+    .Some((left, right))
+}
+
+fn parse_space_target(q: str) -> Option<(f64, str, str)> {
+    let (v, used) = if parse_amount(q) is .Some(p) { p } else { return .None }
+    let rest = q[used..].trim()
+    if split_last_token(rest) is .Some(parts) {
+        let from = if currency_code(parts.0, true) is .Some(c) { c } else { return .None }
+        let to = if currency_code(parts.1, true) is .Some(c) { c } else { return .None }
+        return .Some((v, from, to))
+    }
+    .None
+}
+
+fn is_connector(tok: str) -> bool {
+    let t = fold(tok)
+    t == "to" || t == "in" || t == "na"
+}
+
+fn is_space_byte(b: u8) -> bool { b == 32 || b == 9 }
+
+/// Split `<left> to|in|na <target>`. The rightmost connector that has text on both sides wins,
+/// so `10 in to cm` keeps `in` as the unit. A trailing connector or a one-letter connector
+/// prefix leaves an empty target so the caller can keep showing the amount-only conversion.
+pub fn split_target(q: str) -> QuerySplit {
+    let spans: Vec<(u64, u64)> = []
+    let n = q.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_space_byte(q.byte(i)) { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && !is_space_byte(q.byte(i)) { i += 1 }
+        spans.push((start, i))
+    }
+    if spans.len() >= 2 {
+        let j = spans.len() - 1
+        while j > 0 {
+            if j + 1 < spans.len() {
+                let (a, b) = spans[j]
+                if is_connector(q[a..b]) {
+                    let left = q[0..spans[j].0].trim()
+                    let target = q[spans[j].1..n].trim()
+                    return QuerySplit { left, target, has_connector: true }
+                }
+            }
+            j -= 1
+        }
+        let (a, b) = spans[spans.len() - 1]
+        let last = fold(q[a..b])
+        let trailing = is_connector(q[a..b]) || last == "t" || last == "i" || last == "n"
+        if trailing {
+            let left = q[0..a].trim()
+            return QuerySplit { left, target: "", has_connector: true }
+        }
+    }
+    QuerySplit { left: q.trim(), target: "", has_connector: false }
+}
+
+pub fn region_currency(loc: Locale) -> str {
+    let code = upper_ascii(loc.region_code.trim())
+    if is_iso(code) { code } else { "USD" }
+}
+
+pub fn auto_target(source: str, loc: Locale) -> str {
+    let home = region_currency(loc)
+    if source == home {
+        if home == "EUR" { "USD" } else { "EUR" }
+    } else {
+        home
+    }
+}
+
+pub fn other_currencies(source: str, main: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let pool: [str; 4] = ["USD", "EUR", "GBP", "CHF"]
+    for i in 0..4u64 {
+        let c = pool[i].clone()
+        if c == source || c == main { continue }
+        out.push(c)
+        if out.len() == 3 { break }
+    }
+    out
+}
+
+fn format_kind(v: f64, kind: CurrencyKind, sep: str, group: bool) -> str {
+    match kind {
+        .Fiat => if is_approx_magnitude(v) { format_scientific(v, sep) } else { format_fiat(v, sep, group) },
+        .Crypto => if is_approx_magnitude(v) { format_scientific(v, sep) } else { format_crypto(v, sep, group) },
+    }
+}
+
+fn rates_status_text(state: RatesState) -> str {
+    match state {
+        .Failed => "No exchange rates. Check your connection.",
+        _ => "Getting exchange rates…",
+    }
+}
+
+fn pending_money_card(amount: f64, from: str, to: str, state: RatesState, sep: str) -> Card {
+    let left_num = format_kind(amount, currency_kind(from), sep, true)
+    let left_mark = approx_mark(amount)
+    Card {
+        money: true, middle: ARROW,
+        left_value: "$left_mark$left_num $from", left_label: currency_name(from),
+        right_value: "…", right_label: currency_name(to),
+        rate_line: rates_status_text(state), others: [], copy: .None,
+    }
+}
+
+fn money_card(amount: f64, from: str, to: str, rates: Rates, now: u64, sep: str, with_others: bool) -> Option<Card> {
+    let rf = if lookup_rate(rates, from) is .Some(v) { v } else { return .None }
+    let rt = if lookup_rate(rates, to) is .Some(v) { v } else { return .None }
+    let result = amount / rf * rt
+    let rate = rt / rf
+    if !std.f64.is_finite(result) || !std.f64.is_finite(rate) { return .None }
+    let left_num = format_kind(amount, currency_kind(from), sep, true)
+    let right_num = format_kind(result, currency_kind(to), sep, true)
+    let copy_num = format_kind(result, currency_kind(to), sep, false)
+    let rate_num = format_kind(rate, currency_kind(to), sep, true)
+    let left_mark = approx_mark(amount)
+    let right_mark = approx_mark(result)
+    let rate_op = if is_approx_magnitude(rate) { " ≈ " } else { " = " }
+    let rate_line = "1 $from$rate_op$rate_num $to · ${rates_age_text(rates.fetched, now)}"
+    let others: Vec<OtherValue> = []
+    if with_others {
+        for code in other_currencies(from, to) {
+            if lookup_rate(rates, code) is .Some(rc) {
+                let v = amount / rf * rc
+                if std.f64.is_finite(v) {
+                    let num = format_kind(v, currency_kind(code), sep, true)
+                    let cpy = format_kind(v, currency_kind(code), sep, false)
+                    let mark = approx_mark(v)
+                    others.push(OtherValue { text: "$mark$num $code", label: currency_name(code), copy: cpy })
+                }
+            }
+        }
+    }
+    .Some(Card {
+        money: true, middle: ARROW,
+        left_value: "$left_mark$left_num $from", left_label: currency_name(from),
+        right_value: "$right_mark$right_num $to", right_label: currency_name(to),
+        rate_line, others, copy: .Some(copy_num),
+    })
+}
+
+fn unit_card(amount: f64, from: UnitDef, to: UnitDef, sep: str) -> Option<Card> {
+    let result = if convert_unit(amount, from, to) is .Some(v) { v } else { return .None }
+    let left_num = format_plain_auto(amount, sep, true)
+    let right_num = format_plain_auto(result, sep, true)
+    let copy_num = format_plain_auto(result, sep, false)
+    let left_mark = approx_mark(amount)
+    let right_mark = approx_mark(result)
+    .Some(Card {
+        money: false, middle: ARROW,
+        left_value: "$left_mark$left_num ${from.symbol}", left_label: from.name.clone(),
+        right_value: "$right_mark$right_num ${to.symbol}", right_label: to.name.clone(),
+        rate_line: unit_rate_line(from, to, sep), others: [], copy: .Some(copy_num),
+    })
+}
+
+fn calc_card(c: CalcResult, sep: str) -> Card {
+    let (num, approx) = calc_text(c, sep, true)
+    let (copy_num, _) = calc_text(c, sep, false)
+    let shown = if approx { "≈ $num" } else { num }
+    Card {
+        money: false, middle: EQUALS,
+        left_value: c.expr.clone(), left_label: "Expression",
+        right_value: shown, right_label: "Result",
+        rate_line: "", others: [], copy: .Some(copy_num),
+    }
+}
+
+enum ExplicitOutcome { Card(Card), Fallback, Reject }
+
+fn explicit_money(m: ParsedMoney, to: str, rates: RatesState, loc: Locale, now: u64) -> ExplicitOutcome {
+    match rates {
+        .Ready { rates: r } => {
+            let have_from = lookup_rate(r, m.code)
+            let have_to = lookup_rate(r, to)
+            if have_from is .Some(_) && have_to is .Some(_) {
+                if money_card(m.value, m.code, to, r, now, loc.decimal, false) is .Some(c) {
+                    return .Card(c)
+                }
+                return .Reject
+            }
+            let target_known = is_iso(to) || is_curated_coin(to)
+            if !target_known && m.auto_ok { .Fallback } else { .Reject }
+        }
+        _ => .Card(pending_money_card(m.value, m.code, to, rates, loc.decimal)),
+    }
+}
+
+fn auto_money(m: ParsedMoney, rates: RatesState, loc: Locale, now: u64) -> Option<Card> {
+    let target = auto_target(m.code, loc)
+    match rates {
+        .Ready { rates: r } => money_card(m.value, m.code, target, r, now, loc.decimal, true),
+        _ => .Some(pending_money_card(m.value, m.code, target, rates, loc.decimal)),
+    }
+}
+
+/// The one card a query asks for, if any. Priority: explicit units, explicit money, amount-only
+/// units, amount-only money, then the calculator.
+pub fn build_card(query: str, rates: RatesState, loc: Locale, now: u64) -> Option<Card> {
+    let q = query.trim()
+    if q.is_empty() { return .None }
+    let sp = split_target(q)
+
+    // 1. Explicit unit conversion. Two recognised but incompatible units show no card.
+    if sp.has_connector && !sp.target.is_empty() {
+        if parse_amount_unit(sp.left) is .Some(fu) {
+            if find_unit(sp.target) is .Some(tu) {
+                if fu.unit.category != tu.category { return .None }
+                return unit_card(fu.value, fu.unit, tu, loc.decimal)
+            }
+        }
+    }
+
+    // 2. Explicit currency or crypto conversion.
+    if sp.has_connector && !sp.target.is_empty() {
+        if parse_amount_currency(sp.left, true) is .Some(lm) {
+            if currency_code(sp.target, true) is .Some(tc) {
+                match explicit_money(lm, tc, rates, loc, now) {
+                    .Card(c) => return .Some(c),
+                    .Fallback => {}
+                    .Reject => return .None,
+                }
+            }
+        }
+    }
+
+    // 2b. Space-separated target: `50 usd pln`.
+    if !sp.has_connector {
+        if parse_space_target(q) is .Some(st) {
+            let auto_ok = is_iso(st.1) || is_curated_coin(st.1)
+            let pm = ParsedMoney { value: st.0, code: st.1, auto_ok }
+            match explicit_money(pm, st.2, rates, loc, now) {
+                .Card(c) => return .Some(c),
+                .Fallback => {}
+                .Reject => return .None,
+            }
+        }
+    }
+
+    // 3. Amount-only unit conversion (including a connector with no usable target yet).
+    if !sp.has_connector {
+        if parse_amount_unit(q) is .Some(fu) {
+            if default_unit(fu.unit) is .Some(to) {
+                if unit_card(fu.value, fu.unit, to, loc.decimal) is .Some(c) { return .Some(c) }
+            }
+        }
+    } else {
+        if sp.target.is_empty() {
+            if parse_amount_unit(q) is .Some(fu) {
+                if default_unit(fu.unit) is .Some(to) {
+                    if unit_card(fu.value, fu.unit, to, loc.decimal) is .Some(c) { return .Some(c) }
+                }
+            }
+        }
+        if parse_amount_unit(sp.left) is .Some(fu) {
+            if default_unit(fu.unit) is .Some(to) {
+                if unit_card(fu.value, fu.unit, to, loc.decimal) is .Some(c) { return .Some(c) }
+            }
+        }
+    }
+
+    // 4. Amount-only currency or crypto: only fiat ISO codes and well-known coins.
+    if !sp.has_connector {
+        if parse_amount_currency(q, false) is .Some(m) && m.auto_ok {
+            if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
+        } else {
+            // Incomplete space-separated target: `50 usd p` keeps showing the region conversion.
+            if split_last_token(q) is .Some(parts) && parts.1.len() <= 2 {
+                if parse_amount_currency(parts.0, false) is .Some(m) && m.auto_ok {
+                    if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
+                }
+            }
+        }
+    } else {
+        if sp.target.is_empty() {
+            if parse_amount_currency(q, false) is .Some(m) && m.auto_ok {
+                if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
+            }
+        }
+        if parse_amount_currency(sp.left, false) is .Some(m) && m.auto_ok {
+            if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
+        }
+    }
+
+    // 5. Calculator.
+    if eval_calc(q, loc.decimal) is .Some(c) {
+        return .Some(calc_card(c, loc.decimal))
+    }
+    .None
+}

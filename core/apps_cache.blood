@@ -1,0 +1,55 @@
+/// Saved installed apps: one `id<TAB>name` line for each, sorted by folded name.
+namespace aorta
+
+fn fits_line(s: str) -> bool { !s.contains("\t") && !s.contains("\r") && !s.contains("\n") }
+
+pub fn parse_apps(text: str) -> Vec<App> {
+    let out: Vec<App> = []
+    let seen: Set<str> = Set.new()
+    let b: [u8] = text
+    let n = b.len()
+    let at: u64 = 0
+    while at < n {
+        let start = at
+        let end = std.bytes.next_line(b, mut at)
+        let tab = std.bytes.find_byte(b, start, end, 9)
+        if tab >= end || tab == start || tab + 1 == end { continue }
+        if std.bytes.find_byte(b, tab + 1, end, 9) < end { continue }
+        if std.bytes.find_byte(b, start, tab, 13) < tab { continue }
+        if std.bytes.find_byte(b, tab + 1, end, 13) < end { continue }
+        let id: view str = text[start..tab]
+        let name: view str = text[tab + 1..end]
+        if !seen.insert(id.to_owned()) { continue }
+        let folded = fold(name)
+        let sig = name_mask(folded)
+        out.push(App { id: id.to_owned(), name: name.to_owned(), folded: move folded, target: app_target(id), sig })
+    }
+    stable_sort_by(mut out, { a, b => a.folded.cmp(b.folded) })
+    out
+}
+
+pub fn format_apps(apps: Vec<App>) -> str {
+    let out = std.text.with_capacity(apps.len() * 24u64)
+    for a in apps {
+        if a.id.is_empty() || a.name.is_empty() || !fits_line(a.id) || !fits_line(a.name) { continue }
+        out.push(a.id)
+        out.push_byte('\t')
+        out.push(a.name)
+        out.push_byte('\n')
+    }
+    out
+}
+
+/// A missing or unreadable file is a first run.
+pub fn load_apps(folder: str) -> Vec<App> needs { std.sys.Fs } {
+    parse_apps(std.sys.Fs.read_text("$folder\\apps.tsv") ?? "")
+}
+
+pub fn save_apps(folder: str, apps: Vec<App>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = format_apps(apps)
+    let path = "$folder\\apps.tsv"
+    let old = std.sys.Fs.read_text(path) ?? ""
+    if old == text { return }
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic(path, text)?
+}

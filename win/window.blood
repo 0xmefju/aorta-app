@@ -1,0 +1,329 @@
+/// The window, its messages, the hotkey and the notification area.
+namespace aorta
+
+pub const CLASS_NAME: str = "AortaLauncher"
+
+// What the window procedure leaves in the queue for the main loop.
+pub const APP_CHANGED: u32 = 0x8001
+pub const APP_DEACTIVATED: u32 = 0x8002
+pub const APP_HIDE: u32 = 0x8003
+pub const APP_TRAY: u32 = 0x8004
+pub const APP_NEWS: u32 = 0x8005
+/// Another copy of Aorta was started: show this one.
+pub const APP_SHOW: u32 = 0x8006
+pub const APP_TASKBAR: u32 = 0x8007
+/// `--quit` asks the running copy to leave through its own message loop.
+pub const APP_QUIT: u32 = 0x8008
+/// The edit repainted after a message that may have moved its caret.
+pub const APP_CARET: u32 = 0x8009
+const TRAY_CALLBACK: u32 = 0x8100
+const QUIT_WAIT_MS: u32 = 3000
+
+const DC_BRUSH: i32 = 18
+const USER_DATA: i32 = -21
+/// Set on the window while place_window moves it, so its own WM_DPICHANGED does not hide it.
+const PLACING_PROP: str = "AortaPlacing"
+
+/// Windows calls this directly, so it holds no state: it answers what needs an answer now and
+/// posts the rest to the queue.
+@c_fn("aorta_window")
+fn on_window_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
+    if m == 0x14 { return 1 }
+    if m == 0x133 {
+        let code = window_look_code(h)
+        let colours = edit_colours(theme_from_code(code), glass_from_code(code))
+        let _ = Win.text_colour(w, colours.0)
+        let _ = Win.back_colour(w, colours.1)
+        let _ = Win.brush_colour(w, colours.1)
+        return Win.stock(DC_BRUSH).to_i64()
+    }
+    if m == 0x111 && (w >> 16) & 0xFFFF == 0x300 { let _ = Win.post(h, APP_CHANGED, 0, 0) }
+    if m == 0x06 && w & 0xFFFF == 0 { let _ = Win.post(h, APP_DEACTIVATED, 0, 0) }
+    if m == 0x10 {
+        let _ = Win.post(h, APP_HIDE, 0, 0)
+        return 0
+    }
+    // Resolution or scaling changed while open: hide it so the next open uses the new size.
+    // place_window marks its own move so crossing monitors never hides a visible popup.
+    if m == 0x7E && Win.is_visible(h) != 0 { let _ = Win.post(h, APP_HIDE, 0, 0) }
+    if m == 0x2E0 && Win.is_visible(h) != 0 && Win.get_prop(h, wide(PLACING_PROP)) == 0 { let _ = Win.post(h, APP_HIDE, 0, 0) }
+    if m == TRAY_CALLBACK { let _ = Win.post(h, APP_TRAY, 0, l) }
+    // Registered messages: the only broadcast that matters is "TaskbarCreated".
+    if m >= 0xC000 { let _ = Win.post(h, APP_TASKBAR, m.to_u64(), 0) }
+    Win.default(h, m, w, l)
+}
+
+/// The icon of the program at the size of the system metric `width`; the height is the next one.
+/// Windows owns it (LR_SHARED).
+fn app_icon(width: i32) -> u64 needs { Win } {
+    Win.image(Win.module(0), 1, 1, Win.metric(width), Win.metric(width + 1), 0x8000)
+}
+
+pub fn create_window() -> u64 needs { Win } { create_window_named(CLASS_NAME, "Aorta") }
+
+/// Remember the theme, accent and glass mode on the window itself; the window procedures stay stateless.
+pub fn set_theme_data(h: u64, theme: Theme, accent: Accent, glass: Glass) needs { Win } {
+    let _ = Win.set_window_long(h, USER_DATA, look_code(theme, accent, glass))
+}
+
+/// The look code last stored on `h` by set_theme_data.
+pub fn window_look_code(h: u64) -> i64 needs { Win } { Win.window_long(h, USER_DATA) }
+
+/// A separate class keeps a normal Aorta from finding this window.
+pub fn create_window_named(class_name: str, title: str) -> u64 needs { Win } {
+    let name = wide(class_name)
+    defer keep(name)
+    let module = Win.module(0)
+    let class: [u64; 9] = [0, Win.window_proc().raw(), 0, module, app_icon(11), Win.cursor(0, 32512), 0, 0, Win.address(name, name, 0)]
+    let _ = Win.register_class(class)
+    // WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN.
+    let h = Win.create(0x88, name, wide(title), 0x82000000, 0, 0, 10, 10, 0, 0, module, 0)
+    // DWMWCP_DONOTROUND: the rounded shape comes from our own region and painted corners.
+    let _ = Win.dwm_set(h, 33, [1], 4)
+    let _ = Win.dwm_set(h, 34, [BORDER], 4)
+    let _ = Win.dwm_set(h, 20, [1], 4)
+    h
+}
+
+/// The search box is a real edit control: selection, clipboard, IME and screen readers come with it.
+/// It is subclassed only to paint its selection with the theme accent instead of the system colour.
+pub fn create_edit(parent: u64) -> u64 needs { Win } {
+    let h = Win.create(0, wide("EDIT"), wide(""), 0x50000080, 0, 0, 10, 10, parent, 1, Win.module(0), 0)
+    let old = Win.set_window_long(h, -4, Win.edit_proc().raw().to_i64()).to_u64()
+    create_caret_state(h, old)
+    h
+}
+
+/// Clear the query and put the caret at the start without gliding from its old place.
+pub fn clear_edit(edit: u64) needs { Win } {
+    snap_caret(edit)
+    let _ = Win.send(edit, 0xB1, 0, 0)
+    let _ = Win.send_text(edit, 0x0C, 0, wide(""))
+    snap_caret(edit)
+}
+
+/// Messages that make the edit repaint, change its text, selection, focus or scroll.
+fn edit_repaints(m: u32, w: u64) -> bool {
+    if m == 0x200 { return w & 1 != 0 }
+    match m {
+        0x0005 | 0x0007 | 0x0008 | 0x000C | 0x0030 | 0x00D3 | 0x0100 | 0x0102 |
+        0x0104 | 0x0109 | 0x0111 | 0x0201 | 0x0202 | 0x0203 | 0x020A | 0x0286 | 0x0300 |
+        0x0302 | 0x0303 | 0x0304 | 0x00B1 | 0x00B7 | 0x00C2 | 0x00C5 | 0x00C7 => true,
+        _ => false,
+    }
+}
+
+/// True when nothing that affects the edit's pixels changed since the last paint.
+fn edit_visual_same(h: u64) -> bool needs { Win } {
+    let client: [i32; 4] = [0, 0, 0, 0]
+    let _ = Win.client_rect(h, mut client)
+    let w = client[2] - client[0]
+    let hh = client[3] - client[1]
+    if w <= 0 || hh <= 0 { return false }
+    let code = window_look_code(Win.parent(h))
+    let dpi = caret_dpi(h)
+    let margin = edit_margins(dpi, theme_from_code(code)).0
+    let font = Win.send(h, 0x31, 0, 0).to_u64()
+    let len = Win.send(h, 0x0E, 0, 0).to_u64()
+    let buf: Vec<u16> = Vec.filled<u16>(len + 1, 0)
+    if len > 0 {
+        let slice = buf.items.slice_mut(0, len + 1)
+        let _ = Win.read_text(h, 0x0D, len + 1, mut slice)
+    }
+    let hash = hash_units(buf.view_of(), len)
+    let sel = Win.send(h, 0xB0, 0, 0)
+    let start = std.num.min((sel & 0xFFFF).to_u64(), len)
+    let end = std.num.min(((sel >> 16) & 0xFFFF).to_u64(), len)
+    let origin = if len > 0 { signed16(Win.send(h, 0xD6, 0, 0)) } else { margin }
+    let focused = Win.focus_window() == h
+    let p: [i32; 2] = [0, 0]
+    let caret_x = if focused && Win.caret_position(mut p) != 0 { p[0] } else { 0 }
+    caret_msg_same(h, w, hh, code, dpi, font, len, hash, start, end, origin, focused, caret_x)
+}
+
+/// The edit repaints straight to its client DC so native drawing never stays on screen.
+fn repaint_edit(h: u64, force: bool) needs { Win } {
+    let owner = Win.parent(h)
+    if owner == 0 || Win.is_visible(owner) == 0 { return }
+    if !force && edit_visual_same(h) { return }
+    let dc = Win.screen_dc(h)
+    if dc != 0 {
+        let client: [i32; 4] = [0, 0, 0, 0]
+        let _ = Win.client_rect(h, mut client)
+        paint_edit(h, dc, 0, 0, client[2] - client[0], client[3] - client[1])
+        let _ = Win.release_dc(h, dc)
+    }
+    if Win.focus_window() == h {
+        let parent = Win.parent(h)
+        if parent != 0 && Win.is_visible(parent) != 0 { let _ = Win.post(parent, APP_CARET, 0, 0) }
+    }
+}
+
+/// Windows calls this directly, so it holds no state: the original procedure lives on the control.
+@c_fn("aorta_edit")
+fn on_edit_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
+    let st = edit_proc_state(h)
+    let old = st.0
+    if m == 0x0F {
+        if st.1 {
+            let r = Win.call_window_proc(old, h, m, w, l)
+            let _ = Win.hide_caret(h)
+            return r
+        }
+        let rect: [i32; 4] = [0, 0, 0, 0]
+        let has_rect = Win.get_update_rect(h, mut rect, 0) != 0
+        let ps: [u64; 9] = [0; 9]
+        let dc = Win.begin_paint(h, mut ps)
+        if dc != 0 {
+            if has_rect {
+                paint_edit(h, dc, rect[0], rect[1], rect[2], rect[3])
+            } else {
+                let client: [i32; 4] = [0, 0, 0, 0]
+                let _ = Win.client_rect(h, mut client)
+                paint_edit(h, dc, 0, 0, client[2] - client[0], client[3] - client[1])
+            }
+        }
+        let _ = Win.end_paint(h, ps)
+        return 0
+    }
+    if m == 0x14 { return 1 }
+    if m == 0x318 {
+        if w != 0 {
+            let client: [i32; 4] = [0, 0, 0, 0]
+            let _ = Win.client_rect(h, mut client)
+            paint_edit(h, w, 0, 0, client[2] - client[0], client[3] - client[1])
+        }
+        return 0
+    }
+    if m == 0x10D {
+        edit_set_composing(h, true)
+        let r = Win.call_window_proc(old, h, m, w, l)
+        let _ = Win.hide_caret(h)
+        return r
+    }
+    if m == 0x10E {
+        let r = Win.call_window_proc(old, h, m, w, l)
+        edit_set_composing(h, false)
+        let _ = Win.hide_caret(h)
+        repaint_edit(h, true)
+        return r
+    }
+    let r = Win.call_window_proc(old, h, m, w, l)
+    if edit_composing(h) {
+        let _ = Win.hide_caret(h)
+        return r
+    }
+    if m == 0x07 { for _ in 0..8u64 { let _ = Win.hide_caret(h) } } else { let _ = Win.hide_caret(h) }
+    if edit_repaints(m, w) {
+        let force = m == 0x07 || m == 0x08
+        repaint_edit(h, force)
+    }
+    r
+}
+
+priv fn keep<T>(_v: T) {}
+
+/// Register the shortcut and return its name, or `.None` when other programs hold every choice.
+pub fn claim_hotkey(h: u64) -> Option<str> needs { Win } {
+    if Win.hotkey(h, 1, 0x4001, 0x20) != 0 { return .Some("Alt+Space") }
+    if Win.hotkey(h, 1, 0x4003, 0x20) != 0 { return .Some("Ctrl+Alt+Space") }
+    .None
+}
+
+/// NIM_ADD is 0, NIM_DELETE is 2.
+pub fn tray(h: u64, what: u32, tip: str) needs { Win } {
+    // NOTIFYICONDATAW is 976 bytes: size, window at 8, id 16, flags 20, callback 24, icon 32, tip 40.
+    let d: [u16; 488] = [0; 488]
+    d[0] = 976
+    for i in 0..4u64 { d[4 + i] = (h >> (i * 16).to_u32()).to_u16() }
+    d[8] = 1
+    d[10] = 7
+    d[12] = TRAY_CALLBACK.to_u16()
+    // SM_CXSMICON
+    let icon = app_icon(49)
+    for i in 0..4u64 { d[16 + i] = (icon >> (i * 16).to_u32()).to_u16() }
+    let text = std.utf16.utf8_to_utf16(tip)
+    for i in 0..std.num.min(text.len(), 127) { d[20 + i] = text[i] }
+    let _ = Win.notify_icon(what, d)
+}
+
+pub const MENU_OPEN: i32 = 1
+pub const MENU_REINDEX: i32 = 2
+pub const MENU_QUIT: i32 = 3
+pub const MENU_SETTINGS: i32 = 4
+
+/// Show the menu of the notification area and return the choice, or zero.
+pub fn tray_menu(h: u64) -> i32 needs { Win } {
+    let m = Win.menu()
+    let _ = Win.menu_item(m, 0, 1, wide("Open Aorta"))
+    let _ = Win.menu_item(m, 0, 4, wide("Settings"))
+    let _ = Win.menu_item(m, 0, 2, wide("Refresh index"))
+    let _ = Win.menu_item(m, 0x800, 0, wide(""))
+    let _ = Win.menu_item(m, 0, 3, wide("Quit"))
+    let p: [i32; 2] = [0, 0]
+    let _ = Win.cursor_position(mut p)
+    // Without this the menu stays open when the user clicks elsewhere.
+    let _ = Win.set_foreground(h)
+    let choice = Win.track_menu(m, 0x180, p[0], p[1], 0, h, 0)
+    let _ = Win.drop_menu(m)
+    choice
+}
+
+/// Put the window on the screen that has the pointer, centred horizontally one third down the
+/// work area. Returns its effective DPI (scale * 96), not the raw monitor DPI.
+pub fn place_window(h: u64) -> i32 needs { Win } {
+    let p: [i32; 2] = [0, 0]
+    let _ = Win.cursor_position(mut p)
+    let point = p[0].to_u32().to_u64() | (p[1].to_u32().to_u64() << 32)
+    let info: [i32; 10] = [40, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Win.monitor_info(Win.monitor_at(point, 2), mut info)
+    let wr: [i32; 4] = [0, 0, 0, 0]
+    let have_rect = Win.window_rect(h, mut wr) != 0
+    let cx = (wr[0] + wr[2]) / 2
+    let cy = (wr[1] + wr[3]) / 2
+    let on_monitor = have_rect && cx >= info[1] && cx < info[3] && cy >= info[2] && cy < info[4]
+    let raw_dpi = if on_monitor { Win.dpi(h).to_i32() } else { 0 }
+    let moved_to_monitor = raw_dpi <= 0
+    // Crossing monitors with different scaling sends WM_DPICHANGED; mark our own moves so the
+    // window procedure does not hide a visible popup.
+    if moved_to_monitor {
+        let _ = Win.set_prop(h, wide(PLACING_PROP), 1)
+        // The window takes the DPI of a screen once it is on it. SWP_NOZORDER | SWP_NOACTIVATE.
+        let _ = Win.place(h, 0, info[5], info[6], 10, 10, 0x14)
+    }
+    let dpi = if moved_to_monitor { Win.dpi(h).to_i32() } else { raw_dpi }
+    let size = popup_size(dpi, info[7] - info[5], info[8] - info[6])
+    let x = info[5] + (info[7] - info[5] - size.w) / 2
+    let y = info[6] + (info[8] - info[6] - size.h) / 3
+    let same_size = have_rect && wr[2] - wr[0] == size.w && wr[3] - wr[1] == size.h
+    let same_pos = have_rect && wr[0] == x && wr[1] == y
+    if moved_to_monitor || !same_size || !same_pos {
+        if !moved_to_monitor { let _ = Win.set_prop(h, wide(PLACING_PROP), 1) }
+        let _ = Win.place(h, 0, x, y, size.w, size.h, 0x14)
+        let _ = Win.remove_prop(h, wide(PLACING_PROP))
+    }
+    if !same_size {
+        // A region one pixel larger than the painted shape lets anti-aliased corner pixels stay
+        // inside the window; pixels outside the rounded shape are painted with the captured backdrop.
+        let r = corner_radius(size.dpi)
+        let rgn = Win.round_region(-1, -1, size.w + 2, size.h + 2, (r + 1) * 2, (r + 1) * 2)
+        if rgn != 0 {
+            if Win.set_window_region(h, rgn, 1) == 0 { let _ = Win.delete_object(rgn) }
+        }
+    }
+    size.dpi
+}
+
+/// `--quit`: ask the running copy to exit cleanly and wait briefly; no copy means success.
+pub fn quit_running() -> u8 needs { Win } {
+    let h = Win.find_window(wide(CLASS_NAME), 0)
+    if h == 0 { return 0 }
+    let _ = Win.post(h, APP_QUIT, 0, 0)
+    let waited: u32 = 0
+    while waited < QUIT_WAIT_MS {
+        Win.sleep(10)
+        waited += 10
+        if Win.find_window(wide(CLASS_NAME), 0) == 0 { return 0 }
+    }
+    1
+}

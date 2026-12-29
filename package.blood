@@ -1,0 +1,33 @@
+/// Aorta: a keyboard launcher for Windows.
+Package {
+    name: "aorta"
+    version: "0.1.2"
+    entry: "aorta.main"
+    unloaded: ["installer/build.blood"]
+    windows: Windows { icon: "assets/aorta.ico", product: "Aorta", description: "Aorta" }
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "aorta_window", "aorta_edit", "memcpy",
+            "RegisterClassW", "CreateWindowExW", "DefWindowProcW", "CallWindowProcW", "ShowWindow", "IsWindowVisible", "SetWindowPos", "FindWindowW", "RegisterWindowMessageW",
+            "GetMessageW", "TranslateMessage", "DispatchMessageW", "PostMessageW", "SendMessageW", "SetForegroundWindow", "AllowSetForegroundWindow", "SetFocus", "GetFocus", "GetCaretPos", "GetKeyState", "SetTimer", "KillTimer", "SystemParametersInfoW",
+            "ValidateRect", "InvalidateRect", "BeginPaint", "EndPaint", "GetUpdateRect", "GetClientRect", "GetParent", "GetDpiForWindow", "SetProcessDpiAwarenessContext", "GetCursorPos", "MonitorFromPoint", "GetMonitorInfoW", "LoadCursorW", "LoadImageW", "GetSystemMetrics", "MessageBeep",
+            "RegisterHotKey", "UnregisterHotKey", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "Shell_NotifyIconW", "GetModuleHandleW", "GetCurrentProcess", "GetGuiResources", "GetLastError", "CreateMutexW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetPropW", "GetPropW", "RemovePropW",
+            "GetDC", "ReleaseDC", "CreateCompatibleDC", "CreateCompatibleBitmap", "DeleteDC", "DeleteObject", "SelectObject", "BitBlt", "AlphaBlend", "CreateFontW", "SaveDC", "RestoreDC", "IntersectClipRect",
+            "CreateDIBSection", "CreateRoundRectRgn", "SetWindowRgn", "GetWindowRect",
+            "AddFontMemResourceEx", "RemoveFontMemResourceEx", "aorta_font_data", "aorta_font_size",
+            "SetTextColor", "SetBkColor", "SetBkMode", "SetDCBrushColor", "GetStockObject", "FillRect", "DrawTextW", "GetTextMetricsW", "GetTextFaceW", "HideCaret",
+            "GdiplusStartup", "GdipCreateFromHDC", "GdipDeleteGraphics", "GdipSetSmoothingMode", "GdipCreateSolidFill", "GdipDeleteBrush", "GdipCreatePath", "GdipAddPathArc", "GdipClosePathFigure", "GdipFillPath", "GdipFillRectangle", "GdipDeletePath",
+            "GdipCreateLineBrush", "GdipSetPenBrushFill", "GdipCreatePathGradientFromPath", "GdipSetPathGradientCenterColor", "GdipSetPathGradientSurroundColorsWithCount", "GdipGetPointCount",
+            "GdipCreatePen1", "GdipSetPenLineCap197819", "GdipSetPenLineJoin", "GdipAddPathLine", "GdipDrawPath", "GdipDeletePen",
+            "DwmSetWindowAttribute", "GetSystemTimeAsFileTime", "GetSystemTimePreciseAsFileTime", "GetProcessTimes", "PeekMessageW", "Sleep", "FindFirstFileExW", "FindNextFileW", "FindClose",
+            "CoInitializeEx", "CoUninitialize", "CoTaskMemFree", "SHGetKnownFolderItem", "SHGetKnownFolderPath", "SHCreateItemFromParsingName", "ShellExecuteW",
+            "GetLocaleInfoEx", "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
+            "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSetTimeouts", "WinHttpSendRequest", "WinHttpReceiveResponse", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle",
+        ]
+        windows: Link {
+            c_sources: ["assets/fonts/aorta_font.c"]
+            libs: ["user32", "gdi32", "gdiplus", "msimg32", "dwmapi", "shell32", "ole32", "kernel32", "winhttp"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:winhttp.dll", "-Wl,/DELAYLOAD:shell32.dll", "-Wl,/DELAYLOAD:ole32.dll", "-Wl,/DELAYLOAD:msimg32.dll", "-Wl,/DELAYLOAD:gdiplus.dll"]
+        }
+    }
+}

@@ -1,0 +1,121 @@
+/// The files of the user: Desktop, Documents, Downloads, Pictures, Music and Videos.
+namespace aorta
+
+/// Enough for a large home, and a bound on memory if a folder holds something enormous.
+const MAX_ENTRIES: u64 = 200000
+
+const ROOTS: [[u64; 2]; 6] = [
+    [0x424cdb2cb4bfcc3a, 0x41c6879ae97f29b0], // Desktop
+    [0x46af238ffdd39ad0, 0xc7690348856cb4ad], // Documents
+    [0x4565123f374de290, 0x7b465e92c4396491], // Downloads
+    [0x46764e1e33e28130, 0xbbc33b5c39985a83], // Pictures
+    [0x48d36d194bd8d571, 0x430e0820224297be], // Music
+    [0x455b99b518989b1d, 0xfcdde4747cab1c84], // Videos
+]
+
+const HIDDEN: u32 = 2
+const SYSTEM: u32 = 4
+const DIRECTORY: u32 = 0x10
+const REPARSE: u32 = 0x400
+const NO_FILE: i64 = -1
+
+/// Folders full of files nobody looks for by name.
+fn is_noise(folder: str) -> bool {
+    folder.starts_with(".") || folder.starts_with("$$") || folder == "node_modules" || folder == "target" || folder == "__pycache__" || folder == "venv"
+}
+
+fn root_folders() -> Vec<str> needs { Win } {
+    let out: Vec<str> = []
+    for id in ROOTS {
+        let at: [u64; 1] = [0]
+        let status = Win.known_path(id, 0, 0, mut at)
+        let path = taken(at[0])
+        if status >= 0 && !path.is_empty() && !out.contains(path) { out.push(move path) }
+    }
+    out
+}
+
+pub fn index_files(jobs: std.sync.Channel<Job>) -> FileIndex needs { Win } { index_from(root_folders(), jobs) }
+
+const COMPACT_LIMIT: u64 = 16384
+
+/// Drop a grown vector's spare capacity when that is cheap and saves at least a quarter.
+fn compact_vec<T: ?Discard>(move v: Vec<T>) -> Vec<T> {
+    let n = v.len()
+    if n > COMPACT_LIMIT || v.cap() <= n + n / 4 { return v }
+    let out = Vec.with_capacity<T>(n)
+    for x in move v { out.push(x) }
+    out
+}
+
+fn compact_index(move index: FileIndex) -> FileIndex {
+    index.entries = compact_vec(move index.entries)
+    index.names = compact_vec(move index.names)
+    index.sigs = compact_vec(move index.sigs)
+    index.packed = compact_vec(move index.packed)
+    index.offsets = compact_vec(move index.offsets)
+    index.dirs = compact_vec(move index.dirs)
+    index
+}
+
+/// Append the UTF-16 name (up to the first NUL) to `out` as UTF-8; return its byte range.
+fn push_name(units: [u16], mut out: Vec<u8>) -> (u32, u32) {
+    let start = out.len().to_u32()
+    let n: u64 = 0
+    while n < units.len() && units[n] != 0 { n += 1 }
+    let ascii = true
+    for i in 0..n {
+        if units[i] >= 0x80 { ascii = false; break }
+    }
+    if ascii {
+        for i in 0..n { out.push_byte(units[i].to_u8()) }
+    } else {
+        out.push_str(std.utf16.utf16_to_utf8_lossy(units[0..n]))
+    }
+    let end = out.len().to_u32()
+    (start, end)
+}
+
+/// Walk folder by folder, so that a cut at the limit loses the deepest files. Stops when `jobs`
+/// closes, which is how the program ends.
+fn index_from(move roots: Vec<str>, jobs: std.sync.Channel<Job>) -> FileIndex needs { Win } {
+    let index = FileIndex { dirs: move roots, entries: [], names: [], sigs: [], packed: [], offsets: [] }
+    index.offsets.push(0u32)
+    let root_count = index.dirs.len()
+    let data: [u16; 296] = [0; 296]
+    let at: u64 = 0
+    while at < index.dirs.len() && !jobs.is_closed() {
+        let dir = index.dirs[at].clone()
+        // FindExInfoBasic and FIND_FIRST_EX_LARGE_FETCH.
+        let h = Win.find_first(wide("$dir\\*"), 1, mut data, 0, 0, 2)
+        if h != NO_FILE {
+            loop {
+                let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
+                let folder = attributes & DIRECTORY != 0
+                let dot = (data[22] == 46 && data[23] == 0) || (data[22] == 46 && data[23] == 46 && data[24] == 0)
+                if !dot && attributes & (HIDDEN | SYSTEM) == 0 {
+                    let noise = folder && is_noise(narrow(data[22..282]))
+                    if !noise {
+                        if folder && attributes & REPARSE == 0 {
+                            let path = "$dir\\${narrow(data[22..282])}"
+                            let is_root = false
+                            for k in 0..root_count { if index.dirs[k] == path { is_root = true; break } }
+                            if !is_root { index.dirs.push(move path) }
+                        }
+                        let (ns, ne) = push_name(data[22..282], mut index.names)
+                        let sig = fold_bytes_into(index.names[ns.to_u64()..ne.to_u64()], mut index.packed)
+                        let end = index.packed.len().to_u32()
+                        index.sigs.push(sig)
+                        index.offsets.push(end)
+                        index.entries.push(FileEntry { name_start: ns, name_end: ne, dir: at.to_u32(), folder })
+                    }
+                }
+                if index.entries.len() >= MAX_ENTRIES || Win.find_next(h, mut data) == 0 { break }
+            }
+            let _ = Win.find_close(h)
+        }
+        if index.entries.len() >= MAX_ENTRIES { break }
+        at += 1
+    }
+    compact_index(move index)
+}

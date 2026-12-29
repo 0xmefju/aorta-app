@@ -1,0 +1,547 @@
+/// Caret glide, glow and colour maths, and the per-edit animation state.
+namespace aorta
+
+/// Exponential time constant of the caret glide, in milliseconds.
+pub const CARET_TAU_MS: f64 = 28.0
+/// Once the caret is this close to its target it snaps onto it.
+pub const CARET_SETTLE_PX: f64 = 0.05
+/// The halo breathes once every two seconds.
+pub const GLOW_PERIOD_MS: f64 = 2000.0
+/// Halo radius at 96 DPI at its dimmest and brightest.
+pub const GLOW_MIN: f64 = 5.0
+pub const GLOW_MAX: f64 = 11.0
+/// Halo centre alpha at its dimmest and brightest.
+pub const GLOW_ALPHA_MIN: f64 = 0.10
+pub const GLOW_ALPHA_MAX: f64 = 0.34
+/// Caret bar width and height at 96 DPI.
+pub const CARET_WIDTH: f64 = 2.0
+pub const CARET_HEIGHT: f64 = 24.0
+/// Room inside the edit for the halo. Main stops short of its magnifier and logo.
+pub const MAIN_MARGIN_LEFT: i32 = 12
+pub const MAIN_MARGIN_RIGHT: i32 = 12
+pub const COMPACT_MARGIN: i32 = 14
+/// Timer intervals: breathing at about 30 fps, gliding at about 60 fps.
+pub const CARET_TICK_MS: u32 = 33
+pub const CARET_GLIDE_MS: u32 = 16
+pub const CARET_TIMER: u64 = 1
+
+/// Exponential ease from `current` towards `target` after `dt_ms` milliseconds.
+pub fn caret_ease(current: f64, target: f64, dt_ms: f64) -> f64 {
+    if current == target || dt_ms <= 0.0 { return current }
+    let next = target + (current - target) * std.f64.exp(-dt_ms / CARET_TAU_MS)
+    if std.f64.abs(next - target) < CARET_SETTLE_PX { target } else { next }
+}
+
+/// Smooth 0..1 breathing level with a two-second period.
+pub fn glow_level(ms: f64) -> f64 {
+    let phase = std.f64.rem_euclid(ms, GLOW_PERIOD_MS) / GLOW_PERIOD_MS
+    std.f64.clamp(0.5 - 0.5 * std.f64.cos(phase * std.f64.TAU), 0.0, 1.0)
+}
+
+pub fn glow_alpha(level: f64) -> f64 {
+    let t = std.f64.clamp(level, 0.0, 1.0)
+    GLOW_ALPHA_MIN + (GLOW_ALPHA_MAX - GLOW_ALPHA_MIN) * t
+}
+
+pub fn glow_radius(level: f64) -> f64 {
+    let t = std.f64.clamp(level, 0.0, 1.0)
+    GLOW_MIN + (GLOW_MAX - GLOW_MIN) * t
+}
+
+fn blend_argb_channel(bg: u32, fg: u32, shift: u32, t: f64) -> u32 {
+    let a = ((bg >> shift) & 0xFF).to_f64()
+    let b = ((fg >> shift) & 0xFF).to_f64()
+    ((a * (1.0 - t) + b * t) + 0.5).to_u32() & 0xFF
+}
+
+/// Blend `fg` over `bg` (both 0xAARRGGBB) by `alpha`, returning an opaque ARGB colour.
+pub fn blend_argb(bg: u32, fg: u32, alpha: f64) -> u32 {
+    let t = std.f64.clamp(alpha, 0.0, 1.0)
+    let r = blend_argb_channel(bg, fg, 16, t)
+    let g = blend_argb_channel(bg, fg, 8, t)
+    let b = blend_argb_channel(bg, fg, 0, t)
+    0xFF000000 | (r << 16) | (g << 8) | b
+}
+
+/// FNV-1a over UTF-16 units; cheap identity for the painted text.
+@overflow(wrap)
+pub fn hash_units(units: [u16], n: u64) -> u64 {
+    let h: u64 = 1469598103934665603u64
+    for i in 0..n { h = (h ^ units[i].to_u64()) * 1099511628211u64 }
+    h
+}
+
+/// The edit control's GWLP_USERDATA slot holds the boxed CaretState pointer.
+const EDIT_STATE_SLOT: i32 = -21
+
+@repr(C)
+@derive(Copy)
+pub struct CaretState {
+    x: f64,
+    target: f64,
+    last_ns: u64,
+    ready: bool,
+    animated: bool,
+    dpi: i32,
+    old_proc: u64,
+    composing: bool,
+    placed: bool,
+    placed_dpi: i32,
+    placed_theme: i64,
+    buf_dc: u64,
+    buf_bmp: u64,
+    buf_old: u64,
+    buf_w: i32,
+    buf_h: i32,
+    base_dc: u64,
+    base_bmp: u64,
+    base_old: u64,
+    base_valid: bool,
+    base_glass: i32,
+    base_w: i32,
+    base_h: i32,
+    base_code: i64,
+    base_dpi: i32,
+    base_font: u64,
+    base_len: u64,
+    base_hash: u64,
+    base_sel_start: u64,
+    base_sel_end: u64,
+    base_origin: i32,
+    drawn_valid: bool,
+    drawn_focused: bool,
+    drawn_animated: bool,
+    drawn_x: f32,
+    drawn_radius: f32,
+    drawn_alpha: u32,
+    drawn_dpi: i32,
+    msg_valid: bool,
+    msg_w: i32,
+    msg_h: i32,
+    msg_code: i64,
+    msg_dpi: i32,
+    msg_font: u64,
+    msg_len: u64,
+    msg_hash: u64,
+    msg_sel_start: u64,
+    msg_sel_end: u64,
+    msg_origin: i32,
+    msg_focused: bool,
+    msg_caret_x: i32,
+}
+
+@derive(Copy)
+pub struct CaretFrame {
+    x: f64,
+    prev_x: f64,
+    dpi: i32,
+    focused: bool,
+    animated: bool,
+    gliding: bool,
+    /// Raw caret x from Windows when focused, else zero.
+    pos_x: i32,
+}
+
+fn caret_raw(edit: u64) -> u64 needs { Win } { Win.window_long(edit, EDIT_STATE_SLOT).to_u64() }
+
+fn empty_state() -> CaretState {
+    CaretState {
+        x: 0.0, target: 0.0, last_ns: 0, ready: false, animated: false, dpi: 96,
+        old_proc: 0, composing: false, placed: false, placed_dpi: 0, placed_theme: 0,
+        buf_dc: 0, buf_bmp: 0, buf_old: 0, buf_w: 0, buf_h: 0,
+        base_dc: 0, base_bmp: 0, base_old: 0, base_valid: false, base_glass: 0, base_w: 0, base_h: 0,
+        base_code: 0, base_dpi: 0, base_font: 0, base_len: 0, base_hash: 0,
+        base_sel_start: 0, base_sel_end: 0, base_origin: 0,
+        drawn_valid: false, drawn_focused: false, drawn_animated: false,
+        drawn_x: 0.0, drawn_radius: 0.0, drawn_alpha: 0, drawn_dpi: 96,
+        msg_valid: false, msg_w: 0, msg_h: 0, msg_code: 0, msg_dpi: 0, msg_font: 0,
+        msg_len: 0, msg_hash: 0, msg_sel_start: 0, msg_sel_end: 0, msg_origin: 0,
+        msg_focused: false, msg_caret_x: 0,
+    }
+}
+
+fn state_load(raw: u64) -> CaretState needs { Win } {
+    let slot: [CaretState; 1] = [empty_state()]
+    let _ = Win.load_caret_state(mut slot, raw, std.mem.size_of<CaretState>())
+    slot[0]
+}
+
+fn state_store(raw: u64, move s: CaretState) needs { Win } {
+    let slot: [CaretState; 1] = [move s]
+    let _ = Win.store_caret_state(raw, slot, std.mem.size_of<CaretState>())
+}
+
+fn with_state_mut<R: ?Discard>(raw: u64, f: |mut CaretState| -> R from { f }) -> R needs { Win } {
+    let s = state_load(raw)
+    let r = f(mut s)
+    state_store(raw, s)
+    r
+}
+
+fn free_buf(dc: u64, bmp: u64, old: u64) needs { Win } {
+    if dc != 0 && old != 0 { let _ = Win.select(dc, old) }
+    if bmp != 0 { let _ = Win.delete_object(bmp) }
+    if dc != 0 { let _ = Win.delete_dc(dc) }
+}
+
+fn alloc_buf(w: i32, h: i32) -> (u64, u64, u64) needs { Win } {
+    let screen = Win.screen_dc(0)
+    let dc = Win.memory_dc(screen)
+    let bmp = Win.bitmap(screen, w, h)
+    let _ = Win.release_dc(0, screen)
+    if dc == 0 || bmp == 0 {
+        if bmp != 0 { let _ = Win.delete_object(bmp) }
+        if dc != 0 { let _ = Win.delete_dc(dc) }
+        return (0, 0, 0)
+    }
+    let old = Win.select(dc, bmp)
+    (dc, bmp, old)
+}
+
+/// Allocate the caret animation state owned by an edit control.
+pub fn create_caret_state(edit: u64, old_proc: u64) needs { Win } {
+    let raw = Win.global_alloc(0, std.mem.size_of<CaretState>())
+    if raw == 0 { return }
+    let s = empty_state()
+    s.old_proc = old_proc
+    state_store(raw, s)
+    let _ = Win.set_window_long(edit, EDIT_STATE_SLOT, raw.to_i64())
+}
+
+/// The original edit procedure and whether IME composition owns the text.
+pub fn edit_proc_state(edit: u64) -> (u64, bool) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return (0, false) }
+    with_state_mut<(u64, bool)>(raw) { s => (s.old_proc, s.composing) }
+}
+
+pub fn edit_set_composing(edit: u64, on: bool) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.composing = on
+        true
+    } }
+}
+
+pub fn edit_composing(edit: u64) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    with_state_mut<bool>(raw) { s => s.composing }
+}
+
+/// Forget the cached edit backdrop and paint signatures after the glass cache changes.
+pub fn invalidate_edit_cache(edit: u64) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.base_valid = false
+        s.msg_valid = false
+        s.drawn_valid = false
+        true
+    } }
+}
+
+/// Free both cached edit bitmaps; called when the launcher hides so nothing stays allocated.
+pub fn release_caret_buffers(edit: u64) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        if s.buf_dc != 0 { free_buf(s.buf_dc, s.buf_bmp, s.buf_old) }
+        s.buf_dc = 0
+        s.buf_bmp = 0
+        s.buf_old = 0
+        s.buf_w = 0
+        s.buf_h = 0
+        if s.base_dc != 0 { free_buf(s.base_dc, s.base_bmp, s.base_old) }
+        s.base_dc = 0
+        s.base_bmp = 0
+        s.base_old = 0
+        s.base_w = 0
+        s.base_h = 0
+        s.base_valid = false
+        s.drawn_valid = false
+        s.msg_valid = false
+        true
+    } }
+}
+
+pub fn drop_caret_state(edit: u64) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = Win.set_window_long(edit, EDIT_STATE_SLOT, 0)
+    let s = state_load(raw)
+    if s.buf_dc != 0 || s.buf_bmp != 0 { free_buf(s.buf_dc, s.buf_bmp, s.buf_old) }
+    if s.base_dc != 0 || s.base_bmp != 0 { free_buf(s.base_dc, s.base_bmp, s.base_old) }
+    let _ = Win.global_free(raw)
+}
+
+/// The cached frame buffer for the edit, recreated only when its size changes.
+pub fn caret_buffer(edit: u64, w: i32, h: i32) -> (u64, u64) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return (0, 0) }
+    let cur = with_state_mut<(u64, u64, i32, i32)>(raw) { s => {
+        (s.buf_dc, s.buf_bmp, s.buf_w, s.buf_h)
+    } }
+    if cur.0 != 0 && cur.2 == w && cur.3 == h { return (cur.0, cur.1) }
+    let fresh = alloc_buf(w, h)
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        if s.buf_dc != 0 || s.buf_bmp != 0 { free_buf(s.buf_dc, s.buf_bmp, s.buf_old) }
+        s.buf_dc = fresh.0
+        s.buf_bmp = fresh.1
+        s.buf_old = fresh.2
+        s.buf_w = w
+        s.buf_h = h
+        true
+    } }
+    (fresh.0, fresh.1)
+}
+
+/// The cached static base buffer for the edit (background, selection), same size as the frame.
+pub fn caret_base_buffers(edit: u64, w: i32, h: i32) -> (u64, u64) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return (0, 0) }
+    let cur = with_state_mut<(u64, u64, i32, i32)>(raw) { s => {
+        (s.base_dc, s.base_bmp, s.base_w, s.base_h)
+    } }
+    if cur.0 != 0 && cur.2 == w && cur.3 == h { return (cur.0, cur.1) }
+    let fresh = alloc_buf(w, h)
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        if s.base_dc != 0 || s.base_bmp != 0 { free_buf(s.base_dc, s.base_bmp, s.base_old) }
+        s.base_dc = fresh.0
+        s.base_bmp = fresh.1
+        s.base_old = fresh.2
+        s.base_w = w
+        s.base_h = h
+        s.base_valid = false
+        true
+    } }
+    (fresh.0, fresh.1)
+}
+
+pub fn caret_base_matches(edit: u64, w: i32, h: i32, code: i64, dpi: i32, font: u64, len: u64, hash: u64, sel_start: u64, sel_end: u64, origin: i32) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    with_state_mut<bool>(raw) { s =>
+        s.base_valid && s.base_w == w && s.base_h == h && s.base_code == code && s.base_dpi == dpi &&
+        s.base_font == font && s.base_len == len && s.base_hash == hash &&
+        s.base_sel_start == sel_start && s.base_sel_end == sel_end && s.base_origin == origin
+    }
+}
+
+pub fn caret_base_glass(edit: u64) -> Glass needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return .Off }
+    let idx = with_state_mut<u64>(raw) { s => s.base_glass.to_u64() }
+    glass_at(idx)
+}
+
+pub fn caret_base_store(edit: u64, w: i32, h: i32, code: i64, dpi: i32, font: u64, len: u64, hash: u64, sel_start: u64, sel_end: u64, origin: i32, glass: Glass) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let gi = glass_index(glass).to_i32()
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.base_valid = true
+        s.base_glass = gi
+        s.base_w = w
+        s.base_h = h
+        s.base_code = code
+        s.base_dpi = dpi
+        s.base_font = font
+        s.base_len = len
+        s.base_hash = hash
+        s.base_sel_start = sel_start
+        s.base_sel_end = sel_end
+        s.base_origin = origin
+        true
+    } }
+}
+
+pub fn caret_drawn_same(edit: u64, focused: bool, animated: bool, x: f32, radius: f32, alpha: u32, dpi: i32) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    with_state_mut<bool>(raw) { s =>
+        if !s.drawn_valid || s.drawn_focused != focused || s.drawn_animated != animated ||
+            s.drawn_x != x || s.drawn_dpi != dpi { return false }
+        if focused && animated {
+            if s.drawn_radius != radius || s.drawn_alpha != alpha { return false }
+        }
+        true
+    }
+}
+
+pub fn caret_drawn_store(edit: u64, focused: bool, animated: bool, x: f32, radius: f32, alpha: u32, dpi: i32) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.drawn_valid = true
+        s.drawn_focused = focused
+        s.drawn_animated = animated
+        s.drawn_x = x
+        s.drawn_radius = radius
+        s.drawn_alpha = alpha
+        s.drawn_dpi = dpi
+        true
+    } }
+}
+
+pub fn caret_msg_same(edit: u64, w: i32, h: i32, code: i64, dpi: i32, font: u64, len: u64, hash: u64, sel_start: u64, sel_end: u64, origin: i32, focused: bool, caret_x: i32) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    with_state_mut<bool>(raw) { s =>
+        s.msg_valid && s.msg_w == w && s.msg_h == h && s.msg_code == code && s.msg_dpi == dpi &&
+        s.msg_font == font && s.msg_len == len && s.msg_hash == hash &&
+        s.msg_sel_start == sel_start && s.msg_sel_end == sel_end && s.msg_origin == origin &&
+        s.msg_focused == focused && s.msg_caret_x == caret_x
+    }
+}
+
+pub fn caret_msg_store(edit: u64, w: i32, h: i32, code: i64, dpi: i32, font: u64, len: u64, hash: u64, sel_start: u64, sel_end: u64, origin: i32, focused: bool, caret_x: i32) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.msg_valid = true
+        s.msg_w = w
+        s.msg_h = h
+        s.msg_code = code
+        s.msg_dpi = dpi
+        s.msg_font = font
+        s.msg_len = len
+        s.msg_hash = hash
+        s.msg_sel_start = sel_start
+        s.msg_sel_end = sel_end
+        s.msg_origin = origin
+        s.msg_focused = focused
+        s.msg_caret_x = caret_x
+        true
+    } }
+}
+
+pub fn caret_dpi(edit: u64) -> i32 needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return 96 }
+    with_state_mut<i32>(raw) { s => s.dpi }
+}
+
+pub fn caret_place_same(edit: u64, dpi: i32, theme: Theme) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    let code = theme_code(theme)
+    with_state_mut<bool>(raw) { s =>
+        s.placed && s.placed_dpi == dpi && s.placed_theme == code
+    }
+}
+
+pub fn caret_place_mark(edit: u64, dpi: i32, theme: Theme) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let code = theme_code(theme)
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.placed = true
+        s.placed_dpi = dpi
+        s.placed_theme = code
+        s.dpi = dpi
+        true
+    } }
+}
+
+pub fn set_caret_dpi(edit: u64, dpi: i32) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.dpi = dpi
+        true
+    } }
+}
+
+pub fn set_caret_animated(edit: u64, enabled: bool) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.animated = enabled
+        if !enabled { s.ready = false }
+        true
+    } }
+}
+
+/// Make the next frame place the caret at its real position without gliding.
+pub fn snap_caret(edit: u64) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.ready = false
+        true
+    } }
+}
+
+pub fn caret_is_animated(edit: u64) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    with_state_mut<bool>(raw) { s => s.animated }
+}
+
+pub fn caret_is_gliding(edit: u64) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    with_state_mut<bool>(raw) { s => s.animated && s.ready && s.x != s.target }
+}
+
+/// Windows client-area animations: when off, the caret is a plain solid bar.
+pub fn client_animations_enabled() -> bool needs { Win } {
+    let value: [u32; 1] = [0]
+    if Win.param_info(0x1042, 0, mut value, 0) == 0 { return true }
+    value[0] != 0
+}
+
+/// Follow the edit's real caret position (from the hidden system caret) and advance the glide.
+pub fn caret_sync(edit: u64, now_ns: u64) -> CaretFrame needs { Win } {
+    let raw = caret_raw(edit)
+    let focused = Win.focus_window() == edit
+    let p: [i32; 2] = [0, 0]
+    let has_pos = focused && Win.caret_position(mut p) != 0
+    let target = p[0].to_f64()
+    if raw == 0 {
+        return CaretFrame { x: target, prev_x: target, dpi: 96, focused: has_pos, animated: false, gliding: false, pos_x: if has_pos { p[0] } else { 0 } }
+    }
+    with_state_mut<CaretFrame>(raw) { mut s => {
+        let prev = s.x
+        let frame = if !has_pos {
+            s.ready = false
+            CaretFrame { x: s.x, prev_x: prev, dpi: s.dpi, focused: false, animated: s.animated, gliding: false, pos_x: 0 }
+        } else {
+            if !s.ready {
+                s.x = target
+                s.target = target
+                s.last_ns = now_ns
+                s.ready = true
+            } else if target != s.target {
+                s.target = target
+                s.last_ns = now_ns
+                if !s.animated { s.x = target }
+            } else if s.animated {
+                let dt_ms = if now_ns > s.last_ns { (now_ns - s.last_ns).to_f64() / 1000000.0 } else { 0.0 }
+                s.x = caret_ease(s.x, s.target, dt_ms)
+                s.last_ns = now_ns
+            } else {
+                s.x = target
+                s.last_ns = now_ns
+            }
+            let gliding = s.animated && s.x != s.target
+            CaretFrame { x: s.x, prev_x: prev, dpi: s.dpi, focused: true, animated: s.animated, gliding, pos_x: p[0] }
+        }
+        frame
+    } }
+}
+
+/// Invalidate the strip of the edit that the caret and its halo can touch around `x`.
+pub fn invalidate_caret(edit: u64, dpi: i32, x: f64) needs { Win } {
+    let client: [i32; 4] = [0, 0, 0, 0]
+    let _ = Win.client_rect(edit, mut client)
+    let h = client[3] - client[1]
+    if h <= 0 { return }
+    let reach = (CARET_WIDTH / 2.0 + GLOW_MAX + 2.0) * dpi.to_f64() / 96.0
+    let left = std.f64.floor(x - reach).to_i32() - 1
+    let right = std.f64.ceil(x + reach).to_i32() + 1
+    let rect: [i32; 4] = [left, 0, right, h]
+    let _ = Win.invalidate_rect(edit, rect, 0)
+}

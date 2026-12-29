@@ -1,0 +1,239 @@
+/// The Windows functions Aorta calls. Handles and addresses are plain `u64`s.
+namespace aorta
+
+pub shareable extern service Win {
+    @c_symbol("aorta_window") fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+    @c_symbol("aorta_edit") fn edit_proc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+    /// With zero bytes to copy, `memcpy` only returns the address of the text.
+    fn address(@ptr of: [u16], @ptr same: [u16], n: u64) -> u64 = "memcpy";
+    fn read_u16(@ptr mut to: [u16], from: u64, n: u64) -> u64 = "memcpy";
+    fn read_u64(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy";
+    fn copy_units(to: u64, @ptr from: [u16], n: u64) -> u64 = "memcpy";
+    /// Copy a whole state struct between a local slot and the block at `from`/`to`.
+    fn load_caret_state(@ptr mut to: [CaretState], from: u64, n: u64) -> u64 = "memcpy";
+    fn store_caret_state(to: u64, @ptr from: [CaretState], n: u64) -> u64 = "memcpy";
+    fn load_glass_cache(@ptr mut to: [GlassCache], from: u64, n: u64) -> u64 = "memcpy";
+    fn store_glass_cache(to: u64, @ptr from: [GlassCache], n: u64) -> u64 = "memcpy";
+
+    fn register_class(@ptr class: [u64]) -> u16 = "RegisterClassW";
+    fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, module: u64, data: u64) -> u64 = "CreateWindowExW";
+    fn default(h: u64, m: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
+    fn call_window_proc(prev: u64, h: u64, m: u32, w: u64, l: i64) -> i64 = "CallWindowProcW";
+    fn show(h: u64, how: i32) -> i32 = "ShowWindow";
+    fn is_visible(h: u64) -> i32 = "IsWindowVisible";
+    fn place(h: u64, after: i64, x: i32, y: i32, w: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn find_window(@ptr class: [u16], title: u64) -> u64 = "FindWindowW";
+    fn message_id(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    fn next_message(@ptr mut m: [u64], h: u64, from: u32, to: u32) -> i32 = "GetMessageW";
+    fn peek(@ptr mut m: [u64], h: u64, from: u32, to: u32, remove: u32) -> i32 = "PeekMessageW";
+    fn sleep(ms: u32) = "Sleep";
+    fn translate(@ptr m: [u64]) -> i32 = "TranslateMessage";
+    fn dispatch(@ptr m: [u64]) -> i64 = "DispatchMessageW";
+    fn post(h: u64, m: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    fn send(h: u64, m: u32, w: u64, l: i64) -> i64 = "SendMessageW";
+    fn send_text(h: u64, m: u32, w: u64, @ptr text: [u16]) -> i64 = "SendMessageW";
+    fn read_text(h: u64, m: u32, w: u64, @ptr mut text: [u16]) -> i64 = "SendMessageW";
+    fn set_foreground(h: u64) -> i32 = "SetForegroundWindow";
+    fn allow_foreground(process: u32) -> i32 = "AllowSetForegroundWindow";
+    fn focus(h: u64) -> u64 = "SetFocus";
+    fn focus_window() -> u64 = "GetFocus";
+    fn caret_position(@ptr mut p: [i32]) -> i32 = "GetCaretPos";
+    fn key_state(key: i32) -> i16 = "GetKeyState";
+    fn set_timer(h: u64, id: u64, elapse: u32, proc: u64) -> u64 = "SetTimer";
+    fn kill_timer(h: u64, id: u64) -> i32 = "KillTimer";
+    fn param_info(action: u32, param: u32, @ptr mut value: [u32], win_ini: u32) -> i32 = "SystemParametersInfoW";
+    fn validate(h: u64, rect: u64) -> i32 = "ValidateRect";
+    fn begin_paint(h: u64, @ptr mut ps: [u64]) -> u64 = "BeginPaint";
+    fn get_update_rect(h: u64, @ptr mut r: [i32], erase: i32) -> i32 = "GetUpdateRect";
+    fn end_paint(h: u64, @ptr ps: [u64]) -> i32 = "EndPaint";
+    fn client_rect(h: u64, @ptr mut r: [i32]) -> i32 = "GetClientRect";
+    fn parent(h: u64) -> u64 = "GetParent";
+    fn invalidate(h: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect";
+    fn invalidate_rect(h: u64, @ptr rect: [i32], erase: i32) -> i32 = "InvalidateRect";
+    fn save_dc(dc: u64) -> i32 = "SaveDC";
+    fn restore_dc(dc: u64, saved: i32) -> i32 = "RestoreDC";
+    fn intersect_clip(dc: u64, left: i32, top: i32, right: i32, bottom: i32) -> i32 = "IntersectClipRect";
+    fn dpi(h: u64) -> u32 = "GetDpiForWindow";
+    fn dpi_aware(context: i64) -> i32 = "SetProcessDpiAwarenessContext";
+    fn cursor_position(@ptr mut p: [i32]) -> i32 = "GetCursorPos";
+    fn monitor_at(point: u64, flags: u32) -> u64 = "MonitorFromPoint";
+    fn monitor_info(m: u64, @ptr mut info: [i32]) -> i32 = "GetMonitorInfoW";
+    fn cursor(module: u64, id: u64) -> u64 = "LoadCursorW";
+    fn image(module: u64, id: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW";
+    fn metric(what: i32) -> i32 = "GetSystemMetrics";
+    fn beep(kind: u32) -> i32 = "MessageBeep";
+    fn hotkey(h: u64, id: i32, modifiers: u32, key: u32) -> i32 = "RegisterHotKey";
+    fn drop_hotkey(h: u64, id: i32) -> i32 = "UnregisterHotKey";
+    fn menu() -> u64 = "CreatePopupMenu";
+    fn menu_item(m: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    fn track_menu(m: u64, flags: u32, x: i32, y: i32, reserved: i32, h: u64, rect: u64) -> i32 = "TrackPopupMenu";
+    fn drop_menu(m: u64) -> i32 = "DestroyMenu";
+    fn notify_icon(what: u32, @ptr data: [u16]) -> i32 = "Shell_NotifyIconW";
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    fn current_process() -> u64 = "GetCurrentProcess";
+    fn gui_resources(process: u64, flags: u32) -> u32 = "GetGuiResources";
+    fn last_error() -> u32 = "GetLastError";
+    fn mutex(security: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
+    fn window_long(h: u64, index: i32) -> i64 = "GetWindowLongPtrW";
+    fn set_window_long(h: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW";
+    fn set_prop(h: u64, @ptr name: [u16], data: u64) -> i32 = "SetPropW";
+    fn get_prop(h: u64, @ptr name: [u16]) -> u64 = "GetPropW";
+    fn remove_prop(h: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
+
+    fn screen_dc(h: u64) -> u64 = "GetDC";
+    fn release_dc(h: u64, dc: u64) -> i32 = "ReleaseDC";
+    fn memory_dc(dc: u64) -> u64 = "CreateCompatibleDC";
+    fn bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap";
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC";
+    fn delete_object(o: u64) -> i32 = "DeleteObject";
+    fn select(dc: u64, o: u64) -> u64 = "SelectObject";
+    fn blit(to: u64, x: i32, y: i32, w: i32, h: i32, from: u64, fx: i32, fy: i32, op: u32) -> i32 = "BitBlt";
+    fn dib_section(dc: u64, @ptr info: [u32], usage: u32, @ptr mut bits: [u64], section: u64, offset: u32) -> u64 = "CreateDIBSection";
+    fn read_u32(@ptr mut to: [u32], from: u64, n: u64) -> u64 = "memcpy";
+    fn copy_u32(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
+    fn round_region(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> u64 = "CreateRoundRectRgn";
+    fn set_window_region(h: u64, rgn: u64, redraw: i32) -> i32 = "SetWindowRgn";
+    fn window_rect(h: u64, @ptr mut r: [i32]) -> i32 = "GetWindowRect";
+    fn blend(to: u64, x: i32, y: i32, w: i32, h: i32, from: u64, fx: i32, fy: i32, fw: i32, fh: i32, how: u32) -> i32 = "AlphaBlend";
+    fn font(h: i32, w: i32, escapement: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, family: u32, @ptr name: [u16]) -> u64 = "CreateFontW";
+    /// Private to this process; the handle is released with RemoveFontMemResourceEx at exit.
+    fn add_font_memory(data: u64, size: u32, reserved: u64, @ptr mut count: [u32]) -> u64 = "AddFontMemResourceEx";
+    fn drop_font_memory(handle: u64) -> i32 = "RemoveFontMemResourceEx";
+    /// The bundled font bytes compiled into the executable.
+    fn font_data() -> u64 = "aorta_font_data";
+    fn font_size() -> u32 = "aorta_font_size";
+    fn text_colour(dc: u64, c: u32) -> u32 = "SetTextColor";
+    fn back_colour(dc: u64, c: u32) -> u32 = "SetBkColor";
+    fn back_mode(dc: u64, mode: i32) -> i32 = "SetBkMode";
+    fn brush_colour(dc: u64, c: u32) -> u32 = "SetDCBrushColor";
+    fn stock(i: i32) -> u64 = "GetStockObject";
+    fn fill(dc: u64, @ptr rect: [i32], brush: u64) -> i32 = "FillRect";
+    fn draw_text(dc: u64, @ptr text: [u16], n: i32, @ptr mut rect: [i32], flags: u32) -> i32 = "DrawTextW";
+    fn text_metrics(dc: u64, @ptr mut tm: [i32]) -> i32 = "GetTextMetricsW";
+    fn face_name(dc: u64, n: i32, @ptr mut name: [u16]) -> i32 = "GetTextFaceW";
+    fn hide_caret(h: u64) -> i32 = "HideCaret";
+
+    fn plus_start(@ptr mut token: [u64], @ptr input: [u64], output: u64) -> i32 = "GdiplusStartup";
+    fn plus_from_dc(dc: u64, @ptr mut g: [u64]) -> i32 = "GdipCreateFromHDC";
+    fn plus_delete(g: u64) -> i32 = "GdipDeleteGraphics";
+    fn plus_smooth(g: u64, mode: i32) -> i32 = "GdipSetSmoothingMode";
+    fn plus_brush(argb: u32, @ptr mut b: [u64]) -> i32 = "GdipCreateSolidFill";
+    fn plus_drop_brush(b: u64) -> i32 = "GdipDeleteBrush";
+    fn plus_path(mode: i32, @ptr mut p: [u64]) -> i32 = "GdipCreatePath";
+    fn plus_arc(p: u64, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) -> i32 = "GdipAddPathArc";
+    fn plus_close(p: u64) -> i32 = "GdipClosePathFigure";
+    fn plus_fill(g: u64, b: u64, p: u64) -> i32 = "GdipFillPath";
+    fn plus_rect(g: u64, b: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipFillRectangle";
+    fn plus_gradient(path: u64, @ptr mut b: [u64]) -> i32 = "GdipCreatePathGradientFromPath";
+    fn plus_gradient_center(b: u64, argb: u32) -> i32 = "GdipSetPathGradientCenterColor";
+    fn plus_gradient_surround(b: u64, @ptr colors: [u32], @ptr mut count: [i32]) -> i32 = "GdipSetPathGradientSurroundColorsWithCount";
+    fn plus_point_count(path: u64, @ptr mut count: [i32]) -> i32 = "GdipGetPointCount";
+    fn plus_drop_path(p: u64) -> i32 = "GdipDeletePath";
+    fn plus_pen(argb: u32, width: f32, unit: i32, @ptr mut p: [u64]) -> i32 = "GdipCreatePen1";
+    fn plus_cap(pen: u64, start: i32, end: i32, dash: i32) -> i32 = "GdipSetPenLineCap197819";
+    fn plus_join(pen: u64, join: i32) -> i32 = "GdipSetPenLineJoin";
+    fn plus_line(p: u64, x1: f32, y1: f32, x2: f32, y2: f32) -> i32 = "GdipAddPathLine";
+    fn plus_draw(g: u64, pen: u64, p: u64) -> i32 = "GdipDrawPath";
+    fn line_brush(@ptr p1: [f32], @ptr p2: [f32], c1: u32, c2: u32, wrap: i32, @ptr mut b: [u64]) -> i32 = "GdipCreateLineBrush";
+    fn pen_brush(pen: u64, brush: u64) -> i32 = "GdipSetPenBrushFill";
+    fn plus_drop_pen(pen: u64) -> i32 = "GdipDeletePen";
+    fn dwm_set(h: u64, what: u32, @ptr value: [u32], n: u32) -> i32 = "DwmSetWindowAttribute";
+
+    fn file_time(@ptr mut t: [u64]) = "GetSystemTimeAsFileTime";
+    fn precise_time(@ptr mut t: [u64]) = "GetSystemTimePreciseAsFileTime";
+    fn process_times(process: u64, @ptr mut created: [u64], @ptr mut exited: [u64], @ptr mut kernel: [u64], @ptr mut user: [u64]) -> i32 = "GetProcessTimes";
+    fn find_first(@ptr pattern: [u16], level: i32, @ptr mut data: [u16], search: i32, filter: u64, flags: u32) -> i64 = "FindFirstFileExW";
+    fn find_next(h: i64, @ptr mut data: [u16]) -> i32 = "FindNextFileW";
+    fn find_close(h: i64) -> i32 = "FindClose";
+
+    fn com_start(reserved: u64, how: u32) -> i32 = "CoInitializeEx";
+    fn com_end() = "CoUninitialize";
+    fn com_free(p: u64) = "CoTaskMemFree";
+    fn known_item(@ptr folder: [u64], flags: u32, token: u64, @ptr id: [u64], @ptr mut out: [u64]) -> i32 = "SHGetKnownFolderItem";
+    fn known_path(@ptr folder: [u64], flags: u32, token: u64, @ptr mut out: [u64]) -> i32 = "SHGetKnownFolderPath";
+    fn shell_item(@ptr name: [u16], context: u64, @ptr id: [u64], @ptr mut out: [u64]) -> i32 = "SHCreateItemFromParsingName";
+    fn execute(h: u64, @ptr verb: [u16], @ptr file: [u16], @ptr arguments: [u16], folder: u64, how: i32) -> i64 = "ShellExecuteW";
+
+    fn locale_info(name: u64, what: u32, @ptr mut buf: [u16], n: i32) -> i32 = "GetLocaleInfoEx";
+    fn open_clipboard(h: u64) -> i32 = "OpenClipboard";
+    fn empty_clipboard() -> i32 = "EmptyClipboard";
+    fn set_clipboard_data(format: u32, mem: u64) -> u64 = "SetClipboardData";
+    fn close_clipboard() -> i32 = "CloseClipboard";
+    fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc";
+    fn global_lock(mem: u64) -> u64 = "GlobalLock";
+    fn global_unlock(mem: u64) -> i32 = "GlobalUnlock";
+    fn global_free(mem: u64) -> u64 = "GlobalFree";
+
+    fn http_open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn http_connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect";
+    fn http_request(connect: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referrer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn http_timeouts(h: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
+    fn http_send(h: u64, headers: u64, headers_len: u32, optional: u64, optional_len: u32, total_len: u32, context: u64) -> i32 = "WinHttpSendRequest";
+    fn http_receive(h: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
+    fn http_query(h: u64, info: u32, name: u64, @ptr mut buffer: [u32], @ptr mut len: [u32], index: u64) -> i32 = "WinHttpQueryHeaders";
+    fn http_read(h: u64, @ptr mut buffer: [u8], to_read: u32, @ptr mut got: [u32]) -> i32 = "WinHttpReadData";
+    fn http_close(h: u64) -> i32 = "WinHttpCloseHandle";
+}
+
+/// Methods of COM objects, called by address.
+pub shareable extern service Com {
+    @indirect fn release(f: u64, this: u64) -> u32;
+    @indirect fn bind(f: u64, this: u64, context: u64, @ptr handler: [u64], @ptr id: [u64], @ptr mut out: [u64]) -> i32;
+    @indirect fn next(f: u64, this: u64, n: u32, @ptr mut items: [u64], @ptr mut got: [u32]) -> i32;
+    @indirect fn display_name(f: u64, this: u64, kind: u32, @ptr mut out: [u64]) -> i32;
+    @indirect fn image(f: u64, this: u64, size: u64, flags: u32, @ptr mut out: [u64]) -> i32;
+}
+
+pub fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+/// The text before the first zero.
+pub fn narrow(units: [u16]) -> str {
+    let n: u64 = 0
+    while n < units.len() && units[n] != 0 { n += 1 }
+    std.utf16.utf16_to_utf8_lossy(units[0..n])
+}
+
+/// Seconds since 1601, which is all usage ranking needs.
+pub fn now_seconds() -> u64 needs { Win } {
+    let t: [u64; 1] = [0]
+    Win.file_time(mut t)
+    t[0] / 10000000
+}
+
+/// The user's default locale pieces used for display: decimal separator and region currency.
+pub fn user_locale() -> Locale needs { Win } {
+    let dec: [u16; 16] = [0; 16]
+    let dn = Win.locale_info(0, 0x0E, mut dec, 16)
+    let decimal = if dn > 1 { narrow(dec) } else { "." }
+    let cur: [u16; 32] = [0; 32]
+    let cn = Win.locale_info(0, 0x15, mut cur, 32)
+    let region_code = if cn > 1 { narrow(cur) } else { "USD" }
+    Locale { decimal, region_code }
+}
+
+/// Put `text` on the clipboard as CF_UNICODETEXT. Ownership of the moveable block passes to
+/// Windows only when SetClipboardData succeeds.
+pub fn copy_clipboard(owner: u64, text: str) -> bool needs { Win } {
+    let units = wide(text)
+    let bytes = units.len() * 2
+    let mem = Win.global_alloc(0x0002, bytes)
+    if mem == 0 { return false }
+    let ptr = Win.global_lock(mem)
+    if ptr == 0 {
+        let _ = Win.global_free(mem)
+        return false
+    }
+    let _ = Win.copy_units(ptr, units, bytes)
+    let _ = Win.global_unlock(mem)
+    if Win.open_clipboard(owner) == 0 {
+        let _ = Win.global_free(mem)
+        return false
+    }
+    let ok = false
+    if Win.empty_clipboard() != 0 {
+        if Win.set_clipboard_data(13, mem) != 0 { ok = true }
+    }
+    let _ = Win.close_clipboard()
+    if !ok { let _ = Win.global_free(mem) }
+    ok
+}

@@ -1,0 +1,14 @@
+/// The bundled font is loaded into this process only, so the single executable carries it.
+namespace aorta
+
+/// Returns the font handle, or zero when the bundled font could not be loaded.
+pub fn load_bundled_font() -> u64 needs { Win } {
+    let count: [u32; 1] = [0]
+    let handle = Win.add_font_memory(Win.font_data(), Win.font_size(), 0, mut count)
+    if handle == 0 || count[0] == 0 { return 0 }
+    handle
+}
+
+pub fn release_bundled_font(handle: u64) needs { Win } {
+    if handle != 0 { let _ = Win.drop_font_memory(handle) }
+}

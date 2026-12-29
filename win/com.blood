@@ -1,0 +1,36 @@
+/// COM objects: the first word of an object is the address of its table of methods.
+namespace aorta
+
+pub const SHELL_ITEM: [u64; 2] = [0x42eee71843826d1e, 0xfe7bc361e2a155bc]
+pub const IMAGE_FACTORY: [u64; 2] = [0x442fba16bcc18b79, 0x3b460cc3598ac480]
+pub const ENUM_SHELL_ITEMS: [u64; 2] = [0x4a28e36370629033, 0xd7e60680b70d67a5]
+pub const ENUM_ITEMS_HANDLER: [u64; 2] = [0x4924285094f60519, 0x398086845ed15aaa]
+pub const APPS_FOLDER: [u64; 2] = [0x42f089c21e87508d, 0x58ca500f5a647e8a]
+
+pub fn method(this: u64, i: u64) -> u64 needs { Win } {
+    let word: [u64; 1] = [0]
+    let _ = Win.read_u64(mut word, this, 8)
+    let at = word[0] + i * 8
+    let _ = Win.read_u64(mut word, at, 8)
+    word[0]
+}
+
+pub fn release(this: u64) needs { Win, Com } {
+    if this != 0 { let _ = Com.release(method(this, 2), this) }
+}
+
+/// Copy a text Windows allocated, and free it.
+pub fn taken(at: u64) -> str needs { Win } {
+    if at == 0 { return "" }
+    let units: Vec<u16> = []
+    let one: [u16; 1] = [0]
+    let p = at
+    loop {
+        let _ = Win.read_u16(mut one, p, 2)
+        if one[0] == 0 { break }
+        units.push(one[0])
+        p += 2
+    }
+    Win.com_free(at)
+    std.utf16.utf16_to_utf8_lossy(units)
+}

@@ -1,0 +1,1106 @@
+/// The state of the launcher and what each message does to it.
+namespace aorta
+
+pub struct Ui {
+    window: u64
+    edit: u64
+    look: Look
+    apps: Vec<App>
+    files: FileIndex
+    usage: Map<str, Use>
+    folder: str
+    hits: Vec<Hit>
+    pick: Pick
+    top: u64
+    card: Option<Card>
+    rates: RatesState
+    rates_loaded: bool
+    rates_loading: bool
+    rates_retry_at: u64
+    locale: Locale
+    query: str
+    theme: Theme
+    saved_theme: Theme
+    accent: Accent
+    saved_accent: Accent
+    section: SettingsSection
+    settings: bool
+    glass: Glass
+    saved_glass: Glass
+    /// Raw pointer to the boxed GlassCache, or zero in timing runs.
+    glass_cache: u64
+    /// Zero marks an icon that was asked for or does not exist.
+    icons: Map<str, u64>
+    ready: bool
+    status: str
+    idle_status: str
+    indexed_at: u64
+    /// When the installed app list was last refreshed, in seconds.
+    apps_at: u64 = 0
+    /// A background index refresh should start once the first frame is painted.
+    index_pending: bool
+    /// Counts background app lists that arrived, for `--time`.
+    app_news: u64
+    /// Current caret timer interval in ms, or zero when stopped.
+    caret_timer: u32
+    /// The main thread's COM apartment was initialized (lazily, before the first shell open).
+    com: bool = false
+}
+
+/// Look for new apps and files when the window opens and the index is older than this.
+const INDEX_AGE: u64 = 300
+const MAX_ICONS: u64 = 400
+const SHOW_NORMAL: i32 = 1
+
+fn query_of(edit: u64) -> str needs { Win } {
+    let text: [u16; 512] = [0; 512]
+    let _ = Win.read_text(edit, 0x0D, 512, mut text)
+    narrow(text)
+}
+
+fn redraw(u: Ui) needs { Win } { let _ = Win.invalidate(u.window, 0, 0) }
+
+fn card_layout(u: Ui) -> Option<CardLayout> {
+    match u.card {
+        .Some(c) => .Some(card_layout_of(c)),
+        .None => .None,
+    }
+}
+
+fn current_entry(u: Ui) -> Option<Entry> {
+    match u.pick {
+        .Card => .Some(.Card),
+        .Other(i) => .Some(.Other(i)),
+        .Hit(i) => .Some(.Hit(i)),
+    }
+}
+
+fn entry_of(p: Pick) -> Entry {
+    match p {
+        .Card => .Card,
+        .Other(i) => .Other(i),
+        .Hit(i) => .Hit(i),
+    }
+}
+
+fn pick_of(e: Entry) -> Pick {
+    match e {
+        .Card => .Card,
+        .Other(i) => .Other(i),
+        .Hit(i) => .Hit(i),
+    }
+}
+
+fn hit_index(u: Ui) -> u64 {
+    match u.pick {
+        .Hit(i) => i,
+        _ => 0,
+    }
+}
+
+fn enter_is_copy(u: Ui) -> bool {
+    u.card is .Some(_) && !(u.pick is .Hit(_))
+}
+
+fn has_enter(u: Ui) -> bool {
+    if u.card is .Some(c) {
+        match u.pick {
+            .Card => c.copy.is_some(),
+            .Other(i) => i < c.others.len(),
+            .Hit(i) => i < u.hits.len(),
+        }
+    } else {
+        match u.pick {
+            .Hit(i) => i < u.hits.len(),
+            _ => false,
+        }
+    }
+}
+
+fn has_folder_hint(u: Ui) -> bool {
+    if u.card is .Some(_) { return false }
+    match u.pick {
+        .Hit(i) => i < u.hits.len() && u.hits[i].kind != .App,
+        _ => false,
+    }
+}
+
+fn rates_state_money(card: Option<Card>) -> bool {
+    match card {
+        .Some(c) => c.money,
+        .None => false,
+    }
+}
+
+fn arm_caret_timer(mut u: Ui, ms: u32) needs { Win } {
+    if ms == 0 { stop_caret_timer(mut u); return }
+    if u.caret_timer == ms { return }
+    let id = Win.set_timer(u.window, CARET_TIMER, ms, 0)
+    u.caret_timer = if id != 0 { ms } else { 0 }
+}
+
+fn stop_caret_timer(mut u: Ui) needs { Win } {
+    if u.caret_timer != 0 {
+        let _ = Win.kill_timer(u.window, CARET_TIMER)
+        u.caret_timer = 0
+    }
+}
+
+fn caret_active(u: Ui) -> bool needs { Win } {
+    !u.settings && Win.is_visible(u.window) != 0 && Win.focus_window() == u.edit
+}
+
+/// Reset the caret and remember whether Windows allows client-area animations.
+fn prepare_caret(mut u: Ui) -> bool needs { Win } {
+    let animated = client_animations_enabled()
+    set_caret_animated(u.edit, animated)
+    snap_caret(u.edit)
+    if !animated { stop_caret_timer(mut u) }
+    animated
+}
+
+fn resume_caret(mut u: Ui, animated: bool) needs { Win } {
+    if animated { arm_caret_timer(mut u, CARET_TICK_MS) } else { stop_caret_timer(mut u) }
+}
+
+/// Keep the timer running only while the launcher is visible and the search field has focus.
+fn sync_caret_timer(mut u: Ui) needs { Win } {
+    if !caret_active(u) || !caret_is_animated(u.edit) {
+        stop_caret_timer(mut u)
+        return
+    }
+    let ms = if caret_is_gliding(u.edit) { CARET_GLIDE_MS } else { CARET_TICK_MS }
+    arm_caret_timer(mut u, ms)
+}
+
+fn tick_caret(mut u: Ui) needs { Win } {
+    if !caret_active(u) || !caret_is_animated(u.edit) {
+        stop_caret_timer(mut u)
+        return
+    }
+    let now = std.perf.now_ns()
+    let frame = caret_sync(u.edit, now)
+    if !frame.focused {
+        stop_caret_timer(mut u)
+        return
+    }
+    // Skip the repaint when the rendered caret frame is identical to the last painted one.
+    let level = glow_level(now.to_f64() / 1000000.0)
+    let scale = frame.dpi.to_f32() / 96.0
+    let radius = glow_radius(level).to_f32() * scale
+    let alpha = ((glow_alpha(level) * 255.0 + 0.5).to_u32() & 0xFF)
+    let cx = frame.x.to_f32() + 0.5
+    if !caret_drawn_same(u.edit, true, frame.animated, cx, radius, alpha, frame.dpi) {
+        invalidate_caret(u.edit, frame.dpi, frame.prev_x)
+        if frame.x != frame.prev_x { invalidate_caret(u.edit, frame.dpi, frame.x) }
+    }
+    let ms = if frame.gliding { CARET_GLIDE_MS } else { CARET_TICK_MS }
+    arm_caret_timer(mut u, ms)
+}
+
+fn selected_pos(u: Ui, order: Vec<u64>) -> u64 {
+    let idx = hit_index(u)
+    for i in 0..order.len() { if order[i] == idx { return i } }
+    0
+}
+
+fn reflow(mut u: Ui) {
+    let cl = card_layout(u)
+    let arr = arrange(u.hits, u.theme)
+    if cl is .Some(layout) {
+        let pick = u.pick
+        let ok = match pick {
+            .Card => true,
+            .Other(i) => match u.card {
+                .Some(c) => i < c.others.len(),
+                .None => false,
+            },
+            .Hit(i) => i < u.hits.len(),
+        }
+        let fixed: Pick = if ok { pick } else { .Card }
+        u.pick = fixed
+        let n = page_flow_len(u.theme, .Some(layout), arr)
+        if n == 0 {
+            u.top = 0
+        } else {
+            u.top = ensure_page_top(u.theme, .Some(layout), arr, std.num.min(u.top, n - 1), entry_of(fixed))
+        }
+        return
+    }
+    let idx = hit_index(u)
+    if u.hits.is_empty() { idx = 0 } else if idx >= u.hits.len() { idx = 0 }
+    u.pick = .Hit(idx)
+    if u.hits.is_empty() {
+        u.top = 0
+        return
+    }
+    let pos = position_of(arr.order, idx)
+    let top = std.num.min(u.top, arr.order.len() - 1)
+    u.top = ensure_top(u.theme, arr.head, top, pos)
+}
+
+fn layout_of_card(card: Option<Card>) -> Option<CardLayout> {
+    match card {
+        .Some(c) => .Some(card_layout_of(c)),
+        .None => .None,
+    }
+}
+
+fn maybe_fetch_rates(mut u: Ui, rates_jobs: std.sync.Channel<RateJob>, now: u64) needs { Win } {
+    if !rates_state_money(u.card) { return }
+    if u.rates_loading { return }
+    let need = match u.rates {
+        .Ready { rates: r } => rates_stale(r, now),
+        _ => true,
+    }
+    if !need { return }
+    if now < u.rates_retry_at { return }
+    u.rates_loading = true
+    let _ = rates_jobs.send(.Fetch)
+}
+
+/// Change the accent; only colours change, so no layout or edit update is needed.
+fn set_accent(mut u: Ui, accent: Accent) needs { Win } {
+    if u.accent == accent { return }
+    u.accent = accent
+    set_theme_data(u.window, u.theme, accent, u.glass)
+    let _ = Win.invalidate(u.edit, 0, 0)
+    redraw(u)
+}
+
+/// Switch the backdrop mode, rebuilding the cached base from the stored capture.
+fn set_glass(mut u: Ui, glass: Glass) needs { Win, std.tasks.Tasks } {
+    if u.glass == glass { return }
+    u.glass = glass
+    set_theme_data(u.window, u.theme, u.accent, glass)
+    glass_cache_sync(u.glass_cache, u.edit, u.look, u.theme, glass)
+    let _ = Win.invalidate(u.edit, 0, 0)
+    redraw(u)
+}
+
+fn set_section(mut u: Ui, section: SettingsSection) needs { Win } {
+    if u.section == section { return }
+    u.section = section
+    redraw(u)
+}
+
+/// Put both settings back to what was last saved.
+fn revert_settings(mut u: Ui) needs { Win, std.tasks.Tasks } {
+    set_theme(mut u, u.saved_theme)
+    set_accent(mut u, u.saved_accent)
+    set_glass(mut u, u.saved_glass)
+}
+
+/// Change the look, update the edit control and keep the selected row visible.
+fn set_theme(mut u: Ui, theme: Theme) needs { Win, std.tasks.Tasks } {
+    if u.theme == theme { return }
+    u.theme = theme
+    set_theme_data(u.window, theme, u.accent, u.glass)
+    place_edit(u.edit, u.look, theme)
+    glass_cache_sync(u.glass_cache, u.edit, u.look, theme, u.glass)
+    reflow(mut u)
+    redraw(u)
+}
+
+/// Search again. `keep` leaves the selection where it is, for results that change on their own.
+fn refresh(mut u: Ui, keep: bool, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs } {
+    let now = now_seconds()
+    let old_pick = u.pick
+    let had_card = u.card is .Some(_)
+    let old_target = match old_pick {
+        .Hit(i) => if i < u.hits.len() { u.hits[i].target.clone() } else { "" },
+        _ => "",
+    }
+    let q = query_of(u.edit)
+    let card = build_card(q, u.rates, u.locale, now)
+    if rates_state_money(card) && !u.rates_loaded {
+        u.rates_loaded = true
+        if load_rates(u.folder, now) is .Some(r) {
+            u.rates = .Ready { rates: r }
+            card = build_card(q, u.rates, u.locale, now)
+        }
+    }
+    let hits = search(q, u.apps, u.files, u.usage, now)
+    let arr = arrange(hits, u.theme)
+    let new_cl = layout_of_card(card)
+    let new_pick: Pick = .Hit(0)
+    let new_top: u64 = 0
+    if new_cl is .Some(cl) {
+        if !keep || !had_card {
+            new_pick = .Card
+            new_top = 0
+        } else {
+            match old_pick {
+                .Card => new_pick = .Card,
+                .Other(i) => {
+                    let still = match card {
+                        .Some(c) => i < c.others.len(),
+                        .None => false,
+                    }
+                    new_pick = if still { .Other(i) } else { .Card }
+                }
+                .Hit(i) => {
+                    if hits.is_empty() {
+                        new_pick = .Card
+                    } else {
+                        let found: u64 = if i < hits.len() { i } else { 0 }
+                        if !old_target.is_empty() {
+                            for j in 0..hits.len() {
+                                if hits[j].target == old_target {
+                                    found = j
+                                    break
+                                }
+                            }
+                        }
+                        new_pick = .Hit(found)
+                    }
+                }
+            }
+            new_top = ensure_page_top(u.theme, .Some(cl), arr, u.top, match new_pick {
+                .Card => .Card,
+                .Other(i) => .Other(i),
+                .Hit(i) => .Hit(i),
+            })
+        }
+    } else if keep && (old_pick is .Hit(_)) {
+        let idx = hit_index(u)
+        let at = follow(hits, old_target, idx, u.top, true, u.theme)
+        new_pick = .Hit(at.0)
+        new_top = at.1
+    }
+    u.query = q
+    u.hits = hits
+    u.card = card
+    u.pick = new_pick
+    u.top = new_top
+    maybe_fetch_rates(mut u, rates_jobs, now)
+    redraw(u)
+}
+
+fn ask_index(mut u: Ui, jobs: std.sync.Channel<Job>) needs { Win } {
+    let now = now_seconds()
+    u.indexed_at = now
+    u.apps_at = now
+    let _ = jobs.send(.Index)
+}
+
+fn ask_files(mut u: Ui, jobs: std.sync.Channel<Job>) needs { Win } {
+    u.indexed_at = now_seconds()
+    let _ = jobs.send(.Files)
+}
+
+fn ask_apps(mut u: Ui, jobs: std.sync.Channel<Job>) needs { Win } {
+    u.apps_at = now_seconds()
+    let _ = jobs.send(.Apps)
+}
+
+fn ensure_look(mut u: Ui) needs { Win, std.tasks.Tasks } {
+    // A visible popup keeps its place and effective DPI; only a hidden one is placed anew.
+    let visible = Win.is_visible(u.window) != 0
+    let dpi = if visible { u.look.dpi } else { place_window(u.window) }
+    if dpi != u.look.dpi {
+        drop_look(u.look)
+        u.look = new_look(dpi)
+        drop_icons(mut u)
+    }
+    set_theme_data(u.window, u.theme, u.accent, u.glass)
+    place_edit(u.edit, u.look, u.theme)
+    if visible {
+        // Opening settings from a visible popup reuses the stored capture.
+        glass_cache_sync(u.glass_cache, u.edit, u.look, u.theme, u.glass)
+    } else {
+        // The window is still hidden: capture what is behind it before it is shown.
+        glass_cache_open(u.glass_cache, u.window, u.edit, u.look, u.theme, u.glass)
+    }
+}
+
+fn open_launcher(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    ensure_look(mut u)
+    if u.settings {
+        u.settings = false
+        revert_settings(mut u)
+    }
+    let _ = Win.show(u.edit, 5)
+    clear_edit(u.edit)
+    let animated = prepare_caret(mut u)
+    u.status = u.idle_status.clone()
+    refresh(mut u, false, rates_jobs)
+    let _ = Win.show(u.window, 5)
+    let _ = Win.set_foreground(u.window)
+    let _ = Win.focus(u.edit)
+    resume_caret(mut u, animated)
+    u.index_pending = true
+}
+
+/// Open the settings in the same popup, keeping the query for when we return.
+fn open_settings(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    u.theme = u.saved_theme
+    u.accent = u.saved_accent
+    u.glass = u.saved_glass
+    u.section = .Theme
+    ensure_look(mut u)
+    let _ = Win.show(u.edit, 0)
+    stop_caret_timer(mut u)
+    u.settings = true
+    u.status = u.idle_status.clone()
+    refresh(mut u, true, rates_jobs)
+    let _ = Win.show(u.window, 5)
+    let _ = Win.set_foreground(u.window)
+    let _ = Win.focus(u.window)
+    redraw(u)
+    u.index_pending = true
+}
+
+fn close_launcher(mut u: Ui) needs { Win } {
+    stop_caret_timer(mut u)
+    if u.settings {
+        u.settings = false
+        u.theme = u.saved_theme
+        u.accent = u.saved_accent
+        u.glass = u.saved_glass
+        set_theme_data(u.window, u.theme, u.accent, u.glass)
+        let _ = Win.show(u.edit, 5)
+    }
+    let _ = Win.show(u.window, 0)
+    // Backdrop pixels and cached bitmaps live only while the launcher is open.
+    glass_cache_release(u.glass_cache)
+    release_caret_buffers(u.edit)
+    if u.icons.len() > MAX_ICONS { drop_icons(mut u) }
+}
+
+fn drop_icons(mut u: Ui) needs { Win } {
+    for b in u.icons.values_view() { if b != 0 { let _ = Win.delete_object(b) } }
+    u.icons.clear()
+}
+
+fn choose_pick(mut u: Ui, entry: Entry) needs { Win } {
+    let cl = card_layout(u)
+    let arr = arrange(u.hits, u.theme)
+    if cl is .Some(layout) {
+        u.pick = pick_of(entry)
+        u.top = ensure_page_top(u.theme, .Some(layout), arr, u.top, entry)
+        redraw(u)
+        return
+    }
+    match entry {
+        .Hit(i) => {
+            if i < u.hits.len() {
+                let pos = position_of(arr.order, i)
+                u.pick = .Hit(i)
+                u.top = ensure_top(u.theme, arr.head, u.top, pos)
+                redraw(u)
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scroll(mut u: Ui, down: bool) needs { Win } {
+    if u.settings { return }
+    let cl = card_layout(u)
+    let arr = arrange(u.hits, u.theme)
+    if cl is .Some(layout) {
+        let n = page_flow_len(u.theme, .Some(layout), arr)
+        if n == 0 { return }
+        let placed = layout_page(u.theme, .Some(layout), arr, u.top)
+        if down {
+            let last = if placed.is_empty() { u.top } else { u.top + placed.len() - 1 }
+            if last + 1 >= n { return }
+            u.top += 1
+        } else {
+            if u.top == 0 { return }
+            u.top -= 1
+        }
+        let shown = layout_page(u.theme, .Some(layout), arr, u.top)
+        let visible: Vec<Entry> = []
+        for s in shown {
+            if slot_entry(s.kind) is .Some(e) { visible.push(e) }
+        }
+        if !visible.is_empty() {
+            let cur_flow = match current_entry(u) {
+                .Some(e) => page_flow_index(u.theme, .Some(layout), arr, e) ?? u.top,
+                .None => u.top,
+            }
+            let last_flow = u.top + if shown.is_empty() { 0 } else { shown.len() - 1 }
+            if cur_flow < u.top {
+                u.pick = pick_of(visible[0])
+            } else if cur_flow > last_flow {
+                u.pick = pick_of(visible[visible.len() - 1])
+            }
+        }
+        redraw(u)
+        return
+    }
+    if arr.order.is_empty() { return }
+    let placed = layout(u.theme, arr.head, u.top)
+    if down {
+        let last = if placed.is_empty() { u.top } else { placed[placed.len() - 1].row }
+        if last + 1 >= arr.order.len() { return }
+        u.top += 1
+    } else {
+        if u.top == 0 { return }
+        u.top -= 1
+    }
+    let shown = layout(u.theme, arr.head, u.top)
+    if shown.is_empty() {
+        u.pick = .Hit(0)
+    } else {
+        let first = shown[0].row
+        let last = shown[shown.len() - 1].row
+        let pos = selected_pos(u, arr.order)
+        let idx = hit_index(u)
+        if pos < first { idx = arr.order[first] }
+        if pos > last { idx = arr.order[last] }
+        u.pick = .Hit(idx)
+    }
+    redraw(u)
+}
+
+/// Copy the card or other-currency value; Ctrl+Enter does nothing on those.
+fn copy_picked(mut u: Ui) needs { Win } {
+    let text: str = ""
+    if u.card is .Some(c) {
+        match u.pick {
+            .Card => if c.copy is .Some(t) { text = t.clone() },
+            .Other(i) => if i < c.others.len() { text = c.others[i].copy.clone() },
+            .Hit(_) => {}
+        }
+    }
+    if text.is_empty() { return }
+    if copy_clipboard(u.window, text) {
+        close_launcher(mut u)
+    } else {
+        u.status = "Could not copy to clipboard"
+        redraw(u)
+    }
+}
+
+/// Open the selected row, or show it in its folder.
+fn act(mut u: Ui, reveal: bool) needs { Win, Com, std.sys.Fs } {
+    if u.card is .Some(_) && !(u.pick is .Hit(_)) {
+        if !reveal { copy_picked(mut u) }
+        return
+    }
+    act_hit(mut u, hit_index(u), reveal)
+}
+
+fn act_hit(mut u: Ui, idx: u64, reveal: bool) needs { Win, Com, std.sys.Fs } {
+    if idx >= u.hits.len() { return }
+    if !u.com {
+        let hr = Win.com_start(0, 0)
+        if hr >= 0 { u.com = true }
+    }
+    let hit = u.hits[idx]
+    if reveal && hit.kind == .App { return }
+    let name = hit.name.clone()
+    let target = hit.target.clone()
+    // Hidden first: what opens has to get the focus.
+    close_launcher(mut u)
+    let result = if reveal {
+        Win.execute(0, wide("open"), wide("explorer.exe"), wide("/select,\"$target\""), 0, SHOW_NORMAL)
+    } else {
+        Win.execute(0, wide("open"), wide(target), wide(""), 0, SHOW_NORMAL)
+    }
+    if result <= 32 {
+        u.status = "Could not open $name (error $result)"
+        let _ = Win.show(u.window, 5)
+        let _ = Win.set_foreground(u.window)
+        let _ = Win.focus(u.edit)
+        redraw(u)
+        return
+    }
+    note_use(mut u.usage, target, now_seconds())
+    // Losing the ranking is not worth interrupting the user, but it should not be silent.
+    try { save_usage(u.folder, u.usage)? } catch { std.sys.IoError { .. } => { u.idle_status = "Could not save usage to ${u.folder}" } }
+}
+
+/// Edit controls type a box for Ctrl+Backspace, so the word is removed here.
+fn delete_word(edit: u64) needs { Win } {
+    let range = Win.send(edit, 0xB0, 0, 0)
+    let start = (range & 0xFFFF).to_u64()
+    let end = ((range >> 16) & 0xFFFF).to_u64()
+    if start == end {
+        let text: [u16; 512] = [0; 512]
+        let _ = Win.read_text(edit, 0x0D, 512, mut text)
+        while start > 0 && text[start - 1] == 32 { start -= 1 }
+        while start > 0 && text[start - 1] != 32 { start -= 1 }
+    }
+    let _ = Win.send(edit, 0xB1, start, end.to_i64())
+    let _ = Win.send_text(edit, 0xC2, 1, wide(""))
+}
+
+/// Apply and save both settings, or revert both and leave the settings view.
+fn leave_settings(mut u: Ui, apply: bool) needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    if apply {
+        u.saved_theme = u.theme
+        u.saved_accent = u.accent
+        u.saved_glass = u.glass
+        let settings = Settings { theme: u.saved_theme, accent: u.saved_accent, glass: u.saved_glass }
+        try { save_settings(u.folder, settings)? } catch { std.sys.IoError { .. } => {
+            let msg = "Could not save settings to ${u.folder}"
+            u.status = msg.clone()
+            u.idle_status = msg
+        } }
+    } else {
+        revert_settings(mut u)
+    }
+    u.settings = false
+    let _ = Win.show(u.edit, 5)
+    place_edit(u.edit, u.look, u.theme)
+    glass_cache_sync(u.glass_cache, u.edit, u.look, u.theme, u.glass)
+    let animated = prepare_caret(mut u)
+    let _ = Win.focus(u.edit)
+    resume_caret(mut u, animated)
+    redraw(u)
+}
+
+fn preview_theme(mut u: Ui, theme: Theme) needs { Win, std.tasks.Tasks } {
+    set_theme(mut u, theme)
+    redraw(u)
+}
+
+fn preview_accent(mut u: Ui, accent: Accent) needs { Win } {
+    set_accent(mut u, accent)
+}
+
+fn preview_glass(mut u: Ui, glass: Glass) needs { Win, std.tasks.Tasks } {
+    set_glass(mut u, glass)
+    redraw(u)
+}
+
+fn on_settings_key(mut u: Ui, key: u64) -> bool needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    let ctrl = Win.key_state(0x11) < 0
+    if ctrl && key == 0xBC {
+        leave_settings(mut u, false)
+        return true
+    }
+    match key {
+        0x1B => leave_settings(mut u, false),
+        0x0D => leave_settings(mut u, true),
+        0x26 => set_section(mut u, section_prev(u.section)),
+        0x28 => set_section(mut u, section_next(u.section)),
+        0x25 => match u.section {
+            .Theme => preview_theme(mut u, .Main),
+            .Accent => preview_accent(mut u, accent_prev(u.accent)),
+            .Glass => preview_glass(mut u, glass_prev(u.glass)),
+        },
+        0x27 => match u.section {
+            .Theme => preview_theme(mut u, .Compact),
+            .Accent => preview_accent(mut u, accent_next(u.accent)),
+            .Glass => preview_glass(mut u, glass_next(u.glass)),
+        },
+        0x20 => if u.section == .Glass { preview_glass(mut u, glass_cycle(u.glass)) },
+        _ => {}
+    }
+    true
+}
+
+/// Keys the launcher takes before the edit control sees them.
+fn on_key(mut u: Ui, key: u64, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) -> bool needs { Win, Com, std.sys.Fs, std.tasks.Tasks } {
+    let ctrl = Win.key_state(0x11) < 0
+    if ctrl && key == 0xBC {
+        open_settings(mut u, jobs, rates_jobs)
+        return true
+    }
+    // A single-line edit control has no Ctrl+A of its own. Alt is excluded so AltGr+A still
+    // types its character on layouts that use it.
+    if ctrl && Win.key_state(0x12) >= 0 && key == 0x41 {
+        let _ = Win.send(u.edit, 0xB1, 0, -1)
+        return true
+    }
+    match key {
+        0x1B => if query_of(u.edit).is_empty() {
+            close_launcher(mut u)
+        } else {
+            clear_edit(u.edit)
+        }
+        0x0D => act(mut u, ctrl)
+        0x26 | 0x28 => {
+            let cl = card_layout(u)
+            let arr = arrange(u.hits, u.theme)
+            if cl is .Some(layout) {
+                let entries = page_entries(u.theme, .Some(layout), arr)
+                if entries.is_empty() { return true }
+                let cur = if current_entry(u) is .Some(e) { e } else { entries[0] }
+                let next = next_entry(entries, cur, key == 0x28)
+                choose_pick(mut u, next)
+            } else {
+                if arr.order.is_empty() { return true }
+                let pos = selected_pos(u, arr.order)
+                let next = if key == 0x26 {
+                    if pos > 0 { pos - 1 } else { arr.order.len() - 1 }
+                } else {
+                    if pos + 1 < arr.order.len() { pos + 1 } else { 0 }
+                }
+                choose_pick(mut u, .Hit(arr.order[next]))
+            }
+        }
+        0x21 | 0x22 => {
+            let cl = card_layout(u)
+            let arr = arrange(u.hits, u.theme)
+            if cl is .Some(layout) {
+                let entries = page_entries(u.theme, .Some(layout), arr)
+                if entries.is_empty() { return true }
+                let shown = layout_page(u.theme, .Some(layout), arr, u.top)
+                let vis: u64 = 0
+                for s in shown {
+                    if slot_entry(s.kind) is .Some(_) { vis += 1 }
+                }
+                let cur = if current_entry(u) is .Some(e) { e } else { entries[0] }
+                let next = page_entry(entries, cur, vis, key == 0x22)
+                choose_pick(mut u, next)
+            } else {
+                if arr.order.is_empty() { return true }
+                let shown = layout(u.theme, arr.head, u.top)
+                let page = if shown.is_empty() { 1 } else { shown.len() }
+                let pos = selected_pos(u, arr.order)
+                let next = if key == 0x21 {
+                    if pos > page { pos - page } else { 0 }
+                } else {
+                    std.num.min(pos + page, arr.order.len() - 1)
+                }
+                choose_pick(mut u, .Hit(arr.order[next]))
+            }
+        }
+        0x08 => {
+            if !ctrl { return false }
+            delete_word(u.edit)
+        }
+        _ => { return false }
+    }
+    true
+}
+
+fn read_news(mut u: Ui, news: std.sync.Channel<News>, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs } {
+    let searched = false
+    while true {
+        match news.try_recv() {
+            .Ok(what) => match move what {
+                .Apps { apps } => {
+                    u.app_news += 1
+                    if !apps.is_empty() || u.apps.is_empty() {
+                        u.apps = move apps
+                        searched = true
+                    }
+                }
+                .Files { files } => { u.files = move files; u.ready = true; searched = true }
+                .Icon { target, bitmap, size } => {
+                    if size == icon_size(u.look).to_u32() {
+                        let _ = u.icons.insert(move target, bitmap)
+                        redraw(u)
+                    } else if bitmap != 0 {
+                        let _ = Win.delete_object(bitmap)
+                    }
+                }
+                .Rates { rates } => {
+                    match rates {
+                        .Some(r) => {
+                            u.rates = .Ready { rates: r }
+                            u.rates_loaded = true
+                            u.rates_loading = false
+                            u.rates_retry_at = 0
+                        }
+                        .None => {
+                            u.rates_loading = false
+                            u.rates_retry_at = now_seconds() + RATES_RETRY_SECS
+                            let ready = match u.rates { .Ready { .. } => true, _ => false }
+                            if !ready { u.rates = .Failed }
+                        }
+                    }
+                    searched = true
+                }
+            }
+            .Err(_) => break
+        }
+    }
+    if searched { refresh(mut u, true, rates_jobs) }
+}
+
+fn ask_icons(mut u: Ui, icons: std.sync.Channel<IconJob>) {
+    if u.settings || u.theme != .Main { return }
+    let size = icon_size(u.look).to_u32()
+    let arr = arrange(u.hits, u.theme)
+    let cl = card_layout(u)
+    if cl is .Some(layout) {
+        let placed = layout_page(u.theme, .Some(layout), arr, u.top)
+        for p in placed {
+            match p.kind {
+                .Hit { index, heading } => {
+                    let target = u.hits[index].target.clone()
+                    if u.icons.contains(target) { continue }
+                    u.icons.insert(target.clone(), 0)
+                    let _ = icons.send(IconJob { target: move target, size })
+                }
+                _ => {}
+            }
+        }
+        return
+    }
+    let placed = layout(u.theme, arr.head, u.top)
+    for p in placed {
+        let target = u.hits[arr.order[p.row]].target.clone()
+        if u.icons.contains(target) { continue }
+        u.icons.insert(target.clone(), 0)
+        let _ = icons.send(IconJob { target: move target, size })
+    }
+}
+
+fn click_search(mut u: Ui, mx: i32, my: i32, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) needs { Win, Com, std.sys.Fs, std.tasks.Tasks } {
+    let cl = card_layout(u)
+    let edge = if cl is .Some(_) { card_top(u.theme) } else { LIST_TOP }
+    if my < px(u.look, edge) {
+        let _ = Win.focus(u.edit)
+        sync_caret_timer(mut u)
+        return
+    }
+    let top = px(u.look, footer_top(u.theme))
+    let h = px(u.look, footer_height(u.theme))
+    if my >= top && my < top + h {
+        let dc = Win.screen_dc(u.window)
+        let hints = search_hints(dc, u.look, u)
+        let _ = Win.release_dc(u.window, dc)
+        if mx >= hints.settings.x && mx < hints.settings.x + hints.settings.w {
+            open_settings(mut u, jobs, rates_jobs)
+        }
+        return
+    }
+    let arr = arrange(u.hits, u.theme)
+    if cl is .Some(layout) {
+        let placed = layout_page(u.theme, .Some(layout), arr, u.top)
+        for p in placed {
+            let top = px(u.look, p.y)
+            if my >= top && my < top + px(u.look, p.h) {
+                if slot_entry(p.kind) is .Some(e) {
+                    match e {
+                        .Card => { u.pick = .Card; act(mut u, false); return }
+                        .Other(i) => { u.pick = .Other(i); act(mut u, false); return }
+                        .Hit(i) => { u.pick = .Hit(i); act(mut u, false); return }
+                    }
+                }
+            }
+        }
+        return
+    }
+    let placed = layout(u.theme, arr.head, u.top)
+    for p in placed {
+        let top = px(u.look, p.y)
+        if my >= top && my < top + px(u.look, p.h) {
+            u.pick = .Hit(arr.order[p.row])
+            act(mut u, false)
+            return
+        }
+    }
+}
+
+/// The painted rectangle of a layout rectangle, so clicks match exactly what is drawn.
+fn scaled_rect(l: Look, r: Rect) -> Rect {
+    Rect { x: px(l, r.x), y: px(l, r.y), w: px(l, r.w), h: px(l, r.h) }
+}
+
+fn click_settings(mut u: Ui, x: i32, y: i32) needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    if inside(scaled_rect(u.look, settings_back(u.theme)), x, y) {
+        leave_settings(mut u, false)
+        return
+    }
+    for i in 0..2u64 {
+        if inside(scaled_rect(u.look, settings_option(u.theme, i)), x, y) {
+            preview_theme(mut u, if i == 0 { .Main } else { .Compact })
+            set_section(mut u, .Theme)
+            return
+        }
+    }
+    for i in 0..ACCENT_COUNT {
+        if inside(scaled_rect(u.look, settings_swatch(u.theme, i)), x, y) {
+            preview_accent(mut u, accent_at(i))
+            set_section(mut u, .Accent)
+            return
+        }
+    }
+    if inside(scaled_rect(u.look, settings_glass_row(u.theme)), x, y) {
+        for i in 0..GLASS_COUNT {
+            if inside(scaled_rect(u.look, settings_glass_segment(u.theme, i)), x, y) {
+                preview_glass(mut u, glass_at(i))
+                set_section(mut u, .Glass)
+                return
+            }
+        }
+        set_section(mut u, .Glass)
+        return
+    }
+}
+
+/// Handle one message. False ends the program.
+fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.Channel<IconJob>, rates_jobs: std.sync.Channel<RateJob>, news: std.sync.Channel<News>) -> bool needs { Win, Com, std.sys.Fs, std.tasks.Tasks } {
+    let what = m[1].to_u32()
+    let visible = Win.is_visible(u.window) != 0
+    // A pointer position is two signed 16-bit halves, already in device pixels.
+    let mx = (m[3] & 0xFFFF).to_u16().to_i16().to_i32()
+    let my = ((m[3] >> 16) & 0xFFFF).to_u16().to_i16().to_i32()
+    match what {
+        0x312 => if visible { close_launcher(mut u) } else { open_launcher(mut u, jobs, rates_jobs) }
+        APP_SHOW => open_launcher(mut u, jobs, rates_jobs)
+        APP_CHANGED => refresh(mut u, false, rates_jobs)
+        APP_DEACTIVATED | APP_HIDE => close_launcher(mut u)
+        APP_NEWS => read_news(mut u, news, rates_jobs)
+        APP_CARET => sync_caret_timer(mut u)
+        APP_QUIT => { close_launcher(mut u); return false }
+        APP_TASKBAR => if m[2] == Win.message_id(wide("TaskbarCreated")).to_u64() { tray(u.window, 0, u.idle_status) }
+        APP_TRAY => {
+            let event = m[3] & 0xFFFF
+            if event == 0x202 { open_launcher(mut u, jobs, rates_jobs) }
+            if event == 0x205 {
+                match tray_menu(u.window) {
+                    MENU_OPEN => open_launcher(mut u, jobs, rates_jobs)
+                    MENU_SETTINGS => open_settings(mut u, jobs, rates_jobs)
+                    MENU_REINDEX => ask_index(mut u, jobs)
+                    MENU_QUIT => { close_launcher(mut u); return false }
+                    _ => {}
+                }
+            }
+        }
+        0x20A => scroll(mut u, (m[2] >> 16) & 0x8000 != 0)
+        0x113 => if m[0] == u.window { tick_caret(mut u) } else { let _ = Win.dispatch(m) }
+        0x0F => {
+            if m[0] == u.window {
+                let _ = Win.validate(u.window, 0)
+                paint(u.window, u)
+                // Background work starts only after the frame is on screen.
+                if u.index_pending {
+                    u.index_pending = false
+                    let now = now_seconds()
+                    if now - u.indexed_at > INDEX_AGE {
+                        ask_index(mut u, jobs)
+                    } else if now - u.apps_at > INDEX_AGE {
+                        ask_apps(mut u, jobs)
+                    }
+                }
+                ask_icons(mut u, icons)
+            } else {
+                let _ = Win.dispatch(m)
+            }
+        }
+        0x202 => {
+            if m[0] == u.window {
+                if u.settings { click_settings(mut u, mx, my) } else { click_search(mut u, mx, my, jobs, rates_jobs) }
+            } else { let _ = Win.dispatch(m) }
+        }
+        _ => {
+            if what == 0x100 {
+                if u.settings {
+                    let _ = on_settings_key(mut u, m[2])
+                    return true
+                }
+                if on_key(mut u, m[2], jobs, rates_jobs) { return true }
+            }
+            let _ = Win.translate(m)
+            let _ = Win.dispatch(m)
+        }
+    }
+    true
+}
+
+/// Another copy of Aorta is running: ask it to show itself.
+fn wake_other() -> bool needs { Win } {
+    let _ = Win.mutex(0, 0, wide("Local\\Aorta.SingleInstance"))
+    if Win.last_error() != 183 { return false }
+    let other = Win.find_window(wide(CLASS_NAME), 0)
+    let _ = Win.allow_foreground(0xFFFFFFFF)
+    if other != 0 { let _ = Win.post(other, APP_SHOW, 0, 0) }
+    true
+}
+
+pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+    if wake_other() { return }
+    let _ = Win.dpi_aware(-4)
+    let font = load_bundled_font()
+    let window = create_window()
+    let edit = create_edit(window)
+    let idle = if claim_hotkey(window) is .Some(name) { "Aorta · $name" } else { "Aorta · Alt+Space is taken, open from the tray" }
+    tray(window, 0, idle)
+    let folder = data_folder()
+    let index_folder = folder.clone()
+    let rates_folder = folder.clone()
+    let locale = user_locale()
+    let usage = load_usage(folder)
+    let apps = load_apps(folder)
+    let saved = load_settings(folder)
+    set_theme_data(window, saved.theme, saved.accent, saved.glass)
+    let glass_cache = glass_cache_create(window)
+    let start_dpi = if hidden { place_window(window) } else { 96 }
+    let u = Ui {
+        window, edit, look: new_look(start_dpi), apps: move apps, files: FileIndex { dirs: [], entries: [] }, usage: move usage, folder: move folder,
+        hits: [], pick: .Hit(0), top: 0, card: .None, rates: .Missing, rates_loaded: false, rates_loading: false, rates_retry_at: 0,
+        locale, query: "", theme: saved.theme, saved_theme: saved.theme,
+        accent: saved.accent, saved_accent: saved.accent, section: .Theme, settings: false,
+        glass: saved.glass, saved_glass: saved.glass, glass_cache,
+        icons: Map.new(), ready: false, status: idle.clone(), idle_status: move idle, indexed_at: 0, index_pending: false, app_news: 0, caret_timer: 0,
+    }
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let icons: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
+    let rates_jobs: std.sync.Channel<RateJob> = std.sync.Channel.new(0)
+    let news: std.sync.Channel<News> = std.sync.Channel.new(0)
+    let rates_cancel = std.sync.Atomic.new<u64>(0u64)
+    let rates_handle = std.sync.Atomic.new<u64>(0u64)
+    scope {
+        let a = fork { serve_index(jobs, news, window, index_folder) }
+        let b_task: Option<std.tasks.Task<(), std.tasks.NoError>> = .None
+        let c_task: Option<std.tasks.Task<(), std.tasks.NoError>> = .None
+        if hidden {
+            if u.apps.is_empty() { ask_index(mut u, jobs) } else { ask_files(mut u, jobs) }
+        } else {
+            open_launcher(mut u, jobs, rates_jobs)
+        }
+        let m: [u64; 6] = [0; 6]
+        while true {
+            // Services start only when their first job is queued.
+            if b_task is .None && icons.len() > 0 {
+                let old = b_task
+                b_task = .Some(fork { serve_icons(icons, news, window) })
+                match old {
+                    .Some(t) => { std.tasks.Task.join_ok(move t) },
+                    .None => {}
+                }
+            }
+            if c_task is .None && rates_jobs.len() > 0 {
+                let old = c_task
+                c_task = .Some(fork { serve_rates(rates_jobs, news, window, rates_folder.clone(), rates_cancel, rates_handle) })
+                match old {
+                    .Some(t) => { std.tasks.Task.join_ok(move t) },
+                    .None => {}
+                }
+            }
+            if Win.next_message(mut m, 0, 0, 0) <= 0 { break }
+            if !on_message(mut u, m, jobs, icons, rates_jobs, news) { break }
+        }
+        tray(window, 2, "")
+        rates_cancel.store(1u64, std.sync.Ordering.AcqRel)
+        let active = rates_handle.load(std.sync.Ordering.Acquire)
+        if active != 0 {
+            let (_, won) = rates_handle.compare_exchange(active, 0u64, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+            if won { let _ = Win.http_close(active) }
+        }
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(icons)
+        std.sync.Channel.close(rates_jobs)
+        std.tasks.Task.join_ok(move a)
+        match move b_task {
+            .Some(t) => { std.tasks.Task.join_ok(move t) },
+            .None => {}
+        }
+        match move c_task {
+            .Some(t) => { std.tasks.Task.join_ok(move t) },
+            .None => {}
+        }
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move icons)
+    std.sync.Channel.release(move rates_jobs)
+    std.sync.Channel.release(move news)
+    stop_caret_timer(mut u)
+    drop_icons(mut u)
+    glass_cache_drop(window)
+    drop_caret_state(u.edit)
+    drop_look(u.look)
+    release_bundled_font(font)
+    if u.com { Win.com_end() }
+}

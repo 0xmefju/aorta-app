@@ -1,0 +1,1236 @@
+/// Calculator expressions and number formatting. Everything here is pure.
+namespace aorta
+
+/// Locale pieces the launcher reads once from Windows: decimal separator and region currency.
+pub struct Locale { decimal: str, region_code: str }
+
+pub const MAX_CALC_LEN: u64 = 120
+pub const MAX_CALC_DEPTH: u64 = 32
+pub const MAX_AMOUNT_DIGITS: u64 = 30
+
+/// Lower case without accents and with runs of spaces collapsed, for matching names.
+pub fn norm_words(s: str) -> str {
+    let f = fold(s)
+    let b: [u8] = f
+    let n = b.len()
+    let out = std.text.with_capacity(n)
+    let pending = false
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c == 32 {
+            if !out.is_empty() { pending = true }
+            i += 1
+        } else if c < 128 {
+            if pending {
+                out.push_byte(32)
+                pending = false
+            }
+            out.push_byte(c)
+            i += 1
+        } else {
+            let len: u64 = if c >= 0xF0 { 4 } else if c >= 0xE0 { 3 } else if c >= 0xC0 { 2 } else { 1 }
+            if pending {
+                out.push_byte(32)
+                pending = false
+            }
+            out.push(f[i..i + len])
+            i += len
+        }
+    }
+    out
+}
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_space(b: u8) -> bool { b == 32 || b == 9 }
+
+/// Parse a leading amount: optional minus, digits, and one decimal point or comma.
+/// Returns the value and the byte offset just past the number.
+pub fn parse_amount(s: str) -> Option<(f64, u64)> {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n && is_space(s.byte(i)) { i += 1 }
+    let buf: str = ""
+    if i < n && s.byte(i) == '-' {
+        buf.push_byte('-')
+        i += 1
+    }
+    let digits: u64 = 0
+    let sep = false
+    let last_sep = false
+    while i < n {
+        let b = s.byte(i)
+        if is_digit(b) {
+            if digits >= MAX_AMOUNT_DIGITS { return .None }
+            buf.push_byte(b)
+            digits += 1
+            i += 1
+            last_sep = false
+        } else if (b == '.' || b == ',') && !sep && digits > 0 {
+            buf.push_byte('.')
+            sep = true
+            last_sep = true
+            i += 1
+        } else if b == ' ' && !sep && digits > 0 {
+            if i + 4 <= n && is_digit(s.byte(i + 1)) && is_digit(s.byte(i + 2)) && is_digit(s.byte(i + 3))
+                && (i + 4 == n || !is_digit(s.byte(i + 4))) {
+                if digits + 3 > MAX_AMOUNT_DIGITS { return .None }
+                buf.push_byte(s.byte(i + 1))
+                buf.push_byte(s.byte(i + 2))
+                buf.push_byte(s.byte(i + 3))
+                digits += 3
+                i += 4
+                last_sep = false
+            } else {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    if digits == 0 || last_sep { return .None }
+    let v = try { std.num.parse_f64(buf)? } catch { std.Malformed { .. } => return .None }
+    if !std.f64.is_finite(v) { return .None }
+    .Some((v, i))
+}
+
+fn pow10_u64(d: u32) -> u64 {
+    let p: u64 = 1
+    for _ in 0..d { p *= 10 }
+    p
+}
+
+fn fraction_digits(scaled: u64, decimals: u32) -> str {
+    let raw = ""
+    std.text.push_u64(mut raw, scaled)
+    let out = ""
+    let pad = decimals - raw.len().to_u32()
+    while pad > 0 {
+        out.push_byte('0')
+        pad -= 1
+    }
+    for i in 0..raw.len() { out.push_byte(raw.byte(i)) }
+    out
+}
+
+fn push_grouped(mut out: str, digits: str, group: bool) {
+    let n = digits.len()
+    for i in 0..n {
+        if group && i > 0 && (n - i) % 3 == 0 { out.push(" ") }
+        out.push_byte(digits.byte(i))
+    }
+}
+
+/// The integer digits of a positive finite f64, for values too large for u64.
+fn large_integer_digits(a: f64) -> str {
+    let shown = std.text.show(a)
+    let epos = shown.find("e") ?? shown.len()
+    if epos >= shown.len() {
+        let dot = shown.find(".") ?? shown.len()
+        let whole: str = ""
+        for i in 0..dot { whole.push_byte(shown.byte(i)) }
+        return whole
+    }
+    let mant = shown[0..epos]
+    let exp_text: str = ""
+    let exp_start = if shown.byte(epos + 1) == '+' { epos + 2 } else { epos + 1 }
+    for i in exp_start..shown.len() { exp_text.push_byte(shown.byte(i)) }
+    let exp = try { std.num.parse_i64(exp_text)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    let dot = mant.find(".") ?? mant.len()
+    let digits: str = ""
+    for i in 0..mant.len() {
+        if i != dot { digits.push_byte(mant.byte(i)) }
+    }
+    let before = dot.to_i64()
+    let new_dot = before + exp
+    if new_dot <= 0 { return "0" }
+    if new_dot >= digits.len().to_i64() {
+        let out = ""
+        for i in 0..digits.len() { out.push_byte(digits.byte(i)) }
+        let zeros = new_dot - digits.len().to_i64()
+        while zeros > 0 {
+            out.push_byte('0')
+            zeros -= 1
+        }
+        return out
+    }
+    let head: str = ""
+    for i in 0..new_dot.to_u64() { head.push_byte(digits.byte(i)) }
+    head
+}
+
+/// Fixed-point text: `decimals` digits after the point, trailing zeros trimmed down to
+/// `min_decimals`, thousands grouped with spaces when `group` is set.
+pub fn format_fixed(v: f64, decimals: u32, min_decimals: u32, sep: str, group: bool) -> str {
+    if !std.f64.is_finite(v) { return "" }
+    let neg0 = v < 0.0
+    let a = std.f64.abs(v)
+    let scale = pow10_u64(decimals)
+    let int_part: u64 = 0
+    let scaled: u64 = 0
+    let huge: str = ""
+    if a < 9007199254740992.0 {
+        int_part = a.to_u64()
+        let frac = a - int_part.to_f64()
+        let eps = std.f64.max(1e-9, scale.to_f64() * 1e-15)
+        scaled = std.f64.floor(frac * scale.to_f64() + 0.5 + eps).to_u64()
+        if scaled >= scale {
+            scaled -= scale
+            int_part += 1
+        }
+    } else if a < 18446744073709551616.0 {
+        int_part = a.to_u64()
+    } else {
+        huge = large_integer_digits(a)
+    }
+    let zero = huge.is_empty() && int_part == 0 && scaled == 0
+    let out: str = ""
+    if neg0 && !zero { out.push("-") }
+    if huge.is_empty() {
+        let digits = ""
+        std.text.push_u64(mut digits, int_part)
+        push_grouped(mut out, digits, group)
+    } else {
+        push_grouped(mut out, huge, group)
+    }
+    if decimals > 0 {
+        let frac = fraction_digits(scaled, decimals)
+        let flen = decimals
+        while flen > min_decimals && frac.byte((flen - 1).to_u64()) == '0' { flen -= 1 }
+        if flen > 0 {
+            out.push(sep)
+            for i in 0..flen { out.push_byte(frac.byte(i.to_u64())) }
+        }
+    }
+    out
+}
+
+fn leading_zeros(a: f64) -> u32 {
+    let k: u32 = 0
+    let x = a
+    while x < 1.0 && k < 12 {
+        x *= 10.0
+        k += 1
+    }
+    k
+}
+
+pub fn format_plain(v: f64, sep: str, group: bool) -> str {
+    format_fixed(v, 6, 0, sep, group)
+}
+
+pub fn format_fiat(v: f64, sep: str, group: bool) -> str {
+    if !std.f64.is_finite(v) { return "" }
+    let a = std.f64.abs(v)
+    if a == 0.0 || a >= 0.005 { return format_fixed(v, 2, 2, sep, group) }
+    let d = std.num.min(leading_zeros(a) + 2, 12u32)
+    format_fixed(v, d, 2, sep, group)
+}
+
+pub fn format_crypto(v: f64, sep: str, group: bool) -> str {
+    if !std.f64.is_finite(v) { return "" }
+    if v != 0.0 && std.f64.abs(v) < 5e-9 {
+        let d = std.num.min(leading_zeros(std.f64.abs(v)) + 2, 12u32)
+        return format_fixed(v, d, 0, sep, group)
+    }
+    format_fixed(v, 8, 0, sep, group)
+}
+
+// Calculator
+
+/// Values at or above 2^53 from an f64 path no longer have every integer representable, so the
+/// launcher shows about 15 significant digits in scientific form with a leading ≈.
+pub const EXACT_INT_LIMIT: f64 = 9007199254740992.0
+
+pub fn is_approx_magnitude(v: f64) -> bool {
+    std.f64.is_finite(v) && std.f64.abs(v) >= EXACT_INT_LIMIT
+}
+
+pub fn approx_mark(v: f64) -> str {
+    if is_approx_magnitude(v) { "≈ " } else { "" }
+}
+
+fn round_significant(digits: str, n: u64) -> (str, bool) {
+    if digits.len() <= n { return (digits.clone(), false) }
+    let first = ""
+    for i in 0..n { first.push(digits[i..i + 1]) }
+    if digits.byte(n) < '5' { return (first, false) }
+    let buf = Vec.filled<u8>(n, 0)
+    for i in 0..n { buf[i] = first.byte(i) }
+    let i = n
+    let carry = true
+    while i > 0 && carry {
+        i -= 1
+        if buf[i] == '9' {
+            buf[i] = '0'
+        } else {
+            buf[i] = buf[i] + 1
+            carry = false
+        }
+    }
+    let out = ""
+    if carry {
+        out.push("1")
+        for _ in 1..n { out.push("0") }
+    } else {
+        let built = std.bytes.to_str(buf.view_of()) ?? ""
+        out.push(built[0..built.len()])
+    }
+    (out, carry)
+}
+
+fn trim_trailing_zeros(s: str) -> str {
+    let end = s.len()
+    while end > 1 && s.byte(end - 1) == '0' { end -= 1 }
+    let out = ""
+    if end > 0 { out.push(s[0..end]) }
+    out
+}
+
+/// About 15 significant digits in scientific form, e.g. `1,84467440737096e+19`.
+pub fn format_scientific(v: f64, sep: str) -> str {
+    if !std.f64.is_finite(v) { return "" }
+    let neg = v < 0.0
+    let a = std.f64.abs(v)
+    if a == 0.0 { return "0" }
+    let shown = std.text.show(a)
+    let epos = shown.find("e") ?? shown.len()
+    let mant = shown[0..epos]
+    let exp: i64 = 0
+    if epos < shown.len() {
+        let exp_text: str = ""
+        let start = if shown.byte(epos + 1) == '+' { epos + 2 } else { epos + 1 }
+        for i in start..shown.len() { exp_text.push(shown[i..i + 1]) }
+        exp = try { std.num.parse_i64(exp_text)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    }
+    let dot = mant.find(".") ?? mant.len()
+    let digits: str = ""
+    for i in 0..mant.len() {
+        if i != dot { digits.push(mant[i..i + 1]) }
+    }
+    let lead: u64 = 0
+    while lead < digits.len() && digits.byte(lead) == '0' { lead += 1 }
+    if lead >= digits.len() { return "0" }
+    let sig_all = ""
+    sig_all.push(digits[lead..digits.len()])
+    let exponent = exp + dot.to_i64() - lead.to_i64() - 1
+    let (rounded, carry) = round_significant(sig_all, 15)
+    let mant_digits = trim_trailing_zeros(rounded)
+    if mant_digits.is_empty() { mant_digits = "0" }
+    let final_exp = exponent
+    if carry { final_exp += 1 }
+    let out = ""
+    if neg { out.push("-") }
+    out.push(mant_digits[0..1])
+    if mant_digits.len() > 1 {
+        out.push(sep)
+        out.push(mant_digits[1..mant_digits.len()])
+    }
+    out.push("e")
+    if final_exp >= 0 {
+        out.push("+")
+        std.text.push_u64(mut out, final_exp.to_u64())
+    } else {
+        out.push("-")
+        std.text.push_u64(mut out, (-final_exp).to_u64())
+    }
+    out
+}
+
+pub fn format_plain_auto(v: f64, sep: str, group: bool) -> str {
+    if is_approx_magnitude(v) { format_scientific(v, sep) } else { format_plain(v, sep, group) }
+}
+
+struct ScannedNumber { text: str, digits: str, frac: u32, end: u64 }
+
+/// Scan a number literal: digits, one decimal point or comma, and spaces as 3-digit thousands
+/// separators. Returns the f64 text, the raw digits and the fractional digit count.
+fn scan_number(s: str, start: u64) -> Option<ScannedNumber> {
+    let i = start
+    let int_digits: str = ""
+    let frac_digits: str = ""
+    let in_frac = false
+    let digits: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if is_digit(b) {
+            if in_frac { frac_digits.push(s[i..i + 1]) } else { int_digits.push(s[i..i + 1]) }
+            digits += 1
+            i += 1
+        } else if (b == '.' || b == ',') && !in_frac {
+            in_frac = true
+            i += 1
+        } else if b == ' ' && !in_frac && digits > 0 {
+            if i + 4 <= s.len() && is_digit(s.byte(i + 1)) && is_digit(s.byte(i + 2)) && is_digit(s.byte(i + 3))
+                && (i + 4 == s.len() || !is_digit(s.byte(i + 4))) {
+                int_digits.push(s[i + 1..i + 2])
+                int_digits.push(s[i + 2..i + 3])
+                int_digits.push(s[i + 3..i + 4])
+                digits += 3
+                i += 4
+            } else {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    if digits == 0 || (in_frac && frac_digits.is_empty()) { return .None }
+    let text = ""
+    if int_digits.is_empty() { text.push("0") } else { text.push(int_digits[0..int_digits.len()]) }
+    if in_frac {
+        text.push(".")
+        text.push(frac_digits[0..frac_digits.len()])
+    }
+    let all = ""
+    all.push(int_digits[0..int_digits.len()])
+    all.push(frac_digits[0..frac_digits.len()])
+    let frac = if in_frac { frac_digits.len().to_u32() } else { 0 }
+    .Some(ScannedNumber { text, digits: all, frac, end: i })
+}
+
+// Exact scaled-decimal arithmetic for +, -, *, unary minus, percent and non-negative integer
+// powers. Falls back to f64 for division, fractional powers and out-of-range magnitudes.
+
+// Fixed-width unsigned decimal magnitude (36 x 32-bit limbs) with a sign, enough for the
+// exact calculator's 1000-bit bound plus the 10^36 scale alignment product.
+const BIG_LIMBS: u64 = 36
+const BIG_BASE: u32 = 1000000000
+
+struct Big { neg: bool, n: u32, limbs: [u32; 36] }
+
+fn big_zero() -> Big { Big { neg: false, n: 0, limbs: [0; 36] } }
+
+fn big_clone(a: Big) -> Big {
+    Big { neg: a.neg, n: a.n, limbs: a.limbs }
+}
+
+fn big_one() -> Big { big_from_u64(1u64) }
+
+fn big_from_u64(v: u64) -> Big {
+    let out = big_zero()
+    if v == 0 { return out }
+    out.limbs[0] = (v & 0xFFFFFFFF).to_u32()
+    out.n = 1
+    let hi = (v >> 32).to_u32()
+    if hi != 0 {
+        out.limbs[1] = hi
+        out.n = 2
+    }
+    out
+}
+
+fn big_trim(mut a: Big) -> Big {
+    while a.n > 0 && a.limbs[a.n - 1] == 0 { a.n -= 1 }
+    if a.n == 0 { a.neg = false }
+    a
+}
+
+fn big_is_zero(a: Big) -> bool { a.n == 0 }
+fn big_is_neg(a: Big) -> bool { a.neg && a.n > 0 }
+fn big_abs(a: Big) -> Big { Big { neg: false, n: a.n, limbs: a.limbs } }
+fn big_neg(a: Big) -> Big {
+    if a.n == 0 { return big_zero() }
+    Big { neg: !a.neg, n: a.n, limbs: a.limbs }
+}
+
+fn big_bit_len(a: Big) -> u64 {
+    if a.n == 0 { return 0 }
+    let top = a.limbs[a.n - 1]
+    let bits: u64 = 0
+    while top > 0 {
+        bits += 1
+        top = top >> 1
+    }
+    (a.n - 1).to_u64() * 32 + bits
+}
+
+fn big_cmp_mag(a: Big, b: Big) -> i32 {
+    if a.n != b.n { return if a.n < b.n { -1 } else { 1 } }
+    let i = a.n
+    while i > 0 {
+        i -= 1
+        let x = a.limbs[i]
+        let y = b.limbs[i]
+        if x != y { return if x < y { -1 } else { 1 } }
+    }
+    0
+}
+
+fn big_add_mag(a: Big, b: Big) -> Big {
+    let out = big_zero()
+    let n = std.num.max(a.n.to_u64(), b.n.to_u64())
+    let carry: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let x = if i < a.n.to_u64() { a.limbs[i].to_u64() } else { 0u64 }
+        let y = if i < b.n.to_u64() { b.limbs[i].to_u64() } else { 0u64 }
+        let cur = x + y + carry
+        out.limbs[i] = (cur & 0xFFFFFFFF).to_u32()
+        carry = cur >> 32
+        i += 1
+    }
+    out.n = n.to_u32()
+    if carry != 0 {
+        out.limbs[n] = carry.to_u32()
+        out.n = out.n + 1
+    }
+    big_trim(mut out)
+}
+
+fn big_sub_mag(a: Big, b: Big) -> Big {
+    let out = big_zero()
+    let borrow: i64 = 0
+    let i: u64 = 0
+    while i < a.n.to_u64() {
+        let y = if i < b.n.to_u64() { b.limbs[i].to_i64() } else { 0i64 }
+        let d = a.limbs[i].to_i64() - y - borrow
+        if d < 0 {
+            out.limbs[i] = (d + 4294967296).to_u32()
+            borrow = 1
+        } else {
+            out.limbs[i] = d.to_u32()
+            borrow = 0
+        }
+        i += 1
+    }
+    out.n = a.n
+    big_trim(mut out)
+}
+
+fn big_add(a: Big, b: Big) -> Big {
+    if a.neg == b.neg {
+        let r = big_add_mag(a, b)
+        if r.n == 0 { return r }
+        return Big { neg: a.neg, n: r.n, limbs: r.limbs }
+    }
+    let c = big_cmp_mag(a, b)
+    if c == 0 { return big_zero() }
+    if c > 0 {
+        let r = big_sub_mag(a, b)
+        return Big { neg: a.neg, n: r.n, limbs: r.limbs }
+    }
+    let r = big_sub_mag(b, a)
+    Big { neg: b.neg, n: r.n, limbs: r.limbs }
+}
+
+fn big_sub(a: Big, b: Big) -> Big {
+    if b.n == 0 { return big_clone(a) }
+    big_add(a, big_neg(b))
+}
+
+fn big_mul(a: Big, b: Big) -> Big {
+    if a.n == 0 || b.n == 0 { return big_zero() }
+    let out = big_zero()
+    let i: u64 = 0
+    while i < a.n.to_u64() {
+        let ai = a.limbs[i].to_u64()
+        let carry: u64 = 0
+        let j: u64 = 0
+        while j < b.n.to_u64() {
+            let idx = i + j
+            let cur = ai * b.limbs[j].to_u64() + out.limbs[idx].to_u64() + carry
+            out.limbs[idx] = (cur & 0xFFFFFFFF).to_u32()
+            carry = cur >> 32
+            j += 1
+        }
+        out.limbs[i + b.n.to_u64()] = carry.to_u32()
+        i += 1
+    }
+    out.n = a.n + b.n
+    out.neg = a.neg != b.neg
+    big_trim(mut out)
+}
+
+fn big_pow(a: Big, e: u32) -> Big {
+    let out = big_one()
+    let base = a
+    let k = e
+    while k > 0 {
+        if (k & 1) != 0 { out = big_mul(out, base) }
+        k = k >> 1
+        if k > 0 { base = big_mul(base, base) }
+    }
+    out
+}
+
+fn big_pow10(n: u32) -> Big {
+    let out = big_one()
+    let ten = big_from_u64(10u64)
+    let i: u32 = 0
+    while i < n {
+        out = big_mul(out, ten)
+        i += 1
+    }
+    out
+}
+
+fn big_divmod_small(a: Big, d: u32) -> (Big, u32) {
+    let q = big_zero()
+    q.n = a.n
+    let dv = d.to_u64()
+    let rem: u64 = 0
+    let i = a.n
+    while i > 0 {
+        i -= 1
+        let cur = (rem << 32) | a.limbs[i].to_u64()
+        q.limbs[i] = (cur / dv).to_u32()
+        rem = cur % dv
+    }
+    (big_trim(mut q), rem.to_u32())
+}
+
+fn big_mul_small_add(a: Big, mul: u32, add: u32) -> Big {
+    let out = big_zero()
+    let m = mul.to_u64()
+    let carry = add.to_u64()
+    let i: u64 = 0
+    while i < a.n.to_u64() {
+        let cur = a.limbs[i].to_u64() * m + carry
+        out.limbs[i] = (cur & 0xFFFFFFFF).to_u32()
+        carry = cur >> 32
+        i += 1
+    }
+    let n = a.n.to_u64()
+    let k = n
+    let c = carry
+    while c != 0 {
+        out.limbs[k] = (c & 0xFFFFFFFF).to_u32()
+        c = c >> 32
+        k += 1
+    }
+    out.n = k.to_u32()
+    out.neg = a.neg
+    big_trim(mut out)
+}
+
+/// Quotient and remainder of a non-negative `a` by 10^k, k <= 36.
+fn big_div_pow10(a: Big, k: u32) -> (Big, Big) {
+    if k == 0 { return (big_clone(a), big_zero()) }
+    let first = k % 9
+    let m = k / 9
+    let chunks: [u32; 6] = [0; 6]
+    let q = big_clone(a)
+    let d: u32 = 1
+    let fi: u32 = 0
+    while fi < first {
+        d = d * 10
+        fi += 1
+    }
+    if first > 0 {
+        let qr = big_divmod_small(q, d)
+        q = qr.0
+        chunks[0] = qr.1
+    }
+    let step: u32 = 0
+    while step < m {
+        let qr = big_divmod_small(q, BIG_BASE)
+        q = qr.0
+        chunks[step + 1] = qr.1
+        step += 1
+    }
+    let rem = big_zero()
+    let j = m
+    while j > 0 {
+        rem = big_mul_small_add(rem, BIG_BASE, chunks[j])
+        j -= 1
+    }
+    rem = big_mul_small_add(rem, d, chunks[0])
+    (q, rem)
+}
+
+fn big_parse(digits: str) -> Option<Big> {
+    let n = digits.len()
+    if n == 0 { return .None }
+    let b: [u8] = digits
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c < '0' || c > '9' { return .None }
+        i += 1
+    }
+    let out = big_zero()
+    let first = n % 9
+    i = 0
+    if first > 0 {
+        let v: u32 = 0
+        while i < first {
+            v = v * 10 + (b[i] - '0').to_u32()
+            i += 1
+        }
+        out = big_from_u64(v.to_u64())
+    }
+    while i < n {
+        let v: u32 = 0
+        let stop = i + 9
+        while i < stop {
+            v = v * 10 + (b[i] - '0').to_u32()
+            i += 1
+        }
+        out = big_mul_small_add(out, BIG_BASE, v)
+    }
+    .Some(big_trim(mut out))
+}
+
+fn big_to_str(a: Big) -> str {
+    if a.n == 0 { return "0" }
+    let parts: [u32; 36] = [0; 36]
+    let cnt: u64 = 0
+    let x = big_abs(a)
+    while x.n > 0 {
+        let qr = big_divmod_small(x, BIG_BASE)
+        parts[cnt] = qr.1
+        cnt += 1
+        x = qr.0
+    }
+    let out: str = ""
+    if a.neg { out.push_byte('-') }
+    std.text.push_u64(mut out, parts[cnt - 1].to_u64())
+    let i = cnt - 1
+    while i > 0 {
+        i -= 1
+        let p = parts[i]
+        let div: u32 = 100000000
+        while div > 0 {
+            let digit = (p / div) % 10
+            out.push_byte('0' + digit.to_u8())
+            div = div / 10
+        }
+    }
+    out
+}
+
+fn big_to_u64_checked(a: Big) -> Option<u64> {
+    if a.neg && a.n > 0 { return .None }
+    if a.n > 2 { return .None }
+    if a.n == 0 { return .Some(0u64) }
+    let v = a.limbs[0].to_u64()
+    if a.n == 2 { return .Some(v | (a.limbs[1].to_u64() << 32)) }
+    .Some(v)
+}
+
+fn big_to_f64(a: Big) -> f64 {
+    let s = big_to_str(a)
+    let v = try { std.num.parse_f64(s)? } catch { std.Malformed { .. } => return 0.0 }
+    v
+}
+
+fn big_ge(a: Big, b: Big) -> bool { big_cmp_mag(a, b) >= 0 }
+
+const MAX_EXACT_BITS: u64 = 1000
+const MAX_EXACT_SCALE: u32 = 36
+const MAX_EXACT_EXP: u64 = 512
+
+struct Exact { unscaled: Big, scale: u32 }
+
+fn pow10_big(n: u32) -> Big { big_pow10(n) }
+
+fn pow10_f64(n: u32) -> f64 {
+    let out = 1.0
+    for _ in 0..n { out = out * 10.0 }
+    out
+}
+
+fn trim_leading_zeros(digits: str) -> str {
+    let i: u64 = 0
+    while i + 1 < digits.len() && digits.byte(i) == '0' { i += 1 }
+    let out = ""
+    out.push(digits[i..digits.len()])
+    out
+}
+
+fn exact_from_scanned(n: ScannedNumber) -> Option<Exact> {
+    if n.frac > MAX_EXACT_SCALE || n.digits.len() > 39 { return .None }
+    let digits = trim_leading_zeros(n.digits)
+    let unscaled = if big_parse(digits) is .Some(v) { v } else { return .None }
+    if big_bit_len(unscaled) > MAX_EXACT_BITS { return .None }
+    .Some(Exact { unscaled, scale: n.frac })
+}
+
+fn exact_add(a: Exact, b: Exact, subtract: bool) -> Option<Exact> {
+    let scale = std.num.max(a.scale, b.scale)
+    if scale > MAX_EXACT_SCALE { return .None }
+    let av = if a.scale < scale { big_mul(a.unscaled, pow10_big(scale - a.scale)) } else { big_clone(a.unscaled) }
+    let bv = if b.scale < scale { big_mul(b.unscaled, pow10_big(scale - b.scale)) } else { big_clone(b.unscaled) }
+    let r = if subtract { big_sub(av, bv) } else { big_add(av, bv) }
+    if big_bit_len(r) > MAX_EXACT_BITS { return .None }
+    .Some(Exact { unscaled: r, scale })
+}
+
+fn exact_mul(a: Exact, b: Exact) -> Option<Exact> {
+    let scale = a.scale + b.scale
+    if scale > MAX_EXACT_SCALE { return .None }
+    if big_bit_len(a.unscaled) + big_bit_len(b.unscaled) > MAX_EXACT_BITS { return .None }
+    let r = big_mul(a.unscaled, b.unscaled)
+    if big_bit_len(r) > MAX_EXACT_BITS { return .None }
+    .Some(Exact { unscaled: r, scale })
+}
+
+fn exact_pct(a: Exact) -> Option<Exact> {
+    if a.scale + 2 > MAX_EXACT_SCALE { return .None }
+    .Some(Exact { unscaled: big_clone(a.unscaled), scale: a.scale + 2 })
+}
+
+fn exact_integer_u32(e: Exact) -> Option<u32> {
+    if big_is_neg(e.unscaled) { return .None }
+    let qr = big_div_pow10(e.unscaled, e.scale)
+    if !big_is_zero(qr.1) { return .None }
+    let u = if big_to_u64_checked(qr.0) is .Some(v) { v } else { return .None }
+    if u > MAX_EXACT_EXP { return .None }
+    .Some(u.to_u32())
+}
+
+fn exact_pow(base: Exact, exp: Exact) -> Option<Exact> {
+    let e = if exact_integer_u32(exp) is .Some(v) { v } else { return .None }
+    if e == 0 { return .Some(Exact { unscaled: big_one(), scale: 0 }) }
+    if big_is_zero(base.unscaled) { return .Some(Exact { unscaled: big_zero(), scale: 0 }) }
+    if base.scale.to_u64() * e.to_u64() > MAX_EXACT_SCALE.to_u64() { return .None }
+    let new_scale = base.scale * e
+    let bits = big_bit_len(base.unscaled)
+    if bits > 1 && bits * e.to_u64() > MAX_EXACT_BITS { return .None }
+    let r = big_pow(base.unscaled, e)
+    if big_bit_len(r) > MAX_EXACT_BITS { return .None }
+    .Some(Exact { unscaled: r, scale: new_scale })
+}
+
+fn exact_to_f64(e: Exact) -> f64 {
+    big_to_f64(e.unscaled) / pow10_f64(e.scale)
+}
+
+fn format_exact(e: Exact, sep: str, group: bool) -> str {
+    let neg = big_is_neg(e.unscaled)
+    let abs = big_abs(e.unscaled)
+    let value = abs
+    let scale = e.scale
+    if scale > 6 {
+        let drop = scale - 6
+        let div = pow10_big(drop)
+        let qr = big_div_pow10(value, drop)
+        let q = qr.0
+        let r = qr.1
+        let twice = big_mul_small_add(r, 2u32, 0u32)
+        value = if big_ge(twice, div) { big_add(q, big_one()) } else { q }
+        scale = 6
+    }
+    let digits = big_to_str(value)
+    let zero = big_is_zero(value)
+    let int_part: str = ""
+    let frac_part: str = ""
+    if scale == 0 {
+        int_part.push(digits[0..digits.len()])
+    } else if digits.len() <= scale.to_u64() {
+        int_part.push("0")
+        for _ in 0..(scale.to_u64() - digits.len()) { frac_part.push("0") }
+        frac_part.push(digits[0..digits.len()])
+    } else {
+        let cut = digits.len() - scale.to_u64()
+        int_part.push(digits[0..cut])
+        frac_part.push(digits[cut..digits.len()])
+    }
+    let flen = frac_part.len()
+    while flen > 0 && frac_part.byte(flen - 1) == '0' { flen -= 1 }
+    let out = ""
+    if neg && !zero { out.push("-") }
+    push_grouped(mut out, int_part, group)
+    if flen > 0 {
+        out.push(sep)
+        out.push(frac_part[0..flen])
+    }
+    out
+}
+
+pub struct CalcResult { expr: str, value: f64, exact: Option<Exact> }
+
+/// Display and copy text for a calculator result, plus whether the display is approximate.
+pub fn calc_text(c: CalcResult, sep: str, group: bool) -> (str, bool) {
+    match c.exact {
+        .Some(e) => (format_exact(e, sep, group), false),
+        .None => {
+            if is_approx_magnitude(c.value) { (format_scientific(c.value, sep), true) } else { (format_plain(c.value, sep, group), false) }
+        }
+    }
+}
+
+struct Val { v: f64, pct: bool }
+
+struct CalcParser { s: str, at: u64 }
+
+fn CalcParser.skip_spaces(mut p: CalcParser) {
+    while p.at < p.s.len() && p.s.byte(p.at) == 32 { p.at += 1 }
+}
+
+fn CalcParser.expr(mut p: CalcParser, depth: u64) -> Option<f64> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    let first = if p.term(depth) is .Some(v) { v } else { return .None }
+    let acc = first.v
+    while true {
+        p.skip_spaces()
+        if p.at >= p.s.len() { break }
+        let b = p.s.byte(p.at)
+        if b != '+' && b != '-' { break }
+        p.at += 1
+        let right = if p.term(depth) is .Some(v) { v } else { return .None }
+        let rhs = if right.pct { acc * right.v } else { right.v }
+        acc = if b == '+' { acc + rhs } else { acc - rhs }
+        if !std.f64.is_finite(acc) { return .None }
+    }
+    .Some(acc)
+}
+
+fn CalcParser.term(mut p: CalcParser, depth: u64) -> Option<Val> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    let first = if p.unary(depth) is .Some(v) { v } else { return .None }
+    let acc = first.v
+    let pct = first.pct
+    let combined = false
+    while true {
+        p.skip_spaces()
+        if p.at >= p.s.len() { break }
+        let b = p.s.byte(p.at)
+        if b != '*' && b != '/' { break }
+        p.at += 1
+        let right = if p.unary(depth) is .Some(v) { v } else { return .None }
+        if b == '/' {
+            if right.v == 0.0 { return .None }
+            acc = acc / right.v
+        } else {
+            acc = acc * right.v
+        }
+        if !std.f64.is_finite(acc) { return .None }
+        combined = true
+        pct = false
+    }
+    .Some(Val { v: acc, pct: if combined { false } else { pct } })
+}
+
+fn CalcParser.unary(mut p: CalcParser, depth: u64) -> Option<Val> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    p.skip_spaces()
+    if p.at < p.s.len() && p.s.byte(p.at) == '-' {
+        p.at += 1
+        let inner = if p.unary(depth + 1) is .Some(v) { v } else { return .None }
+        let nv = -inner.v
+        if !std.f64.is_finite(nv) { return .None }
+        return .Some(Val { v: nv, pct: inner.pct })
+    }
+    p.power(depth)
+}
+
+fn CalcParser.power(mut p: CalcParser, depth: u64) -> Option<Val> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    let base = if p.postfix(depth) is .Some(v) { v } else { return .None }
+    p.skip_spaces()
+    if p.at < p.s.len() && p.s.byte(p.at) == '^' {
+        p.at += 1
+        let exp = if p.unary(depth + 1) is .Some(v) { v } else { return .None }
+        let r = std.f64.pow(base.v, exp.v)
+        if !std.f64.is_finite(r) { return .None }
+        return .Some(Val { v: r, pct: false })
+    }
+    .Some(base)
+}
+
+fn CalcParser.postfix(mut p: CalcParser, depth: u64) -> Option<Val> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    let prim = if p.primary(depth) is .Some(v) { v } else { return .None }
+    let v = prim.v
+    let pct = prim.pct
+    while true {
+        p.skip_spaces()
+        if p.at < p.s.len() && p.s.byte(p.at) == '%' {
+            p.at += 1
+            v = v / 100.0
+            if !std.f64.is_finite(v) { return .None }
+            pct = true
+        } else {
+            break
+        }
+    }
+    .Some(Val { v, pct })
+}
+
+fn CalcParser.primary(mut p: CalcParser, depth: u64) -> Option<Val> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    p.skip_spaces()
+    if p.at >= p.s.len() { return .None }
+    let b = p.s.byte(p.at)
+    if b == '(' {
+        p.at += 1
+        let v = if p.expr(depth + 1) is .Some(v) { v } else { return .None }
+        p.skip_spaces()
+        if p.at >= p.s.len() || p.s.byte(p.at) != ')' { return .None }
+        p.at += 1
+        return .Some(Val { v, pct: false })
+    }
+    let scanned = if scan_number(p.s, p.at) is .Some(v) { v } else { return .None }
+    p.at = scanned.end
+    if scanned.text.len() > 40 { return .None }
+    let v = try { std.num.parse_f64(scanned.text)? } catch { std.Malformed { .. } => return .None }
+    if !std.f64.is_finite(v) { return .None }
+    .Some(Val { v, pct: false })
+}
+
+struct XVal { e: Exact, pct: bool }
+
+struct ExactParser { s: str, at: u64 }
+
+fn ExactParser.skip_spaces(mut p: ExactParser) {
+    while p.at < p.s.len() && p.s.byte(p.at) == 32 { p.at += 1 }
+}
+
+fn ExactParser.expr(mut p: ExactParser, depth: u64) -> Option<Exact> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    let first = if p.term(depth) is .Some(v) { v } else { return .None }
+    let acc = first.e
+    while true {
+        p.skip_spaces()
+        if p.at >= p.s.len() { break }
+        let b = p.s.byte(p.at)
+        if b != '+' && b != '-' { break }
+        p.at += 1
+        let right = if p.term(depth) is .Some(v) { v } else { return .None }
+        let rhs = if right.pct {
+            if exact_mul(acc, right.e) is .Some(v) { v } else { return .None }
+        } else {
+            right.e
+        }
+        let next = if exact_add(acc, rhs, b == '-') is .Some(v) { v } else { return .None }
+        acc = next
+    }
+    .Some(acc)
+}
+
+fn ExactParser.term(mut p: ExactParser, depth: u64) -> Option<XVal> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    let first = if p.unary(depth) is .Some(v) { v } else { return .None }
+    let acc = first.e
+    let pct = first.pct
+    let combined = false
+    while true {
+        p.skip_spaces()
+        if p.at >= p.s.len() { break }
+        let b = p.s.byte(p.at)
+        if b != '*' && b != '/' { break }
+        if b == '/' { return .None }
+        p.at += 1
+        let right = if p.unary(depth) is .Some(v) { v } else { return .None }
+        let next = if exact_mul(acc, right.e) is .Some(v) { v } else { return .None }
+        acc = next
+        combined = true
+        pct = false
+    }
+    .Some(XVal { e: acc, pct: if combined { false } else { pct } })
+}
+
+fn ExactParser.unary(mut p: ExactParser, depth: u64) -> Option<XVal> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    p.skip_spaces()
+    if p.at < p.s.len() && p.s.byte(p.at) == '-' {
+        p.at += 1
+        let inner = if p.unary(depth + 1) is .Some(v) { v } else { return .None }
+        let neg = big_neg(inner.e.unscaled)
+        return .Some(XVal { e: Exact { unscaled: neg, scale: inner.e.scale }, pct: inner.pct })
+    }
+    p.power(depth)
+}
+
+fn ExactParser.power(mut p: ExactParser, depth: u64) -> Option<XVal> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    let base = if p.postfix(depth) is .Some(v) { v } else { return .None }
+    p.skip_spaces()
+    if p.at < p.s.len() && p.s.byte(p.at) == '^' {
+        p.at += 1
+        let exp = if p.unary(depth + 1) is .Some(v) { v } else { return .None }
+        let r = if exact_pow(base.e, exp.e) is .Some(v) { v } else { return .None }
+        return .Some(XVal { e: r, pct: false })
+    }
+    .Some(base)
+}
+
+fn ExactParser.postfix(mut p: ExactParser, depth: u64) -> Option<XVal> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    let prim = if p.primary(depth) is .Some(v) { v } else { return .None }
+    let e = prim.e
+    let pct = prim.pct
+    while true {
+        p.skip_spaces()
+        if p.at < p.s.len() && p.s.byte(p.at) == '%' {
+            p.at += 1
+            let next = if exact_pct(e) is .Some(v) { v } else { return .None }
+            e = next
+            pct = true
+        } else {
+            break
+        }
+    }
+    .Some(XVal { e, pct })
+}
+
+fn ExactParser.primary(mut p: ExactParser, depth: u64) -> Option<XVal> {
+    if depth > MAX_CALC_DEPTH { return .None }
+    p.skip_spaces()
+    if p.at >= p.s.len() { return .None }
+    if p.s.byte(p.at) == '(' {
+        p.at += 1
+        let v = if p.expr(depth + 1) is .Some(v) { v } else { return .None }
+        p.skip_spaces()
+        if p.at >= p.s.len() || p.s.byte(p.at) != ')' { return .None }
+        p.at += 1
+        return .Some(XVal { e: v, pct: false })
+    }
+    let scanned = if scan_number(p.s, p.at) is .Some(v) { v } else { return .None }
+    p.at = scanned.end
+    let e = if exact_from_scanned(scanned) is .Some(v) { v } else { return .None }
+    .Some(XVal { e, pct: false })
+}
+
+fn calc_allowed(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_digit(b) || b == '.' || b == ',' || b == '+' || b == '-' || b == '*' || b == '/' || b == '^' || b == '(' || b == ')' || b == '%' || b == ' ' { continue }
+        return false
+    }
+    true
+}
+
+fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if !is_digit(s.byte(i)) { return false } }
+    true
+}
+
+/// Dates like 2026-12-29 or 29/12/2026 are not calculations.
+fn looks_like_date(s: str) -> bool {
+    let sep = ""
+    let count: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '-' || b == '/' {
+            if sep.is_empty() { sep = if b == '-' { "-" } else { "/" } }
+            if (b == '-' && sep != "-") || (b == '/' && sep != "/") { return false }
+            count += 1
+        }
+    }
+    if count != 2 { return false }
+    let parts = s.split(sep)
+    if parts.len() != 3 { return false }
+    let four: u64 = 0
+    let short: u64 = 0
+    for part in parts {
+        if !all_digits(part) { return false }
+        if part.len() == 4 { four += 1 } else if part.len() == 1 || part.len() == 2 { short += 1 } else { return false }
+    }
+    four == 1 && short == 2
+}
+
+/// Phone numbers like 601-234-567 or 123-4567 are not calculations.
+fn looks_like_phone(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '*' || b == '/' || b == '^' || b == '%' || b == '+' || b == '(' || b == ')' || b == '.' || b == ',' { return false }
+    }
+    if !s.contains("-") { return false }
+    let parts = s.split("-")
+    if parts.len() < 2 { return false }
+    let total: u64 = 0
+    for part in parts {
+        if !all_digits(part) { return false }
+        total += part.len()
+    }
+    if parts.len() >= 3 && total >= 7 { return true }
+    parts.len() == 2 && total >= 9 && parts[0].len() >= 3 && parts[1].len() >= 3
+}
+
+fn has_binary_operator(s: str) -> bool {
+    let prev_operand = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_digit(b) || b == '.' || b == ',' { prev_operand = true }
+        else if b == ' ' { }
+        else if b == '(' { prev_operand = false }
+        else if b == ')' { prev_operand = true }
+        else if b == '%' { return true }
+        else if b == '+' || b == '*' || b == '/' || b == '^' { return true }
+        else if b == '-' {
+            if prev_operand { return true }
+            prev_operand = false
+        }
+    }
+    false
+}
+
+fn prettify(expr: str, sep: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let prev_operand = false
+    while i < expr.len() {
+        let b = expr.byte(i)
+        if b == ' ' {
+            if i + 1 < expr.len() && is_digit(expr.byte(i + 1)) && !out.is_empty() && is_digit(out.byte(out.len() - 1)) {
+                out.push(" ")
+            }
+            i += 1
+            continue
+        }
+        if is_digit(b) || b == '.' || b == ',' {
+            while i < expr.len() {
+                let c = expr.byte(i)
+                if is_digit(c) { out.push_byte(c); i += 1 }
+                else if c == '.' || c == ',' { out.push(sep); i += 1 }
+                else { break }
+            }
+            prev_operand = true
+        } else if b == '(' {
+            out.push("(")
+            prev_operand = false
+            i += 1
+        } else if b == ')' {
+            out.push(")")
+            prev_operand = true
+            i += 1
+        } else if b == '%' {
+            out.push("%")
+            prev_operand = true
+            i += 1
+        } else if b == '-' && !prev_operand {
+            out.push("-")
+            prev_operand = false
+            i += 1
+        } else {
+            let op = if b == '*' { " × " } else if b == '/' { " ÷ " } else if b == '+' { " + " } else if b == '-' { " - " } else { " ^ " }
+            out.push(op)
+            prev_operand = false
+            i += 1
+        }
+    }
+    out
+}
+
+
+/// Parse and evaluate a calculator expression. Returns the prettified expression and value.
+pub fn eval_calc(query: str, sep: str) -> Option<CalcResult> {
+    let q = query.trim()
+    if q.is_empty() || q.len() > MAX_CALC_LEN { return .None }
+    let normalized = q.replace("×", "*").replace("÷", "/")
+    if !calc_allowed(normalized) { return .None }
+    if !has_binary_operator(normalized) { return .None }
+    if looks_like_date(normalized) || looks_like_phone(normalized) { return .None }
+    let ep = ExactParser { s: normalized.clone(), at: 0 }
+    match ep.expr(0) {
+        .Some(e) => {
+            ep.skip_spaces()
+            if ep.at == ep.s.len() {
+                let v = exact_to_f64(e)
+                let expr = prettify(ep.s, sep)
+                return .Some(CalcResult { expr, value: v, exact: .Some(e) })
+            }
+        }
+        .None => {}
+    }
+    let p = CalcParser { s: normalized, at: 0 }
+    let v = if p.expr(0) is .Some(v) { v } else { return .None }
+    p.skip_spaces()
+    if p.at != p.s.len() { return .None }
+    if !std.f64.is_finite(v) { return .None }
+    .Some(CalcResult { expr: prettify(p.s, sep), value: v, exact: .None })
+}

@@ -1,0 +1,89 @@
+/// HTTPS through WinHTTP with system proxy, normal certificate validation, timeouts and a
+/// response size cap. Runs on the rates worker thread; closing `handle` cancels a blocked call.
+namespace aorta
+
+const HTTP_CHUNK: u32 = 16384
+
+fn release_handle(handle: std.sync.Atomic<u64>, req: u64) needs { Win } {
+    let (_, won) = handle.compare_exchange(req, 0u64, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+    if won { let _ = Win.http_close(req) }
+}
+
+pub fn fetch_https(host: str, port: u16, path: str, timeout_ms: i32, cancel: std.sync.Atomic<u64>, handle: std.sync.Atomic<u64>) -> Option<str> needs { Win } {
+    if cancel.load(std.sync.Ordering.Acquire) != 0 { return .None }
+    let session = Win.http_open(wide("Aorta/0.1"), 4, 0, 0, 0)
+    if session == 0 { session = Win.http_open(wide("Aorta/0.1"), 0, 0, 0, 0) }
+    if session == 0 { return .None }
+    let _ = Win.http_timeouts(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms)
+    if cancel.load(std.sync.Ordering.Acquire) != 0 {
+        let _ = Win.http_close(session)
+        return .None
+    }
+    let host_w = wide(host)
+    let conn = Win.http_connect(session, host_w, port, 0)
+    if conn == 0 {
+        let _ = Win.http_close(session)
+        return .None
+    }
+    let req = Win.http_request(conn, wide("GET"), wide(path), 0, 0, 0, 0x00800000)
+    if req == 0 {
+        let _ = Win.http_close(conn)
+        let _ = Win.http_close(session)
+        return .None
+    }
+    handle.store(req, std.sync.Ordering.Release)
+    if cancel.load(std.sync.Ordering.Acquire) != 0 {
+        release_handle(handle, req)
+        let _ = Win.http_close(conn)
+        let _ = Win.http_close(session)
+        return .None
+    }
+    if Win.http_send(req, 0, 0, 0, 0, 0, 0) == 0 {
+        release_handle(handle, req)
+        let _ = Win.http_close(conn)
+        let _ = Win.http_close(session)
+        return .None
+    }
+    if Win.http_receive(req, 0) == 0 {
+        release_handle(handle, req)
+        let _ = Win.http_close(conn)
+        let _ = Win.http_close(session)
+        return .None
+    }
+    let status: [u32; 1] = [0]
+    let slen: [u32; 1] = [4]
+    let queried = Win.http_query(req, 0x20000013, 0, mut status, mut slen, 0)
+    if queried == 0 || status[0] != 200 {
+        release_handle(handle, req)
+        let _ = Win.http_close(conn)
+        let _ = Win.http_close(session)
+        return .None
+    }
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    let buf: [u8; 16384] = [0; 16384]
+    let ok = true
+    while true {
+        let got: [u32; 1] = [0]
+        if Win.http_read(req, mut buf, HTTP_CHUNK, mut got) == 0 {
+            ok = false
+            break
+        }
+        let n = got[0].to_u64()
+        if n == 0 { break }
+        if body.len() + n > RATES_MAX_BODY {
+            ok = false
+            break
+        }
+        body.push_bytes(buf[0..n])
+    }
+    release_handle(handle, req)
+    let _ = Win.http_close(conn)
+    let _ = Win.http_close(session)
+    if !ok || cancel.load(std.sync.Ordering.Acquire) != 0 { return .None }
+    .Some(try { body.to_str()? } catch { std.Malformed { .. } => return .None })
+}
+
+/// The production Coinbase rates request.
+pub fn fetch_rates_body(cancel: std.sync.Atomic<u64>, handle: std.sync.Atomic<u64>) -> Option<str> needs { Win } {
+    fetch_https("api.coinbase.com", 443, "/v2/exchange-rates?currency=USD", 10000, cancel, handle)
+}

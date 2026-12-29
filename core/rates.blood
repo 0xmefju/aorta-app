@@ -1,0 +1,346 @@
+/// Exchange rates: parsing, cache format, staleness and age text. Everything here is pure.
+namespace aorta
+
+/// Rates are units per 1 USD, as Coinbase returns them, stamped with the fetch time in
+/// seconds since 1601 (the same clock as usage.tsv).
+pub struct Rates { fetched: u64, values: Map<str, f64> }
+
+pub enum RatesState {
+    Missing,
+    Loading,
+    Failed,
+    Ready { rates: Rates },
+}
+
+pub const RATES_FRESH_SECS: u64 = 600
+pub const RATES_RETRY_SECS: u64 = 60
+pub const RATES_MAX_BODY: u64 = 1048576
+const FILE_TIME_TO_UNIX: u64 = 11644473600
+
+fn valid_code(code: str) -> bool {
+    if code.is_empty() || code.len() > 16 { return false }
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { continue }
+        return false
+    }
+    true
+}
+
+fn j_ws(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len() {
+        let c = b[i]
+        if c == 32 || c == 9 || c == 10 || c == 13 { i += 1 } else { break }
+    }
+    i
+}
+
+fn j_hex(b: [u8], at: u64) -> Option<u32> {
+    if at + 4 > b.len() { return .None }
+    let v: u32 = 0
+    let k: u64 = 0
+    while k < 4 {
+        let h = b[at + k]
+        let d: u32 = if h >= '0' && h <= '9' { (h - '0').to_u32() }
+            else if h >= 'a' && h <= 'f' { (h - 'a').to_u32() + 10 }
+            else if h >= 'A' && h <= 'F' { (h - 'A').to_u32() + 10 }
+            else { return .None }
+        v = (v << 4) | d
+        k += 1
+    }
+    .Some(v)
+}
+
+fn j_string_end(b: [u8], at: u64) -> Option<u64> {
+    let i = at + 1
+    while i < b.len() {
+        let c = b[i]
+        if c == 34 { return .Some(i + 1) }
+        if c == 92 {
+            i += 1
+            if i >= b.len() { return .None }
+            let e = b[i]
+            if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+                i += 1
+            } else if e == 117 {
+                if j_hex(b, i + 1) is .None { return .None }
+                i += 5
+            } else {
+                return .None
+            }
+        } else if c < 32 {
+            return .None
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+fn j_number_end(b: [u8], at: u64) -> Option<u64> {
+    let i = at
+    if i < b.len() && b[i] == 45 { i += 1 }
+    if i >= b.len() { return .None }
+    let c = b[i]
+    if c == 48 {
+        i += 1
+    } else if c >= 49 && c <= 57 {
+        i += 1
+        while i < b.len() && b[i] >= 48 && b[i] <= 57 { i += 1 }
+    } else {
+        return .None
+    }
+    if i < b.len() && b[i] == 46 {
+        i += 1
+        if i >= b.len() || b[i] < 48 || b[i] > 57 { return .None }
+        while i < b.len() && b[i] >= 48 && b[i] <= 57 { i += 1 }
+    }
+    if i < b.len() && (b[i] == 101 || b[i] == 69) {
+        i += 1
+        if i < b.len() && (b[i] == 43 || b[i] == 45) { i += 1 }
+        if i >= b.len() || b[i] < 48 || b[i] > 57 { return .None }
+        while i < b.len() && b[i] >= 48 && b[i] <= 57 { i += 1 }
+    }
+    .Some(i)
+}
+
+fn j_literal(b: [u8], at: u64, lit: str) -> Option<u64> {
+    let lb: [u8] = lit
+    if at + lb.len() > b.len() { return .None }
+    let k: u64 = 0
+    while k < lb.len() {
+        if b[at + k] != lb[k] { return .None }
+        k += 1
+    }
+    .Some(at + lb.len())
+}
+
+fn j_value(b: [u8], at: u64, depth: u64) -> Option<u64> {
+    if depth > 128 || at >= b.len() { return .None }
+    let c = b[at]
+    if c == 34 { return j_string_end(b, at) }
+    if c == 123 {
+        let i = j_ws(b, at + 1)
+        if i < b.len() && b[i] == 125 { return .Some(i + 1) }
+        while true {
+            if i >= b.len() || b[i] != 34 { return .None }
+            let ke = j_string_end(b, i) ?? { return .None }
+            i = j_ws(b, ke)
+            if i >= b.len() || b[i] != 58 { return .None }
+            i = j_ws(b, i + 1)
+            let ve = j_value(b, i, depth + 1) ?? { return .None }
+            i = j_ws(b, ve)
+            if i >= b.len() { return .None }
+            if b[i] == 44 { i = j_ws(b, i + 1); continue }
+            if b[i] == 125 { return .Some(i + 1) }
+            return .None
+        }
+    }
+    if c == 91 {
+        let i = j_ws(b, at + 1)
+        if i < b.len() && b[i] == 93 { return .Some(i + 1) }
+        while true {
+            let ve = j_value(b, i, depth + 1) ?? { return .None }
+            i = j_ws(b, ve)
+            if i >= b.len() { return .None }
+            if b[i] == 44 { i = j_ws(b, i + 1); continue }
+            if b[i] == 93 { return .Some(i + 1) }
+            return .None
+        }
+    }
+    if c == 116 { return j_literal(b, at, "true") }
+    if c == 102 { return j_literal(b, at, "false") }
+    if c == 110 { return j_literal(b, at, "null") }
+    j_number_end(b, at)
+}
+
+fn j_string_value(text: str, at: u64) -> Option<str> {
+    let b: [u8] = text
+    let end = j_string_end(b, at) ?? { return .None }
+    let out: str = ""
+    let i = at + 1
+    let stop = end - 1
+    while i < stop {
+        if b[i] != 92 {
+            let start = i
+            while i < stop && b[i] != 92 { i += 1 }
+            out.push(text[start..i])
+            continue
+        }
+        i += 1
+        let e = b[i]
+        if e == 34 { out.push_byte(34); i += 1 }
+        else if e == 92 { out.push_byte(92); i += 1 }
+        else if e == 47 { out.push_byte(47); i += 1 }
+        else if e == 98 { out.push_byte(8); i += 1 }
+        else if e == 102 { out.push_byte(12); i += 1 }
+        else if e == 110 { out.push_byte(10); i += 1 }
+        else if e == 114 { out.push_byte(13); i += 1 }
+        else if e == 116 { out.push_byte(9); i += 1 }
+        else if e == 117 {
+            let u = j_hex(b, i + 1) ?? 65533u32
+            i += 5
+            let cp: u32 = u
+            if u >= 0xD800 && u <= 0xDBFF && i + 5 < stop && b[i] == 92 && b[i + 1] == 117 {
+                let lo = j_hex(b, i + 2) ?? 0u32
+                if lo >= 0xDC00 && lo <= 0xDFFF {
+                    cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+                    i += 6
+                }
+            }
+            if cp >= 0xD800 && cp <= 0xDFFF { cp = 65533u32 }
+            out.push_char(std.text.Char(cp))
+        } else {
+            out.push_byte(63)
+            i += 1
+        }
+    }
+    .Some(out)
+}
+
+fn j_find_member(text: str, obj_at: u64, key: str) -> Option<u64> {
+    let b: [u8] = text
+    let i = j_ws(b, obj_at + 1)
+    if i < b.len() && b[i] == 125 { return .None }
+    while i < b.len() {
+        if b[i] != 34 { return .None }
+        let ke = j_string_end(b, i) ?? { return .None }
+        let name = j_string_value(text, i) ?? { return .None }
+        i = j_ws(b, ke)
+        if i >= b.len() || b[i] != 58 { return .None }
+        i = j_ws(b, i + 1)
+        let vstart = i
+        let vend = j_value(b, i, 1) ?? { return .None }
+        if name == key { return .Some(vstart) }
+        i = j_ws(b, vend)
+        if i >= b.len() || b[i] != 44 { return .None }
+        i = j_ws(b, i + 1)
+    }
+    .None
+}
+
+fn parse_rate(raw: str) -> Option<f64> {
+    let v = try { std.num.parse_f64(raw)? } catch { std.Malformed { .. } => return .None }
+    .Some(v)
+}
+
+/// Parse the Coinbase `/v2/exchange-rates?currency=USD` response. Damaged JSON, missing
+/// `data.rates`, and non-finite, zero or negative rates are ignored.
+pub fn parse_rates_json(body: str, fetched: u64) -> Option<Rates> {
+    let b: [u8] = body
+    let start = j_ws(b, 0)
+    if start >= b.len() || b[start] != 123 { return .None }
+    let _ = j_value(b, start, 0) ?? { return .None }
+    let data_at = j_find_member(body, start, "data") ?? { return .None }
+    if data_at >= b.len() || b[data_at] != 123 { return .None }
+    let rates_at = j_find_member(body, data_at, "rates") ?? { return .None }
+    if rates_at >= b.len() || b[rates_at] != 123 { return .None }
+    let values: Map<str, f64> = Map.new()
+    let i = j_ws(b, rates_at + 1)
+    while i < b.len() && b[i] != 125 {
+        if b[i] != 34 { return .None }
+        let ke = j_string_end(b, i) ?? { return .None }
+        let raw_key = body[i + 1..ke - 1]
+        i = j_ws(b, ke)
+        if i >= b.len() || b[i] != 58 { return .None }
+        i = j_ws(b, i + 1)
+        let vstart = i
+        let vend = j_value(b, i, 1) ?? { return .None }
+        if b[vstart] == 34 && valid_code(raw_key) {
+            let raw = j_string_value(body, vstart) ?? { return .None }
+            if parse_rate(raw) is .Some(rate) {
+                if std.f64.is_finite(rate) && rate > 0.0 {
+                    values.insert(raw_key.clone(), rate)
+                }
+            }
+        }
+        i = j_ws(b, vend)
+        if i < b.len() && b[i] == 44 { i = j_ws(b, i + 1) }
+    }
+    if values.is_empty() { return .None }
+    .Some(Rates { fetched, values })
+}
+
+pub fn format_rates_cache(r: Rates) -> str {
+    let out: str = "fetched\t${r.fetched}\n"
+    r.values.for_each { code, rate => out.push("${code}\t${std.text.show(rate)}\n") }
+    out
+}
+
+/// A damaged, empty or future-dated cache is treated as missing.
+pub fn parse_rates_cache(text: str, now: u64) -> Option<Rates> {
+    let lines = text.lines()
+    if lines.is_empty() { return .None }
+    let head = lines[0].split("\t")
+    if head.len() != 2 || head[0] != "fetched" { return .None }
+    let fetched = try { std.num.parse_u64(head[1])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if fetched == 0 || fetched > now { return .None }
+    let values: Map<str, f64> = Map.new()
+    for i in 1..lines.len() {
+        let parts = lines[i].split("\t")
+        if parts.len() != 2 { continue }
+        let code = parts[0]
+        if !valid_code(code) { continue }
+        let rate = try { std.num.parse_f64(parts[1])? } catch { std.Malformed { .. } => continue }
+        if !std.f64.is_finite(rate) || rate <= 0.0 { continue }
+        values.insert(code.clone(), rate)
+    }
+    if values.is_empty() { return .None }
+    .Some(Rates { fetched, values })
+}
+
+pub fn load_rates(folder: str, now: u64) -> Option<Rates> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$folder\\rates.tsv") ?? ""
+    parse_rates_cache(text, now)
+}
+
+pub fn save_rates(folder: str, r: Rates) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic("$folder\\rates.tsv", format_rates_cache(r))?
+}
+
+pub fn lookup_rate(r: Rates, code: str) -> Option<f64> {
+    r.values.lookup_str(code)
+}
+
+pub fn rates_stale(r: Rates, now: u64) -> bool {
+    if now < r.fetched { return true }
+    now - r.fetched > RATES_FRESH_SECS
+}
+
+fn pad2(mut out: str, n: u64) {
+    if n < 10 { out.push_byte('0') }
+    std.text.push_u64(mut out, n)
+}
+
+/// Calendar date of a FILETIME second, UTC.
+pub fn rate_date(secs: u64) -> str {
+    let unix = if secs > FILE_TIME_TO_UNIX { secs - FILE_TIME_TO_UNIX } else { 0 }
+    let days = unix / 86400
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = y + if m <= 2 { 1 } else { 0 }
+    let out: str = ""
+    std.text.push_u64(mut out, year)
+    out.push("-")
+    pad2(mut out, m)
+    out.push("-")
+    pad2(mut out, d)
+    out
+}
+
+pub fn rates_age_text(fetched: u64, now: u64) -> str {
+    let age = if now > fetched { now - fetched } else { 0 }
+    if age < 60 { return "updated just now" }
+    if age < 3600 { return "updated ${age / 60} min ago" }
+    if age < 86400 { return "updated ${age / 3600} h ago" }
+    "updated ${rate_date(fetched)}"
+}

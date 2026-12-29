@@ -1,0 +1,282 @@
+/// The two looks Aorta can wear, its eight accent colours and the settings file that remembers both.
+namespace aorta
+
+@derive(Copy, Eq, Show)
+pub enum Theme { Main, Compact }
+
+@derive(Copy, Eq, Show)
+pub enum Accent { Red, Orange, Yellow, Green, Teal, Blue, Purple, Pink }
+
+@derive(Copy, Eq, Show)
+pub enum SettingsSection { Theme, Accent, Glass }
+
+/// Backdrop treatment behind the popup.
+@derive(Copy, Eq, Show)
+pub enum Glass { Off, Frosted, Liquid }
+
+/// Stored in the window's user data so the stateless window procedure can colour the edit control.
+pub fn theme_code(t: Theme) -> i64 {
+    match t {
+        .Main => 1,
+        .Compact => 2,
+    }
+}
+
+pub fn theme_from_code(code: i64) -> Theme { if (code & 0xFF) == 2 { .Compact } else { .Main } }
+
+/// The window data carries the theme, accent and glass mode so the edit control can tint its
+/// selection and copy the matching glass backdrop without any global state.
+pub fn look_code(theme: Theme, accent: Accent, glass: Glass) -> i64 {
+    theme_code(theme) | (accent_index(accent).to_i64() << 8) | (glass_index(glass).to_i64() << 16)
+}
+
+pub fn accent_from_code(code: i64) -> Accent {
+    accent_at(((code >> 8) & 0xFF).to_u64())
+}
+
+pub fn glass_from_code(code: i64) -> Glass { glass_at(((code >> 16) & 3).to_u64()) }
+
+pub const GLASS_COUNT: u64 = 3
+
+pub fn glass_index(g: Glass) -> u64 {
+    match g {
+        .Off => 0,
+        .Frosted => 1,
+        .Liquid => 2,
+    }
+}
+
+pub fn glass_at(index: u64) -> Glass {
+    match index {
+        1 => .Frosted,
+        2 => .Liquid,
+        _ => .Off,
+    }
+}
+
+pub fn glass_name(g: Glass) -> str {
+    match g {
+        .Off => "Off",
+        .Frosted => "Frosted",
+        .Liquid => "Liquid",
+    }
+}
+
+/// Settings files from the old boolean build stored `On`; read it as Liquid.
+pub fn glass_from_name(name: str) -> Option<Glass> {
+    match name {
+        "Off" => .Some(.Off),
+        "Frosted" => .Some(.Frosted),
+        "Liquid" | "On" => .Some(.Liquid),
+        _ => .None,
+    }
+}
+
+/// Left and Right stop at the ends, like Accent does.
+pub fn glass_prev(g: Glass) -> Glass {
+    let i = glass_index(g)
+    if i == 0 { g } else { glass_at(i - 1) }
+}
+
+pub fn glass_next(g: Glass) -> Glass {
+    let i = glass_index(g)
+    if i + 1 >= GLASS_COUNT { g } else { glass_at(i + 1) }
+}
+
+/// Space cycles through all three choices and wraps.
+pub fn glass_cycle(g: Glass) -> Glass {
+    glass_at((glass_index(g) + 1) % GLASS_COUNT)
+}
+
+/// Secondary line under the Glass section heading, following the current choice.
+pub fn glass_description(g: Glass) -> str {
+    match g {
+        .Off => "Solid dark background",
+        .Frosted => "Soft matte blur of your desktop",
+        .Liquid => "Clear glass that bends light at the edges",
+    }
+}
+
+pub fn theme_from_name(name: str) -> Option<Theme> {
+    if name == "Main" { .Some(.Main) } else if name == "Compact" { .Some(.Compact) } else { .None }
+}
+
+pub const ACCENT_COUNT: u64 = 8
+
+/// Position in the settings row, also the order Left and Right step through.
+pub fn accent_index(a: Accent) -> u64 {
+    match a {
+        .Red => 0,
+        .Orange => 1,
+        .Yellow => 2,
+        .Green => 3,
+        .Teal => 4,
+        .Blue => 5,
+        .Purple => 6,
+        .Pink => 7,
+    }
+}
+
+pub fn accent_at(index: u64) -> Accent {
+    match index {
+        0 => .Red,
+        1 => .Orange,
+        2 => .Yellow,
+        3 => .Green,
+        4 => .Teal,
+        5 => .Blue,
+        6 => .Purple,
+        _ => .Pink,
+    }
+}
+
+pub fn accent_name(a: Accent) -> str {
+    match a {
+        .Red => "Red",
+        .Orange => "Orange",
+        .Yellow => "Yellow",
+        .Green => "Green",
+        .Teal => "Teal",
+        .Blue => "Blue",
+        .Purple => "Purple",
+        .Pink => "Pink",
+    }
+}
+
+pub fn accent_from_name(name: str) -> Option<Accent> {
+    match name {
+        "Red" => .Some(.Red),
+        "Orange" => .Some(.Orange),
+        "Yellow" => .Some(.Yellow),
+        "Green" => .Some(.Green),
+        "Teal" => .Some(.Teal),
+        "Blue" => .Some(.Blue),
+        "Purple" => .Some(.Purple),
+        "Pink" => .Some(.Pink),
+        _ => .None,
+    }
+}
+
+/// Left and Right stop at the ends, like Theme does.
+pub fn accent_prev(a: Accent) -> Accent {
+    let i = accent_index(a)
+    if i == 0 { a } else { accent_at(i - 1) }
+}
+
+pub fn accent_next(a: Accent) -> Accent {
+    let i = accent_index(a)
+    if i + 1 >= ACCENT_COUNT { a } else { accent_at(i + 1) }
+}
+
+/// The accent variants the popup paints. `base` draws logos, selection bars and outlines; the
+/// highlight variants are for matched text, with lighter tones for selected rows.
+@derive(Copy)
+pub struct AccentColours {
+    base: u32,
+    main_hl: u32,
+    main_hl_sel: u32,
+    compact_hl: u32,
+    compact_hl_sel: u32,
+    /// Lifted accent text tones used on glass, where the backdrop is lighter than the theme.
+    glass_hl: u32,
+    glass_hl_sel: u32,
+}
+
+pub fn accent_colours(a: Accent) -> AccentColours {
+    match a {
+        // Red keeps the exact tones Aorta has always used.
+        .Red => AccentColours {
+            base: 0xFFF0434E, main_hl: 0xFFF0434E, main_hl_sel: 0xFFFF626C,
+            compact_hl: 0xFFF0434E, compact_hl_sel: 0xFFFF5C66,
+            glass_hl: 0xFFF8ACB1, glass_hl_sel: 0xFFFFBABE,
+        },
+        .Orange => AccentColours {
+            base: 0xFFEF7F33, main_hl: 0xFFEF7F33, main_hl_sel: 0xFFFFA15A,
+            compact_hl: 0xFFEF7F33, compact_hl_sel: 0xFFFFA15A,
+            glass_hl: 0xFFF5B081, glass_hl_sel: 0xFFFFBE8D,
+        },
+        .Yellow => AccentColours {
+            base: 0xFFD8B640, main_hl: 0xFFD8B640, main_hl_sel: 0xFFEFCF5E,
+            compact_hl: 0xFFD8B640, compact_hl_sel: 0xFFEFCF5E,
+            glass_hl: 0xFFDCBD51, glass_hl_sel: 0xFFEFCF5E,
+        },
+        .Green => AccentColours {
+            base: 0xFF45C56B, main_hl: 0xFF45C56B, main_hl_sel: 0xFF6FE391,
+            compact_hl: 0xFF45C56B, compact_hl_sel: 0xFF6FE391,
+            glass_hl: 0xFF72D38F, glass_hl_sel: 0xFF6FE391,
+        },
+        .Teal => AccentColours {
+            base: 0xFF30BDB9, main_hl: 0xFF30BDB9, main_hl_sel: 0xFF57DEDA,
+            compact_hl: 0xFF30BDB9, compact_hl_sel: 0xFF57DEDA,
+            glass_hl: 0xFF6ACFCD, glass_hl_sel: 0xFF5ADFDB,
+        },
+        .Blue => AccentColours {
+            base: 0xFF4E9BFF, main_hl: 0xFF4E9BFF, main_hl_sel: 0xFF7DB7FF,
+            compact_hl: 0xFF4E9BFF, compact_hl_sel: 0xFF7DB7FF,
+            glass_hl: 0xFF93C2FF, glass_hl_sel: 0xFFA8CFFF,
+        },
+        .Purple => AccentColours {
+            base: 0xFFB386FF, main_hl: 0xFFB386FF, main_hl_sel: 0xFFCDAEFF,
+            compact_hl: 0xFFB386FF, compact_hl_sel: 0xFFCDAEFF,
+            glass_hl: 0xFFCEB2FF, glass_hl_sel: 0xFFD9C1FF,
+        },
+        .Pink => AccentColours {
+            base: 0xFFF878B0, main_hl: 0xFFF878B0, main_hl_sel: 0xFFFF9BC8,
+            compact_hl: 0xFFF878B0, compact_hl_sel: 0xFFFF9BC8,
+            glass_hl: 0xFFFAA7CC, glass_hl_sel: 0xFFFFB7D7,
+        },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Settings { theme: Theme, accent: Accent, glass: Glass }
+
+/// Parse each setting on its own so a missing or damaged line keeps the other settings.
+pub fn parse_settings(text: str) -> Settings {
+    let theme: Theme = .Main
+    let accent: Accent = .Red
+    let glass: Glass = .Off
+    let theme_set = false
+    let accent_set = false
+    let glass_set = false
+    for line in text.lines() {
+        let parts = line.trim().split("\t")
+        if parts.len() != 2 { continue }
+        if !theme_set && parts[0] == "theme" {
+            if theme_from_name(parts[1]) is .Some(v) {
+                theme = v
+                theme_set = true
+            }
+        } else if !accent_set && parts[0] == "accent" {
+            if accent_from_name(parts[1]) is .Some(v) {
+                accent = v
+                accent_set = true
+            }
+        } else if !glass_set && parts[0] == "glass" {
+            if glass_from_name(parts[1]) is .Some(v) {
+                glass = v
+                glass_set = true
+            }
+        }
+    }
+    Settings { theme, accent, glass }
+}
+
+pub fn format_settings(s: Settings) -> str {
+    let theme_name = match s.theme {
+        .Main => "Main",
+        .Compact => "Compact",
+    }
+    let accent_text = accent_name(s.accent)
+    let glass_text = glass_name(s.glass)
+    "theme\t$theme_name\naccent\t$accent_text\nglass\t$glass_text\n"
+}
+
+pub fn load_settings(folder: str) -> Settings needs { std.sys.Fs } {
+    parse_settings(std.sys.Fs.read_text("$folder\\settings.tsv") ?? "")
+}
+
+pub fn save_settings(folder: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic("$folder\\settings.tsv", format_settings(s))?
+}

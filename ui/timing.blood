@@ -1,0 +1,282 @@
+/// `--time`: real startup, disk scan and app list timings, without changing anything.
+namespace aorta
+
+@derive(Copy)
+struct Counts { files: u64, folders: u64, dirs: u64, limit: bool }
+@derive(Copy)
+struct ScanStat { ns: u64, counts: Counts }
+@derive(Copy)
+struct AppStat { ns: u64, count: u64 }
+@derive(Copy)
+struct Spread { median: u64, slowest: u64 }
+struct StartupStat {
+    before: u64
+    win: u64
+    usage: u64
+    apps_load: u64
+    saved: bool
+    saved_count: u64
+    layout: u64
+    search: u64
+    show: u64
+    total: u64
+    apps: u64
+    files: u64
+    app_count: u64
+    refreshed: u64
+    refresh_count: u64
+    counts: Counts
+}
+
+const TIMEOUT_NS: u64 = 30000000000u64
+
+fn say(s: str) -> bool needs { std.sys.Stdio } {
+    let bytes = std.bytes.of_str(s)
+    try { std.sys.Stdio.write_out(bytes.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn now_ft() -> u64 needs { Win } {
+    let t: [u64; 1] = [0]
+    Win.precise_time(mut t)
+    t[0]
+}
+
+fn created_ft() -> Option<u64> needs { Win } {
+    let created: [u64; 1] = [0]
+    let exited: [u64; 1] = [0]
+    let kernel: [u64; 1] = [0]
+    let user: [u64; 1] = [0]
+    if Win.process_times(std.u64.MAX, mut created, mut exited, mut kernel, mut user) == 0 { return .None }
+    .Some(created[0])
+}
+
+fn ms_hundredths(h: u64) -> str {
+    let whole = h / 100
+    let frac = h % 100
+    let tail = if frac < 10 { "0$frac" } else { "$frac" }
+    "$whole.$tail"
+}
+
+/// FILETIME is in 100 ns units, so 100 units is 0.01 ms.
+fn ms_ft(delta: u64) -> str { ms_hundredths(delta / 100) }
+fn ms_ns(delta: u64) -> str { ms_hundredths(delta / 10000) }
+
+fn count_index(index: FileIndex) -> Counts {
+    let files = 0u64
+    let folders = 0u64
+    for e in index.entries {
+        if e.folder { folders += 1 } else { files += 1 }
+    }
+    Counts { files, folders, dirs: index.dirs.len(), limit: index.entries.len() >= MAX_ENTRIES }
+}
+
+fn spread(mut ns: Vec<u64>) -> Spread {
+    ns.sort()
+    let n = ns.len()
+    let median = if n % 2 == 1 { ns[n / 2] } else { (ns[n / 2 - 1] + ns[n / 2]) / 2 }
+    Spread { median, slowest: ns[n - 1] }
+}
+
+fn scan_once(jobs: std.sync.Channel<Job>) -> ScanStat needs { Win } {
+    let t0 = std.perf.now_ns()
+    let index = index_files(jobs)
+    let t1 = std.perf.now_ns()
+    ScanStat { ns: t1 - t0, counts: count_index(index) }
+}
+
+fn app_once() -> AppStat needs { Win, Com } {
+    let t0 = std.perf.now_ns()
+    let apps = installed_apps()
+    let t1 = std.perf.now_ns()
+    AppStat { ns: t1 - t0, count: apps.len() }
+}
+
+fn startup(created: u64) -> Option<StartupStat> needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+    let start = now_ft()
+    let _ = Win.dpi_aware(-4)
+    let _ = Win.com_start(0, 0)
+    let token: [u64; 1] = [0]
+    let _ = Win.plus_start(mut token, [1, 0, 0], 0)
+    let font = load_bundled_font()
+    let window = create_window_named("AortaTiming", "Aorta timing")
+    let edit = create_edit(window)
+    let folder = data_folder()
+    let index_folder = folder.clone()
+    let settings = load_settings(folder)
+    set_theme_data(window, settings.theme, settings.accent, settings.glass)
+    let look = new_look(96)
+    let t_win = now_ft()
+
+    let usage = load_usage(folder)
+    let t_usage = now_ft()
+    let saved = std.sys.Fs.exists("$folder\\apps.tsv") ?? false
+    let apps = load_apps(folder)
+    let saved_count = apps.len()
+    let t_apps_load = now_ft()
+
+    let idle = "Aorta timing"
+    let locale = user_locale()
+    let u = Ui {
+        window, edit, look, apps: move apps, files: FileIndex { dirs: [], entries: [] }, usage: move usage, folder: move folder,
+        hits: [], pick: .Hit(0), top: 0, card: .None, rates: .Missing, rates_loaded: false, rates_loading: false, rates_retry_at: 0,
+        locale, query: "", theme: settings.theme, saved_theme: settings.theme,
+        accent: settings.accent, saved_accent: settings.accent, section: .Theme, settings: false,
+        glass: settings.glass, saved_glass: settings.glass, glass_cache: 0,
+        icons: Map.new(), ready: false, status: idle.clone(), idle_status: move idle, indexed_at: 0, index_pending: false, app_news: 0, caret_timer: 0,
+    }
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let icons: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
+    let news: std.sync.Channel<News> = std.sync.Channel.new(0)
+    let rates_jobs: std.sync.Channel<RateJob> = std.sync.Channel.new(0)
+
+    let t_search0: u64 = 0
+    let t_search: u64 = 0
+    let t_paint: u64 = 0
+    let t_refreshed: u64 = 0
+    let refresh_count: u64 = 0
+    let t_files: u64 = 0
+    let timed_out = false
+    let file_counts = Counts { files: 0, folders: 0, dirs: 0, limit: false }
+
+    scope {
+        let a = fork { serve_index(jobs, news, window, index_folder) }
+        let b = fork { serve_icons(icons, news, window) }
+        let dpi = place_window(u.window)
+        if dpi != u.look.dpi {
+            drop_look(u.look)
+            u.look = new_look(dpi)
+            drop_icons(mut u)
+        }
+        set_theme_data(u.window, u.theme, u.accent, u.glass)
+        place_edit(u.edit, u.look, u.theme)
+        let _ = Win.send_text(u.edit, 0x0C, 0, wide(""))
+        u.status = u.idle_status.clone()
+        t_search0 = now_ft()
+        refresh(mut u, false, rates_jobs)
+        t_search = now_ft()
+        let _ = Win.show(u.window, 5)
+        let _ = Win.set_foreground(u.window)
+        let _ = Win.focus(u.edit)
+
+        let m: [u64; 6] = [0; 6]
+        let painted = false
+        let deadline = std.perf.now_ns() + TIMEOUT_NS
+        while !(painted && t_files != 0) {
+            if std.perf.now_ns() > deadline { timed_out = true; break }
+            if Win.peek(mut m, 0, 0, 0, 1) > 0 {
+                let what = m[1].to_u32()
+                let is_paint = what == 0x0F && m[0] == u.window
+                let seen_apps = u.app_news
+                if !on_message(mut u, m, jobs, icons, rates_jobs, news) { break }
+                if u.app_news != seen_apps {
+                    let t = now_ft()
+                    if t_refreshed == 0 { t_refreshed = t; refresh_count = u.apps.len() }
+                }
+                if is_paint && !painted {
+                    painted = true
+                    t_paint = now_ft()
+                    // Background indexing starts only after the first frame is painted.
+                    ask_index(mut u, jobs)
+                    let _ = Win.show(u.window, 0)
+                }
+                if what == APP_NEWS {
+                    let t = now_ft()
+                    if u.ready && t_files == 0 { t_files = t; file_counts = count_index(u.files) }
+                }
+            } else {
+                Win.sleep(1)
+            }
+        }
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(icons)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move icons)
+    std.sync.Channel.release(move rates_jobs)
+    std.sync.Channel.release(move news)
+    drop_icons(mut u)
+    drop_caret_state(u.edit)
+    drop_look(u.look)
+    release_bundled_font(font)
+
+    if timed_out || t_paint == 0 || t_refreshed == 0 || t_files == 0 { return .None }
+    let app_count = if saved_count > 0 { saved_count } else { refresh_count }
+    let ready_at = if saved_count > 0 { t_paint } else { t_refreshed }
+    .Some(StartupStat {
+        before: start - created,
+        win: t_win - start,
+        usage: t_usage - t_win,
+        apps_load: t_apps_load - t_usage,
+        saved,
+        saved_count,
+        layout: t_search0 - t_apps_load,
+        search: t_search - t_search0,
+        show: t_paint - t_search,
+        total: t_paint - created,
+        apps: ready_at - created,
+        files: t_files - created,
+        app_count,
+        refreshed: t_refreshed - created,
+        refresh_count,
+        counts: file_counts,
+    })
+}
+
+pub fn run_time() -> u8 needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Tasks, std.sys.Stdio } {
+    let created = if created_ft() is .Some(t) { t } else {
+        let _ = say("timing failed: could not read process creation time\n")
+        return 1
+    }
+    let s = if startup(created) is .Some(v) { v } else {
+        let _ = say("timing failed: startup did not finish in time\n")
+        return 1
+    }
+    let _ = say("Aorta timing\n")
+    let _ = say("note: Windows caches folders, so only the first scan after a reboot is cold; startup background results include that scan\n")
+    let _ = say("startup (ms from process creation):\n")
+    let _ = say("  before main: ${ms_ft(s.before)}\n")
+    let _ = say("  window/GDI+ creation: ${ms_ft(s.win)}\n")
+    let _ = say("  usage load: ${ms_ft(s.usage)}\n")
+    let saved_text = if s.saved { "found, ${s.saved_count} apps" } else { "none" }
+    let _ = say("  apps load: ${ms_ft(s.apps_load)} ms, saved list: $saved_text\n")
+    let _ = say("  layout + threads: ${ms_ft(s.layout)}\n")
+    let _ = say("  first search: ${ms_ft(s.search)}\n")
+    let _ = say("  show + first paint: ${ms_ft(s.show)}\n")
+    let _ = say("  window ready total: ${ms_ft(s.total)}\n")
+    let ready_text = if s.saved_count > 0 { "saved list at first paint" } else { "background list" }
+    let _ = say("  app list ready: ${ms_ft(s.apps)} ms, ${s.app_count} apps ($ready_text)\n")
+    let _ = say("  refreshed: ${ms_ft(s.refreshed)} ms, ${s.refresh_count} apps\n")
+    let _ = say("  file index ready (background): ${ms_ft(s.files)} ms, ${s.counts.files} files, ${s.counts.folders} folders, ${s.counts.dirs} directories, limit hit: ${if s.counts.limit { "yes" } else { "no" }}\n")
+
+    let scan_jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
+    let scans: Vec<ScanStat> = []
+    for _ in 0..5u64 { scans.push(scan_once(scan_jobs)) }
+    std.sync.Channel.release(move scan_jobs)
+    let first_scan = scans[0]
+    let repeat_ns: Vec<u64> = []
+    for i in 1..scans.len() { repeat_ns.push(scans[i].ns) }
+    let scan_spread = spread(mut repeat_ns)
+    let _ = say("disk scan (5 runs, first then 4 repeats):\n")
+    let _ = say("  first: ${ms_ns(first_scan.ns)} ms\n")
+    let _ = say("  median of repeats: ${ms_ns(scan_spread.median)} ms\n")
+    let _ = say("  slowest of repeats: ${ms_ns(scan_spread.slowest)} ms\n")
+    let _ = say("  files: ${first_scan.counts.files}, folders: ${first_scan.counts.folders}, directories scanned: ${first_scan.counts.dirs}\n")
+    let _ = say("  200000-entry limit hit: ${if first_scan.counts.limit { "yes" } else { "no" }}\n")
+
+    let _ = Win.com_start(0, 0)
+    let app_runs: Vec<AppStat> = []
+    for _ in 0..5u64 { app_runs.push(app_once()) }
+    Win.com_end()
+    let first_app = app_runs[0]
+    let app_repeat_ns: Vec<u64> = []
+    for i in 1..app_runs.len() { app_repeat_ns.push(app_runs[i].ns) }
+    let app_spread = spread(mut app_repeat_ns)
+    let _ = say("installed apps (5 runs, first then 4 repeats):\n")
+    let _ = say("  first: ${ms_ns(first_app.ns)} ms\n")
+    let _ = say("  median of repeats: ${ms_ns(app_spread.median)} ms\n")
+    let _ = say("  slowest of repeats: ${ms_ns(app_spread.slowest)} ms\n")
+    let _ = say("  apps: ${first_app.count}\n")
+    0
+}

@@ -1,0 +1,106 @@
+/// Unit conversions: length, mass, temperature, volume, area, speed, time and data.
+namespace aorta
+
+pub struct UnitDef {
+    key: str,
+    symbol: str,
+    name: str,
+    category: u8,
+    factor: f64,
+    offset: f64,
+    default_target: str,
+}
+
+const UNIT_TEXT: str = "km||Kilometres\nm||Metres\ncm||Centimetres\nmm||Millimetres\nmi||Miles\nft||Feet\nin||Inches\nyd||Yards\nnmi||Nautical miles\nkg||Kilograms\ng||Grams\nmg||Milligrams\nlb||Pounds\noz||Ounces\nt||Tonnes\nst||Stone\nc|°C|Celsius\nf|°F|Fahrenheit\nk|K|Kelvin\nl|L|Litres\nml|mL|Millilitres\nfloz|fl oz|Fluid ounces\ngal||Gallons\nqt||Quarts\npt||Pints\ncup||Cups\nm2|m²|Square metres\nkm2|km²|Square kilometres\ncm2|cm²|Square centimetres\nmi2|mi²|Square miles\nft2|ft²|Square feet\nin2|in²|Square inches\nha||Hectares\nacre||Acres\nkmh|km/h|Kilometres per hour\nmph||Miles per hour\nms|m/s|Metres per second\nkn||Knots\ntms|ms|Milliseconds\ns||Seconds\nmin||Minutes\nh||Hours\nday||Days\nwk||Weeks\nb|B|Bytes\nkb|kB|Kilobytes\nmb|MB|Megabytes\ngb|GB|Gigabytes\ntb|TB|Terabytes\npb|PB|Petabytes\nkib|KiB|Kibibytes\nmib|MiB|Mebibytes\ngib|GiB|Gibibytes\ntib|TiB|Tebibytes\npib|PiB|Pebibytes\n"
+const UNIT_ALIASES: str = "km#\nkilometer#\nkilometers#\nkilometre#\nkilometres#\nm$\nmeter$\nmeters$\nmetre$\nmetres$\ncm%\ncentimeter%\ncentimeters%\ncentimetre%\ncentimetres%\nmm&\nmillimeter&\nmillimeters&\nmillimetre&\nmillimetres&\nmi'\nmile'\nmiles'\nft(\nfoot(\nfeet(\nin)\ninch)\ninches)\nyd*\nyard*\nyards*\nnmi+\nnautical mile+\nnautical miles+\nkg,\nkilogram,\nkilograms,\nkilo,\nkilos,\ng-\ngram-\ngrams-\nmg.\nmilligram.\nmilligrams.\nlb/\nlbs/\npound/\npounds/\noz0\nounce0\nounces0\nt1\ntonne1\ntonnes1\nmetric ton1\nmetric tons1\nst2\nstone2\nstones2\nc3\n°c3\ncelsius3\ndegree celsius3\ndegrees celsius3\nf4\n°f4\nfahrenheit4\ndegree fahrenheit4\ndegrees fahrenheit4\nk5\nkelvin5\nkelvins5\nl6\nliter6\nliters6\nlitre6\nlitres6\nml7\nmilliliter7\nmilliliters7\nmillilitre7\nmillilitres7\nfl oz8\nfloz8\nfluid ounce8\nfluid ounces8\ngal9\ngallon9\ngallons9\nus gallon9\nus gallons9\nqt:\nquart:\nquarts:\npt;\npint;\npints;\ncup<\ncups<\nm2=\nm²=\nsqm=\nsq m=\nsquare meter=\nsquare meters=\nsquare metre=\nsquare metres=\nkm2>\nkm²>\nsq km>\nsquare kilometer>\nsquare kilometers>\nsquare kilometre>\nsquare kilometres>\ncm2?\ncm²?\nsq cm?\nsquare centimeter?\nsquare centimeters?\nsquare centimetre?\nsquare centimetres?\nmi2@\nmi²@\nsq mi@\nsquare mile@\nsquare miles@\nft2A\nft²A\nsqftA\nsq ftA\nsquare footA\nsquare feetA\nin2B\nin²B\nsq inB\nsquare inchB\nsquare inchesB\nhaC\nhectareC\nhectaresC\nacreD\nacresD\nacD\nkm/hE\nkmhE\nkphE\nkmphE\nkilometer per hourE\nkilometers per hourE\nkilometre per hourE\nkilometres per hourE\nmphF\nmi/hF\nmile per hourF\nmiles per hourF\nm/sG\nmpsG\nmeter per secondG\nmeters per secondG\nmetre per secondG\nmetres per secondG\nknH\nktH\nknotH\nknotsH\nmsI\nmillisecondI\nmillisecondsI\nsJ\nsecJ\nsecsJ\nsecondJ\nsecondsJ\nminK\nminsK\nminuteK\nminutesK\nhL\nhrL\nhrsL\nhourL\nhoursL\ndayM\ndaysM\nwkN\nweekN\nweeksN\nbO\nbyteO\nbytesO\nkbP\nkilobyteP\nkilobytesP\nmbQ\nmegabyteQ\nmegabytesQ\ngbR\ngigabyteR\ngigabytesR\ntbS\nterabyteS\nterabytesS\npbT\npetabyteT\npetabytesT\nkibU\nkibibyteU\nkibibytesU\nmibV\nmebibyteV\nmebibytesV\ngibW\ngibibyteW\ngibibytesW\ntibX\ntebibyteX\ntebibytesX\npibY\npebibyteY\npebibytesY\n"
+const UNIT_CATS: [u8; 55] = [0,  0,  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1,  1,  1,  1,  2,  2,  2,  3,  3,  3,  3,  3,  3,  3,  4,  4,  4,  4,  4,  4,  4,  4,  5,  5,  5,  5,  6,  6,  6,  6,  6,  6,  7,  7,  7,  7,  7,  7,  7,  7,  7,  7,  7]
+const UNIT_FACTORS: [f64; 55] = [1000.0, 1.0, 0.01, 0.001, 1609.344, 0.3048, 0.0254, 0.9144, 1852.0, 1.0, 0.001, 0.000001, 0.45359237, 0.028349523125, 1000.0, 6.35029318, 1.0, 0.5555555555555556, 1.0, 1.0, 0.001, 0.0295735295625, 3.785411784, 0.946352946, 0.473176473, 0.2365882365, 1.0, 1000000.0, 0.0001, 2589988.110336, 0.09290304, 0.00064516, 10000.0, 4046.8564224, 0.2777777777777778, 0.44704, 1.0, 0.5144444444444445, 0.001, 1.0, 60.0, 3600.0, 86400.0, 604800.0, 1.0, 1000.0, 1000000.0, 1000000000.0, 1000000000000.0, 1000000000000000.0, 1024.0, 1048576.0, 1073741824.0, 1099511627776.0, 1125899906842624.0]
+const UNIT_OFFSETS: [f64; 55] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -17.77777777777778, -273.15, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+const UNIT_DEFAULT: [u8; 55] = [4, 5, 6, 6, 0, 1, 2, 1, 0, 12, 13, 10, 9, 10, 12, 9, 17, 16, 16, 22, 21, 20, 19, 19, 19, 20, 30, 29, 31, 27, 26, 28, 33, 32, 35, 34, 34, 34, 39, 40, 41, 40, 41, 42, 45, 46, 47, 46, 47, 48, 51, 52, 51, 52, 53]
+const UNIT_ROW_OFFSETS: [u16; 56] = [0, 15, 25, 41, 57, 67, 76, 87, 97, 117, 131, 140, 155, 166, 177, 187, 197, 211, 228, 239, 250, 268, 292, 305, 316, 326, 336, 357, 384, 412, 434, 455, 478, 491, 503, 532, 552, 577, 587, 607, 618, 631, 640, 650, 660, 670, 686, 702, 718, 734, 750, 768, 786, 804, 822, 840]
+
+fn find_byte_from(b: [u8], from: u64, ch: u8) -> u64 {
+    let i = from
+    while i < b.len() && b[i] != ch { i += 1 }
+    i
+}
+
+fn unit_key_at(idx: u64) -> str {
+    let b: [u8] = UNIT_TEXT
+    let start = UNIT_ROW_OFFSETS[idx].to_u64()
+    let p1 = find_byte_from(b, start, 124)
+    UNIT_TEXT[start..p1].clone()
+}
+
+fn unit_def_at(idx: u64) -> UnitDef {
+    let b: [u8] = UNIT_TEXT
+    let start = UNIT_ROW_OFFSETS[idx].to_u64()
+    let p1 = find_byte_from(b, start, 124)
+    let p2 = find_byte_from(b, p1 + 1, 124)
+    let p3 = find_byte_from(b, p2 + 1, 10)
+    let key = UNIT_TEXT[start..p1].clone()
+    let sym = UNIT_TEXT[p1 + 1..p2].clone()
+    let symbol = if sym.is_empty() { key.clone() } else { sym }
+    UnitDef {
+        key,
+        symbol,
+        name: UNIT_TEXT[p2 + 1..p3].clone(),
+        category: UNIT_CATS[idx],
+        factor: UNIT_FACTORS[idx],
+        offset: UNIT_OFFSETS[idx],
+        default_target: unit_key_at(UNIT_DEFAULT[idx].to_u64()),
+    }
+}
+
+fn unit_def(key: str) -> Option<UnitDef> {
+    let b: [u8] = UNIT_TEXT
+    let i: u64 = 0
+    while i < 55 {
+        let start = UNIT_ROW_OFFSETS[i].to_u64()
+        let p1 = find_byte_from(b, start, 124)
+        if UNIT_TEXT[start..p1] == key { return .Some(unit_def_at(i)) }
+        i += 1
+    }
+    .None
+}
+
+pub fn find_unit(s: str) -> Option<UnitDef> {
+    let key = norm_words(s)
+    let b: [u8] = UNIT_ALIASES
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        let end = find_byte_from(b, i, 10)
+        if end >= n { break }
+        let idx = (b[end - 1] - 35).to_u64()
+        if UNIT_ALIASES[i..end - 1] == key { return .Some(unit_def_at(idx)) }
+        i = end + 1
+    }
+    .None
+}
+
+pub fn default_unit(u: UnitDef) -> Option<UnitDef> { unit_def(u.default_target) }
+
+/// Convert `v` from `from` to `to`, or nothing when the units measure different things.
+pub fn convert_unit(v: f64, from: UnitDef, to: UnitDef) -> Option<f64> {
+    if from.category != to.category { return .None }
+    let base = v * from.factor + from.offset
+    let out = (base - to.offset) / to.factor
+    if !std.f64.is_finite(out) { .None } else { .Some(out) }
+}
+
+pub struct UnitAmount { value: f64, unit: UnitDef }
+
+pub fn parse_amount_unit(s: str) -> Option<UnitAmount> {
+    let (v, used) = if parse_amount(s) is .Some(p) { p } else { return .None }
+    let rest = s[used..].trim()
+    if rest.is_empty() { return .None }
+    let u = if find_unit(rest) is .Some(u) { u } else { return .None }
+    .Some(UnitAmount { value: v, unit: u })
+}
+
+pub fn unit_rate_line(from: UnitDef, to: UnitDef, sep: str) -> str {
+    let rate = convert_unit(1.0, from, to) ?? 0.0
+    let op = if is_approx_magnitude(rate) { " ≈ " } else { " = " }
+    "1 ${from.symbol}$op${format_plain_auto(rate, sep, true)} ${to.symbol}"
+}

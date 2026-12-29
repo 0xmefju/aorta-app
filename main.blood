@@ -1,0 +1,19 @@
+namespace aorta
+
+/// `--hidden` starts in the notification area without showing the window.
+/// `--time` measures startup, the disk scan and the app list, then exits.
+/// `--quit` asks a running copy to exit cleanly, waiting briefly for it.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Win } {
+        // Methods of COM objects are called by address.
+        provide { std.Unsafe } {
+            provide { Com } {
+                let args = std.os.args()
+                if args.contains("--time") { return run_time() }
+                if args.contains("--quit") { return quit_running() }
+                run(args.contains("--hidden"))
+            }
+        }
+        0
+    }
+}
