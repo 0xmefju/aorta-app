@@ -1760,9 +1760,9 @@ fn paint_page(dc: u64, g: u64, l: Look, ac: AccentColours, u: Ui, theme: Theme, 
     }
 }
 
-// Thumbnails are drawn as small GDI+ previews in the 720x500 coordinate space of the mockup.
-fn tx(v: i32, w: i32) -> i32 { (v * w + 360) / 720 }
-fn ty(v: i32, h: i32) -> i32 { (v * h + 250) / 500 }
+// Thumbnails are drawn as small GDI+ previews in the 720x416 coordinate space of the mockup.
+fn tx(v: i32, w: i32) -> i32 { (v * w + WIDTH / 2) / WIDTH }
+fn ty(v: i32, h: i32) -> i32 { (v * h + HEIGHT / 2) / HEIGHT }
 fn at_least_one(v: i32) -> i32 { if v < 1 { 1 } else { v } }
 
 fn thumb_box(g: u64, ox: i32, oy: i32, tw: i32, th: i32, x: i32, y: i32, w: i32, h: i32, argb: u32, radius: i32) needs { Win } {
@@ -1787,14 +1787,13 @@ fn paint_thumb_main(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours
     thumb_box(g, ox, oy, tw, th, 75, 30, 11, 17, pal.query, 2)
     thumb_box(g, ox, oy, tw, th, 91, 27, 2, 23, c.base, 1)
     thumb_logo(g, ox, oy, tw, th, 670, 28, 22, c.base, pal.logo_back)
-    let headings: [[i32; 2]; 3] = [[77, 28], [212, 23], [347, 36]]
+    let headings: [[i32; 2]; 2] = [[77, 28], [212, 23]]
     for hd in headings { thumb_box(g, ox, oy, tw, th, 30, hd[0] + 5, hd[1], 6, pal.heading, 2) }
     thumb_box(g, ox, oy, tw, th, 12, 231, 696, 36, pal.sel, 8)
-    let rows: [i32; 8] = [96, 132, 168, 231, 267, 303, 366, 402]
-    let kinds: [i32; 8] = [0, 0, 0, 1, 1, 1, 2, 2]
-    let name_w: [i32; 8] = [82, 88, 120, 84, 78, 62, 64, 52]
-    let hl_w: [i32; 8] = [12, 12, 12, 11, 11, 11, 12, 10]
-    let path_w: [i32; 8] = [48, 48, 48, 250, 172, 142, 110, 104]
+    let rows: [i32; 6] = [96, 132, 168, 231, 267, 303]
+    let name_w: [i32; 6] = [82, 88, 120, 84, 78, 62]
+    let hl_w: [i32; 6] = [12, 12, 12, 11, 11, 11]
+    let path_w: [i32; 6] = [48, 48, 48, 250, 172, 142]
     for i in 0..rows.len() {
         let top = rows[i]
         let selected = i == 3
@@ -1809,14 +1808,14 @@ fn paint_thumb_main(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours
         let pcol = if selected { pal.path_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 690 - path_w[i], top + 16, path_w[i], 5, pcol, 1)
     }
-    thumb_logo(g, ox, oy, tw, th, 30, 466, 14, c.base, pal.logo_back)
-    thumb_box(g, ox, oy, tw, th, 52, 470, 70, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 450, 463, 38, 20, pal.key_bg, 4)
-    thumb_box(g, ox, oy, tw, th, 456, 470, 26, 5, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 494, 470, 28, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 538, 463, 68, 20, pal.key_bg, 4)
-    thumb_box(g, ox, oy, tw, th, 544, 470, 56, 5, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 612, 470, 78, 5, pal.footer, 1)
+    thumb_logo(g, ox, oy, tw, th, 30, 382, 14, c.base, pal.logo_back)
+    thumb_box(g, ox, oy, tw, th, 52, 386, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 450, 379, 38, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 456, 386, 26, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 494, 386, 28, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 538, 379, 68, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 544, 386, 56, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 612, 386, 78, 5, pal.footer, 1)
 }
 
 fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
@@ -1824,10 +1823,10 @@ fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColo
     thumb_box(g, ox, oy, tw, th, 51, 17, 14, 20, pal.query, 2)
     thumb_box(g, ox, oy, tw, th, 69, 15, 2, 25, c.base, 1)
     thumb_box(g, ox, oy, tw, th, 32, 58, 656, 1, pal.rule, 0)
-    let name_w: [i32; 13] = [78, 84, 116, 82, 78, 62, 64, 52, 88, 96, 94, 82, 58]
-    let hl_w: [i32; 13] = [12, 12, 12, 11, 11, 11, 12, 10, 11, 11, 11, 11, 11]
-    let meta_w: [i32; 13] = [46, 46, 46, 190, 152, 124, 100, 96, 146, 162, 158, 164, 104]
-    for i in 0..13u64 {
+    let name_w: [i32; 10] = [78, 84, 116, 82, 78, 62, 64, 52, 88, 96]
+    let hl_w: [i32; 10] = [12, 12, 12, 11, 11, 11, 12, 10, 11, 11]
+    let meta_w: [i32; 10] = [46, 46, 46, 190, 152, 124, 100, 96, 146, 162]
+    for i in 0..10u64 {
         let top = 77 + 28 * i.to_i32()
         let selected = i == 3
         if selected { thumb_box(g, ox, oy, tw, th, 18, top + 6, 4, 16, c.base, 2) }
@@ -1835,11 +1834,11 @@ fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColo
         let hcol = if selected { c.compact_hl_sel } else { c.compact_hl }
         let hw = hl_w[i]
         let nw = name_w[i] - hw
-        if i == 10 {
+        if i == 8 {
             thumb_box(g, ox, oy, tw, th, 32, top + 10, 30, 7, ncol, 2)
             thumb_box(g, ox, oy, tw, th, 62, top + 10, 11, 7, hcol, 2)
             thumb_box(g, ox, oy, tw, th, 73, top + 10, 52, 7, ncol, 2)
-        } else if i == 11 {
+        } else if i == 9 {
             thumb_box(g, ox, oy, tw, th, 32, top + 10, 11, 7, hcol, 2)
             thumb_box(g, ox, oy, tw, th, 43, top + 10, 17, 7, ncol, 2)
             thumb_box(g, ox, oy, tw, th, 60, top + 10, 11, 7, hcol, 2)
@@ -1851,11 +1850,11 @@ fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColo
         let mcol = if selected { pal.path_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 688 - meta_w[i], top + 11, meta_w[i], 5, mcol, 1)
     }
-    thumb_box(g, ox, oy, tw, th, 32, 474, 70, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 448, 473, 34, 6, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 488, 474, 30, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 536, 473, 64, 6, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 606, 474, 82, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 32, 390, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 448, 389, 34, 6, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 488, 390, 30, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 536, 389, 64, 6, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 606, 390, 82, 5, pal.footer, 1)
 }
 
 fn paint_thumb_split(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
@@ -1889,19 +1888,19 @@ fn paint_thumb_split(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColour
         let pcol = if selected { pal.path_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 690 - path_w[i], top + 16, path_w[i], 5, pcol, 1)
     }
-    thumb_logo(g, ox, oy, tw, th, 30, 471, 14, c.base, pal.logo_back)
-    thumb_box(g, ox, oy, tw, th, 52, 475, 70, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 450, 468, 38, 20, pal.key_bg, 4)
-    thumb_box(g, ox, oy, tw, th, 456, 475, 26, 5, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 494, 475, 28, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 538, 468, 68, 20, pal.key_bg, 4)
-    thumb_box(g, ox, oy, tw, th, 544, 475, 56, 5, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 612, 475, 78, 5, pal.footer, 1)
+    thumb_logo(g, ox, oy, tw, th, 30, 387, 14, c.base, pal.logo_back)
+    thumb_box(g, ox, oy, tw, th, 52, 391, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 450, 384, 38, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 456, 391, 26, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 494, 391, 28, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 538, 384, 68, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 544, 391, 56, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 612, 391, 78, 5, pal.footer, 1)
 }
 
-/// Collapsed Pill preview: one slim full-radius bar centred vertically in the 720x500 space.
+/// Collapsed Pill preview: one slim full-radius bar centred vertically in the 720x416 space.
 fn paint_thumb_pill(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
-    let top = 218
+    let top = (HEIGHT - PILL_COLLAPSED_HEIGHT) / 2
     thumb_logo(g, ox, oy, tw, th, 26, top + 21, 22, c.base, pal.logo_back)
     thumb_box(g, ox, oy, tw, th, 68, top + 24, 11, 17, pal.query, 2)
     thumb_box(g, ox, oy, tw, th, 83, top + 24, 11, 17, pal.query, 2)
@@ -1913,10 +1912,10 @@ fn paint_thumb_pill(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours
 fn paint_thumb_base(g: u64, th: Theme, thumb_x: i32, thumb_y: i32, thumb_w: i32, thumb_h: i32, thumb_r: i32, solid: Palette) needs { Win } {
     match th {
         .SplitDeck => {
-            thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, 0, 720, 64, solid.bg, 14)
-            thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, 74, 720, 426, solid.bg, 14)
+            thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, 0, WIDTH, SPLIT_TOP_HEIGHT, solid.bg, 14)
+            thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, SPLIT_BOTTOM_TOP, WIDTH, HEIGHT - SPLIT_BOTTOM_TOP, solid.bg, 14)
         }
-        .Pill => thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, 218, 720, 64, solid.bg, 32),
+        .Pill => thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, (HEIGHT - PILL_COLLAPSED_HEIGHT) / 2, WIDTH, PILL_COLLAPSED_HEIGHT, solid.bg, 32),
         _ => round_box(g, solid.bg, thumb_x, thumb_y, thumb_w, thumb_h, thumb_r),
     }
 }
@@ -2200,7 +2199,7 @@ fn paint_settings_sections(dc: u64, g: u64, l: Look, u: Ui, pal: Palette, glass:
             round_box(g, bg, x + inset_border, y + inset_border, w - inset_border * 2, h - inset_border * 2, inner)
         }
         let thumb_w = w - px(l, 20)
-        let thumb_h = (thumb_w * 500 + 360) / 720
+        let thumb_h = (thumb_w * HEIGHT + WIDTH / 2) / WIDTH
         let thumb_x = x + px(l, 10)
         let thumb_y = y + px(l, 8)
         let thumb_r = if th == .Compact { px(l, 5) } else { px(l, 8) }

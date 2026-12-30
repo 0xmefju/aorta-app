@@ -167,7 +167,7 @@ fn capture_window(h: u64, w: i32, hgt: i32, dpi: i32) -> Option<Capture> needs {
     if w <= 0 || hgt <= 0 { return .None }
     let rect: [i32; 4] = [0, 0, 0, 0]
     if Win.window_rect(h, mut rect) == 0 { return .None }
-    // Capture the full 720x500 design area even when the window is currently the collapsed
+    // Capture the full 720x416 design area even when the window is currently the collapsed
     // Pill: expanding later reuses this same desktop capture with no re-capture flash.
     let origin_x = rect[0]
     let origin_y = rect[1]
@@ -678,7 +678,7 @@ priv fn glass_cache_install(raw: u64, src: Bitmap, off_x: i32, off_y: i32, has_s
     glass_cache_install_layout(raw, src, off_x, off_y, has_src, edit, l, theme, mode, glass, accent, false)
 }
 
-/// Capture the hidden window's full 720x500 area, then build the base and edit backdrops.
+/// Capture the hidden window's full 720x416 area, then build the base and edit backdrops.
 pub fn glass_cache_open_layout(raw: u64, window: u64, edit: u64, l: Look, theme: Theme, mode: Mode, glass: Glass, accent: Accent, collapsed: bool) needs { Win, std.tasks.Tasks } {
     if raw == 0 { return }
     let w = px(l, WIDTH)

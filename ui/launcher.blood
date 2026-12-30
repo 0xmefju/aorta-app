@@ -112,7 +112,7 @@ pub struct Ui {
     ghost: str = ""
     /// Pill expanded via Up/Down while the query is empty.
     pill_expanded: bool = false
-    /// Last layout shape applied to the native window, so theme changes at 720x500 still reshape.
+    /// Last layout shape applied to the native window, so theme changes at 720x416 still reshape.
     window_theme: Theme = .Standard
     window_collapsed: bool = false
     window_shape_valid: bool = false

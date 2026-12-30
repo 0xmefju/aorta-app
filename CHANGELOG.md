@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 - 2026-12-31
+
+### Changed
+
+- More compact popup size: shorter window height and sleeker 85% overall UI scaling (`615×355` at 100% Windows scaling, `765×442` at 125%, `915×529` at 150%), with Settings layout thumbnails updated to match.
+
 ## 0.5.0 - 2026-12-31
 
 ### Added

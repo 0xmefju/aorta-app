@@ -638,7 +638,7 @@ pub fn tray_menu(h: u64) -> i32 needs { Win } {
 }
 
 /// Build the window region for the current layout shape; caller owns the returned HRGN.
-/// SplitDeck combines its top 0..64 slab and bottom 74..500 slab so the 10px gap stays absent.
+/// SplitDeck combines its top 0..64 slab and bottom 74..416 slab so the 10px gap stays absent.
 pub fn build_window_region(theme: Theme, collapsed: bool, dpi: i32) -> u64 needs { Win } {
     let w = scaled_px(WIDTH, dpi)
     if collapsed {
@@ -676,7 +676,7 @@ pub fn apply_window_region(h: u64, theme: Theme, collapsed: bool, dpi: i32) need
 }
 
 /// Place a hidden popup on the monitor with the pointer. The anchor is always computed from the
-/// full 720x500 popup so a collapsed Pill expands downward without moving its top-left corner.
+/// full 720x416 popup so a collapsed Pill expands downward without moving its top-left corner.
 pub fn place_window_state(h: u64, theme: Theme, collapsed: bool) -> i32 needs { Win } {
     let p: [i32; 2] = [0, 0]
     let _ = Win.cursor_position(mut p)
