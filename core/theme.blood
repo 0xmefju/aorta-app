@@ -8,7 +8,7 @@ pub enum Theme { Main, Compact }
 pub enum Accent { Red, Orange, Yellow, Green, Teal, Blue, Purple, Pink }
 
 @derive(Copy, Eq, Show)
-pub enum SettingsSection { Theme, Accent, Glass, Shortcut }
+pub enum SettingsSection { Theme, Accent, Glass, Shortcut, Startup }
 
 /// Backdrop treatment behind the popup.
 @derive(Copy, Eq, Show)

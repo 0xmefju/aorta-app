@@ -293,8 +293,24 @@ priv fn footer_hints(right: i32, settings_w: i32, open_w: i32, folder_w: i32, ha
 pub fn settings_heading_y() -> i32 { 84 }
 pub fn settings_heading_height() -> i32 { 17 }
 fn settings_heading_gap() -> i32 { 10 }
-fn settings_section_gap() -> i32 { 18 }
+fn settings_section_gap() -> i32 { 24 }
 fn settings_swatch_gap() -> i32 { 10 }
+pub const SETTINGS_BOTTOM_PAD: i32 = 20
+pub const STARTUP_TOGGLE_WIDTH: i32 = 40
+pub const STARTUP_TOGGLE_HEIGHT: i32 = 22
+pub const STARTUP_KNOB_INSET: i32 = 3
+pub const SCROLLBAR_INSET: i32 = 8
+pub const SCROLLBAR_MIN_THUMB: i32 = 36
+pub const SCROLLBAR_WIDTH: i32 = 4
+pub const SCROLLBAR_HOVER_WIDTH: i32 = 6
+pub const SCROLLBAR_CENTER_X: i32 = 705
+pub const SCROLL_FADE: i32 = 14
+pub const SCROLL_NOTCH_PX: i32 = 72
+pub const SCROLL_SECTION_MARGIN: i32 = 8
+pub const SCROLL_TAU_MS: f64 = 24.0
+pub const SCROLL_SETTLE_PX: f64 = 0.5
+pub const SCROLL_VISUAL_TAU_MS: f64 = 26.0
+pub const SCROLL_VISUAL_SETTLE: f64 = 0.008
 
 /// The theme cards are 168x140, keeping the 240:200 proportions and the 720:500 thumbnail
 /// ratio, and leaving room for the glass and shortcut rows above the footer.
@@ -427,13 +443,235 @@ pub fn settings_back(theme: Theme) -> Rect {
     }
 }
 
-/// Up and Down step through the four settings sections and stop at the ends.
+/// The Startup section sits below Shortcut. Its label row carries the right-aligned toggle and
+/// the secondary line sits directly under it.
+pub fn settings_startup_y() -> i32 {
+    settings_shortcut_secondary_y() + GLASS_SECONDARY_HEIGHT + settings_section_gap()
+}
+
+pub fn settings_startup_secondary_y() -> i32 {
+    settings_startup_y() + settings_heading_height() + GLASS_SECONDARY_GAP
+}
+
+fn startup_toggle_offset() -> i32 {
+    (settings_heading_height() - STARTUP_TOGGLE_HEIGHT) / 2
+}
+
+/// Right-aligned sign-in toggle, right edge 690.
+pub fn settings_startup_toggle() -> Rect {
+    Rect {
+        x: 690 - STARTUP_TOGGLE_WIDTH,
+        y: settings_startup_y() + startup_toggle_offset(),
+        w: STARTUP_TOGGLE_WIDTH,
+        h: STARTUP_TOGGLE_HEIGHT,
+    }
+}
+
+/// Hit rectangle of the whole Startup row, toggle included.
+pub fn settings_startup_row(theme: Theme) -> Rect {
+    let left = setting_left(theme)
+    let y = settings_startup_y() + startup_toggle_offset()
+    Rect {
+        x: left,
+        y,
+        w: 690 - left,
+        h: settings_startup_secondary_y() + GLASS_SECONDARY_HEIGHT - y,
+    }
+}
+
+/// Bottom of the scrollable settings content, including the padding below Startup.
+pub fn settings_content_bottom() -> i32 {
+    settings_startup_secondary_y() + GLASS_SECONDARY_HEIGHT + SETTINGS_BOTTOM_PAD
+}
+
+/// The vertical band sections scroll in: below the fixed header, above the fixed footer.
+pub fn settings_viewport_top(theme: Theme) -> i32 {
+    match theme {
+        .Main => 66,
+        .Compact => 58,
+    }
+}
+
+pub fn settings_viewport(theme: Theme) -> Rect {
+    let top = settings_viewport_top(theme)
+    Rect { x: 0, y: top, w: WIDTH, h: footer_top(theme) - top }
+}
+
+pub fn settings_viewport_px(theme: Theme, dpi: i32) -> Rect {
+    let top = scaled_px(settings_viewport_top(theme), dpi)
+    let bottom = scaled_px(footer_top(theme), dpi)
+    Rect { x: 0, y: top, w: scaled_px(WIDTH, dpi), h: bottom - top }
+}
+
+pub fn settings_max_scroll(theme: Theme, dpi: i32) -> i32 {
+    let max = scaled_px(settings_content_bottom(), dpi) - scaled_px(footer_top(theme), dpi)
+    if max < 0 { 0 } else { max }
+}
+
+pub fn clamp_scroll(theme: Theme, dpi: i32, scroll: i32) -> i32 {
+    let max = settings_max_scroll(theme, dpi)
+    if scroll < 0 { 0 } else if scroll > max { max } else { scroll }
+}
+
+/// The full-width scrollbar hit area in the right gutter, inside the viewport.
+pub fn settings_gutter(theme: Theme, dpi: i32) -> Rect {
+    let vp = settings_viewport_px(theme, dpi)
+    let x = scaled_px(690, dpi)
+    let right = scaled_px(WIDTH, dpi)
+    Rect { x, y: vp.y, w: right - x, h: vp.h }
+}
+
+fn settings_track(theme: Theme, dpi: i32) -> (i32, i32) {
+    let vp = settings_viewport_px(theme, dpi)
+    let inset = scaled_px(SCROLLBAR_INSET, dpi)
+    let top = vp.y + inset
+    let bottom = vp.y + vp.h - inset
+    if bottom < top { (top, top) } else { (top, bottom) }
+}
+
+/// Pure thumb geometry in device pixels. Returns none when the content fits without scrolling.
+pub fn scrollbar_thumb(track_top: i32, track_len: i32, viewport_h: i32, content_len: i32, scroll: i32, max_scroll: i32, min_len: i32, width: i32, cx: i32) -> Option<Rect> {
+    if max_scroll <= 0 || track_len <= 0 || content_len <= 0 || viewport_h <= 0 { return .None }
+    let raw = (track_len.to_i64() * viewport_h.to_i64() / content_len.to_i64()).to_i32()
+    let cap = std.num.min(min_len, track_len)
+    let len = if raw < cap { cap } else if raw > track_len { track_len } else { raw }
+    if len <= 0 { return .None }
+    let travel = track_len - len
+    let s = if scroll < 0 { 0 } else if scroll > max_scroll { max_scroll } else { scroll }
+    let y = track_top + if travel > 0 {
+        ((s.to_i64() * travel.to_i64() + (max_scroll / 2).to_i64()) / max_scroll.to_i64()).to_i32()
+    } else { 0 }
+    .Some(Rect { x: cx - width / 2, y, w: width, h: len })
+}
+
+/// Thumb rectangle in device pixels, or none when all settings fit without scrolling.
+pub fn settings_thumb(theme: Theme, dpi: i32, scroll: i32) -> Option<Rect> {
+    let max = settings_max_scroll(theme, dpi)
+    if max <= 0 { return .None }
+    let tr = settings_track(theme, dpi)
+    let vp = settings_viewport_px(theme, dpi)
+    let content_len = scaled_px(settings_content_bottom(), dpi) - vp.y
+    scrollbar_thumb(
+        tr.0, tr.1 - tr.0, vp.h, content_len, scroll, max,
+        scaled_px(SCROLLBAR_MIN_THUMB, dpi), scaled_px(SCROLLBAR_WIDTH, dpi), scaled_px(SCROLLBAR_CENTER_X, dpi),
+    )
+}
+
+/// Scroll offset for a drag whose grab point was `grab` pixels below the thumb top.
+pub fn scroll_from_drag(theme: Theme, dpi: i32, pointer_y: i32, grab: i32) -> i32 {
+    let max = settings_max_scroll(theme, dpi)
+    if max <= 0 { return 0 }
+    let thumb = settings_thumb(theme, dpi, 0) ?? { return 0 }
+    let tr = settings_track(theme, dpi)
+    let track_top = tr.0
+    let travel = (tr.1 - tr.0) - thumb.h
+    if travel <= 0 { return 0 }
+    let mut_y = pointer_y - grab
+    if mut_y < track_top { mut_y = track_top }
+    if mut_y > track_top + travel { mut_y = track_top + travel }
+    let delta = mut_y - track_top
+    let s = ((delta.to_i64() * max.to_i64() + (travel / 2).to_i64()) / travel.to_i64()).to_i32()
+    if s < 0 { 0 } else if s > max { max } else { s }
+}
+
+/// Clicking the track pages one viewport toward the pointer.
+pub fn scroll_from_track_click(theme: Theme, dpi: i32, scroll: i32, pointer_y: i32) -> i32 {
+    let max = settings_max_scroll(theme, dpi)
+    if max <= 0 { return 0 }
+    let thumb = settings_thumb(theme, dpi, scroll) ?? { return clamp_scroll(theme, dpi, scroll) }
+    let page = settings_viewport_px(theme, dpi).h
+    if pointer_y < thumb.y {
+        clamp_scroll(theme, dpi, scroll - page)
+    } else if pointer_y >= thumb.y + thumb.h {
+        clamp_scroll(theme, dpi, scroll + page)
+    } else {
+        clamp_scroll(theme, dpi, scroll)
+    }
+}
+
+/// One settings section's vertical extent at 96 DPI.
+pub fn settings_section_rect(section: SettingsSection, theme: Theme) -> Rect {
+    let left = setting_left(theme)
+    let y: i32 = 0
+    let bottom: i32 = 0
+    match section {
+        .Theme => {
+            y = settings_heading_y()
+            bottom = option_top() + OPTION_HEIGHT
+        }
+        .Accent => {
+            y = settings_accent_y()
+            bottom = swatch_row_y() + SWATCH_HIT
+        }
+        .Glass => {
+            y = settings_glass_y()
+            bottom = settings_glass_secondary_y() + GLASS_SECONDARY_HEIGHT
+        }
+        .Shortcut => {
+            y = settings_shortcut_y()
+            bottom = settings_shortcut_secondary_y() + GLASS_SECONDARY_HEIGHT
+        }
+        .Startup => {
+            y = settings_startup_y()
+            bottom = settings_startup_secondary_y() + GLASS_SECONDARY_HEIGHT
+        }
+    }
+    Rect { x: left, y, w: 690 - left, h: bottom - y }
+}
+
+/// Scroll offset that shows `section` with a small margin, clamped to the content.
+pub fn ensure_section_visible(section: SettingsSection, theme: Theme, dpi: i32, scroll: i32) -> i32 {
+    let max = settings_max_scroll(theme, dpi)
+    if max <= 0 { return 0 }
+    let vp = settings_viewport_px(theme, dpi)
+    let vp_top = vp.y
+    let vp_bottom = vp.y + vp.h
+    let margin = scaled_px(SCROLL_SECTION_MARGIN, dpi)
+    let r = settings_section_rect(section, theme)
+    let top = scaled_px(r.y, dpi)
+    let bottom = scaled_px(r.y + r.h, dpi)
+    let mut_s = clamp_scroll(theme, dpi, scroll)
+    if top - margin < vp_top + mut_s {
+        mut_s = top - margin - vp_top
+    }
+    if bottom + margin > vp_bottom + mut_s {
+        mut_s = bottom + margin - vp_bottom
+    }
+    clamp_scroll(theme, dpi, mut_s)
+}
+
+/// Exponential ease of the scroll offset toward its target after `dt_ms` milliseconds.
+pub fn scroll_ease(current: f64, target: f64, dt_ms: f64) -> f64 {
+    if current == target || dt_ms <= 0.0 { return current }
+    let next = target + (current - target) * std.f64.exp(-dt_ms / SCROLL_TAU_MS)
+    if std.f64.abs(next - target) < SCROLL_SETTLE_PX { target } else { next }
+}
+
+/// Exponential ease for the scrollbar's hover and drag appearance, 0..1.
+pub fn scroll_visual_ease(current: f64, target: f64, dt_ms: f64) -> f64 {
+    if current == target || dt_ms <= 0.0 { return current }
+    let next = target + (current - target) * std.f64.exp(-dt_ms / SCROLL_VISUAL_TAU_MS)
+    if std.f64.abs(next - target) < SCROLL_VISUAL_SETTLE { target } else { next }
+}
+
+/// Add one wheel delta (120ths of a notch) to the accumulator, returning the device-pixel
+/// scroll delta and the new accumulator. High-resolution touchpad deltas accumulate smoothly.
+pub fn wheel_scroll(accum: i32, delta: i32, dpi: i32) -> (i32, i32) {
+    let notch = scaled_px(SCROLL_NOTCH_PX, dpi)
+    let before = (accum.to_i64() * notch.to_i64()) / 120i64
+    let next = accum + delta
+    let after = (next.to_i64() * notch.to_i64()) / 120i64
+    ((after - before).to_i32(), next)
+}
+
+/// Up and Down step through the five settings sections and stop at the ends.
 pub fn section_prev(s: SettingsSection) -> SettingsSection {
     match s {
         .Theme => .Theme,
         .Accent => .Theme,
         .Glass => .Accent,
         .Shortcut => .Glass,
+        .Startup => .Shortcut,
     }
 }
 
@@ -442,7 +680,8 @@ pub fn section_next(s: SettingsSection) -> SettingsSection {
         .Theme => .Accent,
         .Accent => .Glass,
         .Glass => .Shortcut,
-        .Shortcut => .Shortcut,
+        .Shortcut => .Startup,
+        .Startup => .Startup,
     }
 }
 

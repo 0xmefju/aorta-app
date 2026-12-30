@@ -48,6 +48,30 @@ pub struct Ui {
     app_news: u64
     /// Current caret timer interval in ms, or zero when stopped.
     caret_timer: u32
+    /// Settings scroll offset in device pixels, its target and eased position.
+    scroll: i32
+    scroll_target: i32
+    scroll_pos: f64
+    /// Eased scrollbar hover and drag appearance, 0..1.
+    bar_hover: f64
+    bar_drag: f64
+    scroll_hover: bool
+    scroll_drag: bool
+    scroll_grab: i32
+    /// A press began in the scrollbar gutter, so its release must not click a setting.
+    gutter_press: bool
+    scroll_animated: bool
+    /// Current scroll timer interval in ms, or zero when stopped.
+    scroll_timer: u32
+    scroll_last_ns: u64
+    /// Accumulated mouse wheel delta in 120ths of a notch.
+    wheel_accum: i32
+    /// Sign-in startup preview and the value read when Settings opened.
+    startup: bool
+    saved_startup: bool
+    /// Registry base and executable used by the Startup toggle; tests redirect them.
+    reg_base: str
+    exe_path: str
     /// The main thread's COM apartment was initialized (lazily, before the first shell open).
     com: bool = false
 }
@@ -56,6 +80,8 @@ pub struct Ui {
 const INDEX_AGE: u64 = 300
 const MAX_ICONS: u64 = 400
 const SHOW_NORMAL: i32 = 1
+const SCROLL_TIMER: u64 = 2
+const SCROLL_TICK_MS: u32 = 16
 
 fn query_of(edit: u64) -> str needs { Win } {
     let text: [u16; 512] = [0; 512]
@@ -148,6 +174,127 @@ fn stop_caret_timer(mut u: Ui) needs { Win } {
     if u.caret_timer != 0 {
         let _ = Win.kill_timer(u.window, CARET_TIMER)
         u.caret_timer = 0
+    }
+}
+
+fn arm_scroll_timer(mut u: Ui, ms: u32) needs { Win } {
+    if ms == 0 { stop_scroll_timer(mut u); return }
+    if u.scroll_timer == ms { return }
+    let id = Win.set_timer(u.window, SCROLL_TIMER, ms, 0)
+    u.scroll_timer = if id != 0 { ms } else { 0 }
+}
+
+fn stop_scroll_timer(mut u: Ui) needs { Win } {
+    if u.scroll_timer != 0 {
+        let _ = Win.kill_timer(u.window, SCROLL_TIMER)
+        u.scroll_timer = 0
+    }
+}
+
+fn scroll_hover_target(u: Ui) -> f64 { if u.scroll_hover { 1.0 } else { 0.0 } }
+fn scroll_drag_target(u: Ui) -> f64 { if u.scroll_drag { 1.0 } else { 0.0 } }
+
+fn scroll_pending(u: Ui) -> bool {
+    u.scroll_pos != u.scroll_target.to_f64() || u.bar_hover != scroll_hover_target(u) || u.bar_drag != scroll_drag_target(u)
+}
+
+fn sync_scroll_timer(mut u: Ui) needs { Win } {
+    if !u.settings || !u.scroll_animated || !scroll_pending(u) {
+        stop_scroll_timer(mut u)
+        if !scroll_pending(u) { u.scroll_last_ns = 0 }
+        return
+    }
+    if u.scroll_last_ns == 0 { u.scroll_last_ns = std.perf.now_ns() }
+    arm_scroll_timer(mut u, SCROLL_TICK_MS)
+}
+
+fn set_scroll_target(mut u: Ui, target: i32) -> bool needs { Win } {
+    let max = settings_max_scroll(u.theme, u.look.dpi)
+    let t = std.num.max(0, std.num.min(target, max))
+    if t == u.scroll_target && (!u.scroll_animated || u.scroll_pos == t.to_f64()) { return false }
+    u.scroll_target = t
+    if !u.scroll_animated {
+        u.scroll = t
+        u.scroll_pos = t.to_f64()
+    } else if u.scroll_last_ns == 0 {
+        u.scroll_last_ns = std.perf.now_ns()
+    }
+    sync_scroll_timer(mut u)
+    true
+}
+
+fn set_scroll_hover(mut u: Ui, on: bool) needs { Win } {
+    if u.scroll_hover == on { return }
+    u.scroll_hover = on
+    if !u.scroll_animated {
+        u.bar_hover = if on { 1.0 } else { 0.0 }
+    } else if u.scroll_last_ns == 0 {
+        u.scroll_last_ns = std.perf.now_ns()
+    }
+    sync_scroll_timer(mut u)
+    redraw(u)
+}
+
+fn clear_scroll_drag(mut u: Ui, release: bool) needs { Win } {
+    if !u.scroll_drag { return }
+    u.scroll_drag = false
+    if release { let _ = Win.release_capture() }
+    if !u.scroll_animated {
+        u.bar_drag = 0.0
+    } else if u.scroll_last_ns == 0 {
+        u.scroll_last_ns = std.perf.now_ns()
+    }
+    sync_scroll_timer(mut u)
+    redraw(u)
+}
+
+fn reset_scroll_state(mut u: Ui) needs { Win } {
+    if u.scroll_drag {
+        u.scroll_drag = false
+        let _ = Win.release_capture()
+    }
+    u.scroll_hover = false
+    u.scroll_grab = 0
+    u.gutter_press = false
+    u.bar_hover = 0.0
+    u.bar_drag = 0.0
+    u.wheel_accum = 0
+    u.scroll_last_ns = 0
+    stop_scroll_timer(mut u)
+}
+
+fn tick_scroll(mut u: Ui) needs { Win } {
+    if !u.settings {
+        stop_scroll_timer(mut u)
+        u.scroll_last_ns = 0
+        return
+    }
+    let now = std.perf.now_ns()
+    let dt = if u.scroll_last_ns != 0 && now > u.scroll_last_ns { (now - u.scroll_last_ns).to_f64() / 1000000.0 } else { 0.0 }
+    u.scroll_last_ns = now
+    let target = u.scroll_target.to_f64()
+    let next = if u.scroll_animated { scroll_ease(u.scroll_pos, target, dt) } else { target }
+    u.scroll_pos = next
+    let rounded = (next + 0.5).to_i32()
+    let max = settings_max_scroll(u.theme, u.look.dpi)
+    let s = if rounded < 0 { 0 } else if rounded > max { max } else { rounded }
+    let changed = s != u.scroll
+    u.scroll = s
+    let ht = scroll_hover_target(u)
+    let dtg = scroll_drag_target(u)
+    let nh = if u.scroll_animated { scroll_visual_ease(u.bar_hover, ht, dt) } else { ht }
+    let nd = if u.scroll_animated { scroll_visual_ease(u.bar_drag, dtg, dt) } else { dtg }
+    if nh != u.bar_hover || nd != u.bar_drag {
+        u.bar_hover = nh
+        u.bar_drag = nd
+        changed = true
+    }
+    if changed { redraw(u) }
+    if scroll_pending(u) {
+        arm_scroll_timer(mut u, SCROLL_TICK_MS)
+    } else {
+        stop_scroll_timer(mut u)
+        u.scroll_last_ns = 0
     }
 }
 
@@ -289,6 +436,155 @@ fn set_section(mut u: Ui, section: SettingsSection) needs { Win } {
     redraw(u)
 }
 
+fn clamp_settings_scroll(mut u: Ui) needs { Win } {
+    if !u.settings { return }
+    let max = settings_max_scroll(u.theme, u.look.dpi)
+    if u.scroll > max { u.scroll = max }
+    if u.scroll < 0 { u.scroll = 0 }
+    if u.scroll_target > max { u.scroll_target = max }
+    if u.scroll_target < 0 { u.scroll_target = 0 }
+    if u.scroll_pos > max.to_f64() { u.scroll_pos = max.to_f64() }
+    if u.scroll_pos < 0.0 { u.scroll_pos = 0.0 }
+    sync_scroll_timer(mut u)
+}
+
+/// Keyboard section navigation also scrolls the section fully into view with a small margin.
+fn focus_section(mut u: Ui, section: SettingsSection) needs { Win } {
+    let changed = u.section != section
+    u.section = section
+    let target = ensure_section_visible(section, u.theme, u.look.dpi, u.scroll_target)
+    let moved = set_scroll_target(mut u, target)
+    if changed || moved { redraw(u) }
+}
+
+fn preview_startup(mut u: Ui, on: bool) needs { Win } {
+    if u.startup == on { return }
+    u.startup = on
+    redraw(u)
+}
+
+fn startup_exe(u: Ui) -> str needs { Win } {
+    if u.exe_path.is_empty() { own_exe_path() } else { u.exe_path.clone() }
+}
+
+fn read_startup_state(u: Ui) -> bool needs { Win } {
+    startup_state(u.reg_base, startup_exe(u))
+}
+
+fn settings_scroll_page(mut u: Ui, down: bool) needs { Win } {
+    let page = settings_viewport_px(u.theme, u.look.dpi).h
+    let target = if down { u.scroll_target + page } else { u.scroll_target - page }
+    if set_scroll_target(mut u, target) {
+        if !u.scroll_animated { redraw(u) }
+    }
+}
+
+fn settings_scroll_edge(mut u: Ui, bottom: bool) needs { Win } {
+    let target = if bottom { settings_max_scroll(u.theme, u.look.dpi) } else { 0 }
+    if set_scroll_target(mut u, target) {
+        if !u.scroll_animated { redraw(u) }
+    }
+}
+
+fn wheel_delta(wparam: u64) -> i32 {
+    let raw = ((wparam >> 16) & 0xFFFF).to_i32()
+    if raw >= 32768 { raw - 65536 } else { raw }
+}
+
+fn settings_wheel(mut u: Ui, delta: i32) needs { Win } {
+    if !u.settings || delta == 0 { return }
+    let max = settings_max_scroll(u.theme, u.look.dpi)
+    if max <= 0 {
+        u.wheel_accum = 0
+        return
+    }
+    let w = wheel_scroll(u.wheel_accum, delta, u.look.dpi)
+    u.wheel_accum = w.1
+    if w.0 == 0 { return }
+    if set_scroll_target(mut u, u.scroll_target - w.0) {
+        if !u.scroll_animated { redraw(u) }
+    }
+}
+
+fn scroll_gutter_hit(u: Ui, x: i32, y: i32) -> bool {
+    if settings_max_scroll(u.theme, u.look.dpi) <= 0 { return false }
+    inside(settings_gutter(u.theme, u.look.dpi), x, y)
+}
+
+fn settings_mouse_down(mut u: Ui, x: i32, y: i32) needs { Win } {
+    if !u.settings || u.recording { return }
+    let gutter = scroll_gutter_hit(u, x, y)
+    u.gutter_press = gutter
+    if !gutter { return }
+    let theme = u.theme
+    let dpi = u.look.dpi
+    if settings_thumb(theme, dpi, u.scroll) is .Some(thumb) {
+        if y >= thumb.y && y < thumb.y + thumb.h {
+            u.scroll_grab = y - thumb.y
+            u.scroll_target = u.scroll
+            u.scroll_pos = u.scroll.to_f64()
+            u.scroll_drag = true
+            let _ = Win.set_capture(u.window)
+            if !u.scroll_animated {
+                u.bar_drag = 1.0
+            } else if u.scroll_last_ns == 0 {
+                u.scroll_last_ns = std.perf.now_ns()
+            }
+            sync_scroll_timer(mut u)
+            redraw(u)
+            return
+        }
+        let target = scroll_from_track_click(theme, dpi, u.scroll_target, y)
+        if set_scroll_target(mut u, target) {
+            if !u.scroll_animated { redraw(u) }
+        }
+    }
+}
+
+fn settings_mouse_move(mut u: Ui, x: i32, y: i32, buttons: u64) needs { Win } {
+    if !u.settings { return }
+    if u.scroll_drag {
+        if buttons & 1 == 0 {
+            clear_scroll_drag(mut u, true)
+        } else {
+            let s = scroll_from_drag(u.theme, u.look.dpi, y, u.scroll_grab)
+            if s != u.scroll || s != u.scroll_target {
+                u.scroll = s
+                u.scroll_target = s
+                u.scroll_pos = s.to_f64()
+                redraw(u)
+            }
+            return
+        }
+    }
+    let hit = scroll_gutter_hit(u, x, y)
+    if hit {
+        let t: [u64; 3] = [24u64 | (2u64 << 32), u.window, 0]
+        let _ = Win.track_mouse(mut t)
+    }
+    set_scroll_hover(mut u, hit)
+}
+
+fn settings_mouse_leave(mut u: Ui) needs { Win } {
+    if !u.settings { return }
+    set_scroll_hover(mut u, false)
+}
+
+fn settings_capture_lost(mut u: Ui) needs { Win } {
+    if !u.settings || !u.scroll_drag { return }
+    // A posted notice can arrive after a new drag has already taken capture again.
+    if Win.get_capture() == u.window { return }
+    u.scroll_drag = false
+    u.scroll_hover = false
+    if !u.scroll_animated {
+        u.bar_drag = 0.0
+    } else if u.scroll_last_ns == 0 {
+        u.scroll_last_ns = std.perf.now_ns()
+    }
+    sync_scroll_timer(mut u)
+    redraw(u)
+}
+
 /// End recording and re-claim the saved shortcut on hotkey id 1.
 fn end_recording(mut u: Ui) needs { Win } {
     if u.recording {
@@ -356,6 +652,7 @@ fn on_record_key(mut u: Ui, key: u32, mods: u32) needs { Win } {
 /// Put all settings back to what was last saved.
 fn revert_settings(mut u: Ui) needs { Win, std.tasks.Tasks } {
     reset_shortcut_preview(mut u)
+    u.startup = u.saved_startup
     set_theme(mut u, u.saved_theme)
     set_accent(mut u, u.saved_accent)
     set_glass(mut u, u.saved_glass)
@@ -369,6 +666,7 @@ fn set_theme(mut u: Ui, theme: Theme) needs { Win, std.tasks.Tasks } {
     place_edit(u.edit, u.look, theme)
     glass_cache_sync(u.glass_cache, u.edit, u.look, theme, u.glass)
     reflow(mut u)
+    clamp_settings_scroll(mut u)
     redraw(u)
 }
 
@@ -488,6 +786,7 @@ fn ensure_look(mut u: Ui) needs { Win, std.tasks.Tasks } {
 fn open_launcher(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs, std.tasks.Tasks } {
     ensure_look(mut u)
     if u.settings {
+        reset_scroll_state(mut u)
         u.settings = false
         revert_settings(mut u)
     } else {
@@ -515,6 +814,14 @@ fn open_settings(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Ch
     ensure_look(mut u)
     let _ = Win.show(u.edit, 0)
     stop_caret_timer(mut u)
+    reset_scroll_state(mut u)
+    u.scroll = 0
+    u.scroll_target = 0
+    u.scroll_pos = 0.0
+    u.scroll_animated = client_animations_enabled()
+    let real = read_startup_state(u)
+    u.startup = real
+    u.saved_startup = real
     u.settings = true
     u.status = u.idle_status.clone()
     refresh(mut u, true, rates_jobs)
@@ -527,9 +834,11 @@ fn open_settings(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Ch
 
 fn close_launcher(mut u: Ui) needs { Win } {
     stop_caret_timer(mut u)
+    reset_scroll_state(mut u)
     reset_shortcut_preview(mut u)
     if u.settings {
         u.settings = false
+        u.startup = u.saved_startup
         u.theme = u.saved_theme
         u.accent = u.saved_accent
         u.glass = u.saved_glass
@@ -708,6 +1017,7 @@ fn delete_word(edit: u64) needs { Win } {
 
 /// Apply and save all settings, or revert them and leave the settings view.
 fn leave_settings(mut u: Ui, apply: bool) needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    clear_scroll_drag(mut u, true)
     if apply {
         end_recording(mut u)
         let changed = false
@@ -718,7 +1028,6 @@ fn leave_settings(mut u: Ui, apply: bool) needs { Win, std.sys.Fs, std.tasks.Tas
             let claimed = claim_hotkey(u.window, u.shortcut)
             if claimed is .Some(c) {
                 claimed_new = c
-                u.saved_shortcut = u.shortcut
             } else {
                 let _ = claim_hotkey(u.window, u.saved_shortcut)
                 u.status = "${format_shortcut(u.shortcut)} is taken"
@@ -726,6 +1035,22 @@ fn leave_settings(mut u: Ui, apply: bool) needs { Win, std.sys.Fs, std.tasks.Tas
                 return
             }
         }
+        if u.startup != u.saved_startup {
+            if !apply_startup(u.reg_base, startup_exe(u), u.startup) {
+                let real = read_startup_state(u)
+                u.startup = real
+                u.saved_startup = real
+                if changed {
+                    let _ = Win.drop_hotkey(u.window, 1)
+                    let _ = claim_hotkey(u.window, u.saved_shortcut)
+                }
+                u.status = "Could not change sign-in setting"
+                redraw(u)
+                return
+            }
+            u.saved_startup = u.startup
+        }
+        if changed { u.saved_shortcut = u.shortcut }
         u.saved_theme = u.theme
         u.saved_accent = u.accent
         u.saved_glass = u.glass
@@ -746,6 +1071,7 @@ fn leave_settings(mut u: Ui, apply: bool) needs { Win, std.sys.Fs, std.tasks.Tas
     } else {
         revert_settings(mut u)
     }
+    reset_scroll_state(mut u)
     u.settings = false
     let _ = Win.show(u.edit, 5)
     place_edit(u.edit, u.look, u.theme)
@@ -778,27 +1104,39 @@ fn on_settings_key(mut u: Ui, key: u64) -> bool needs { Win, std.sys.Fs, std.tas
         return true
     }
     match key {
-        0x1B => leave_settings(mut u, false),
+        0x1B => if u.scroll_drag {
+            clear_scroll_drag(mut u, true)
+        } else {
+            leave_settings(mut u, false)
+        },
         0x0D => leave_settings(mut u, true),
-        0x26 => set_section(mut u, section_prev(u.section)),
-        0x28 => set_section(mut u, section_next(u.section)),
+        0x26 => focus_section(mut u, section_prev(u.section)),
+        0x28 => focus_section(mut u, section_next(u.section)),
         0x25 => match u.section {
             .Theme => preview_theme(mut u, .Main),
             .Accent => preview_accent(mut u, accent_prev(u.accent)),
             .Glass => preview_glass(mut u, glass_prev(u.glass)),
             .Shortcut => {}
+            .Startup => preview_startup(mut u, false)
         },
         0x27 => match u.section {
             .Theme => preview_theme(mut u, .Compact),
             .Accent => preview_accent(mut u, accent_next(u.accent)),
             .Glass => preview_glass(mut u, glass_next(u.glass)),
             .Shortcut => {}
+            .Startup => preview_startup(mut u, true)
         },
         0x20 => if u.section == .Glass {
             preview_glass(mut u, glass_cycle(u.glass))
         } else if u.section == .Shortcut {
             start_recording(mut u)
+        } else if u.section == .Startup {
+            preview_startup(mut u, !u.startup)
         },
+        0x21 => settings_scroll_page(mut u, false),
+        0x22 => settings_scroll_page(mut u, true),
+        0x23 => settings_scroll_edge(mut u, true),
+        0x24 => settings_scroll_edge(mut u, false),
         _ => {}
     }
     true
@@ -1018,23 +1356,27 @@ fn click_settings(mut u: Ui, x: i32, y: i32) needs { Win, std.sys.Fs, std.tasks.
         leave_settings(mut u, false)
         return
     }
+    let vp = settings_viewport_px(u.theme, u.look.dpi)
+    if y < vp.y || y >= vp.y + vp.h { return }
+    if scroll_gutter_hit(u, x, y) { return }
+    let cy = y + u.scroll
     for i in 0..2u64 {
-        if inside(scaled_rect(u.look, settings_option(u.theme, i)), x, y) {
+        if inside(scaled_rect(u.look, settings_option(u.theme, i)), x, cy) {
             preview_theme(mut u, if i == 0 { .Main } else { .Compact })
             set_section(mut u, .Theme)
             return
         }
     }
     for i in 0..ACCENT_COUNT {
-        if inside(scaled_rect(u.look, settings_swatch(u.theme, i)), x, y) {
+        if inside(scaled_rect(u.look, settings_swatch(u.theme, i)), x, cy) {
             preview_accent(mut u, accent_at(i))
             set_section(mut u, .Accent)
             return
         }
     }
-    if inside(scaled_rect(u.look, settings_glass_row(u.theme)), x, y) {
+    if inside(scaled_rect(u.look, settings_glass_row(u.theme)), x, cy) {
         for i in 0..GLASS_COUNT {
-            if inside(scaled_rect(u.look, settings_glass_segment(u.theme, i)), x, y) {
+            if inside(scaled_rect(u.look, settings_glass_segment(u.theme, i)), x, cy) {
                 preview_glass(mut u, glass_at(i))
                 set_section(mut u, .Glass)
                 return
@@ -1043,13 +1385,18 @@ fn click_settings(mut u: Ui, x: i32, y: i32) needs { Win, std.sys.Fs, std.tasks.
         set_section(mut u, .Glass)
         return
     }
-    if inside(scaled_rect(u.look, settings_shortcut_box()), x, y) {
+    if inside(scaled_rect(u.look, settings_shortcut_box()), x, cy) {
         set_section(mut u, .Shortcut)
         start_recording(mut u)
         return
     }
-    if inside(scaled_rect(u.look, settings_shortcut_row(u.theme)), x, y) {
+    if inside(scaled_rect(u.look, settings_shortcut_row(u.theme)), x, cy) {
         set_section(mut u, .Shortcut)
+        return
+    }
+    if inside(scaled_rect(u.look, settings_startup_row(u.theme)), x, cy) {
+        preview_startup(mut u, !u.startup)
+        set_section(mut u, .Startup)
         return
     }
 }
@@ -1076,6 +1423,7 @@ fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.
         APP_DEACTIVATED | APP_HIDE => close_launcher(mut u)
         APP_NEWS => read_news(mut u, news, rates_jobs)
         APP_CARET => sync_caret_timer(mut u)
+        APP_CAPTURE_LOST => if u.settings { settings_capture_lost(mut u) }
         APP_QUIT => { close_launcher(mut u); return false }
         APP_TASKBAR => if m[2] == Win.message_id(wide("TaskbarCreated")).to_u64() { tray(u.window, 0, u.idle_status) }
         APP_TRAY => {
@@ -1091,8 +1439,14 @@ fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.
                 }
             }
         }
-        0x20A => scroll(mut u, (m[2] >> 16) & 0x8000 != 0)
-        0x113 => if m[0] == u.window { tick_caret(mut u) } else { let _ = Win.dispatch(m) }
+        0x20A => if u.settings {
+            settings_wheel(mut u, wheel_delta(m[2]))
+        } else {
+            scroll(mut u, (m[2] >> 16) & 0x8000 != 0)
+        }
+        0x113 => if m[0] == u.window {
+            if m[2] == SCROLL_TIMER { tick_scroll(mut u) } else { tick_caret(mut u) }
+        } else { let _ = Win.dispatch(m) }
         0x0F => {
             if m[0] == u.window {
                 let _ = Win.validate(u.window, 0)
@@ -1112,10 +1466,39 @@ fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.
                 let _ = Win.dispatch(m)
             }
         }
+        0x200 => {
+            if m[0] == u.window && u.settings {
+                settings_mouse_move(mut u, mx, my, m[2])
+            } else {
+                let _ = Win.translate(m)
+                let _ = Win.dispatch(m)
+            }
+        }
+        0x201 => {
+            if m[0] == u.window && u.settings {
+                settings_mouse_down(mut u, mx, my)
+            } else {
+                let _ = Win.translate(m)
+                let _ = Win.dispatch(m)
+            }
+        }
         0x202 => {
             if m[0] == u.window {
-                if u.settings { click_settings(mut u, mx, my) } else { click_search(mut u, mx, my, jobs, rates_jobs) }
+                if u.settings {
+                    let gutter = u.gutter_press
+                    u.gutter_press = false
+                    if u.scroll_drag {
+                        clear_scroll_drag(mut u, true)
+                    } else if !gutter {
+                        click_settings(mut u, mx, my)
+                    }
+                } else {
+                    click_search(mut u, mx, my, jobs, rates_jobs)
+                }
             } else { let _ = Win.dispatch(m) }
+        }
+        0x2A3 => {
+            if u.settings { settings_mouse_leave(mut u) } else { let _ = Win.dispatch(m) }
         }
         _ => {
             if u.settings {
@@ -1176,6 +1559,10 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
         glass: saved.glass, saved_glass: saved.glass,
         shortcut: saved.shortcut, saved_shortcut: saved.shortcut, recording: false, glass_cache,
         icons: Map.new(), ready: false, status: idle.clone(), idle_status: move idle, indexed_at: 0, index_pending: false, app_news: 0, caret_timer: 0,
+        scroll: 0, scroll_target: 0, scroll_pos: 0.0, bar_hover: 0.0, bar_drag: 0.0,
+        scroll_hover: false, scroll_drag: false, scroll_grab: 0, gutter_press: false, scroll_animated: false,
+        scroll_timer: 0, scroll_last_ns: 0, wheel_accum: 0, startup: false, saved_startup: false,
+        reg_base: "Software", exe_path: own_exe_path(),
     }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let icons: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
@@ -1240,6 +1627,7 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
     std.sync.Channel.release(move rates_jobs)
     std.sync.Channel.release(move news)
     stop_caret_timer(mut u)
+    reset_scroll_state(mut u)
     drop_icons(mut u)
     glass_cache_drop(window)
     drop_caret_state(u.edit)

@@ -11,7 +11,7 @@ and loaded privately for the process with `AddFontMemResourceEx`.
 - Bundled font SHA-256: `71e6413a66b9e1942370568d5bd9706c02bbae9316421f237f157217aaf4ddb5`
 - License: SIL Open Font License 1.1, from https://raw.githubusercontent.com/microsoft/cascadia-code/v2407.24/LICENSE
   - `OFL.txt` SHA-256: `51882cd3cdba4e16f220f44ddb08a635c38c44ea6e0975db2574f4be6f958238`
-  - a copy is shipped as `dist/OFL.txt` beside the executable.
+  - the installer writes a copy as `OFL.txt` beside the installed executable.
 
 The bundled file is a lossless subset of the original made with fontTools 4.62.1:
 it drops the unused DSIG table, replaces the glyph-name `post` table with format 3.0,

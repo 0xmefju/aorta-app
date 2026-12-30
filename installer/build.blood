@@ -1,12 +1,10 @@
-// Builds the release executable and the Aorta Setup program.
+// Builds the release executable dist/aorta.exe.
 //
-// Reads the version from package.blood, builds dist/aorta.exe with Blood, copies the bundled
-// font licence to dist/OFL.txt, then compiles installer/aorta.iss with Inno Setup 6's ISCC.exe.
-// The version is passed to Inno with /DAppVersion so package.blood stays the only version source.
+// The version comes from package.blood and is compiled into the executable's version resource.
+// Older releases had a separate AortaSetup.exe; a stale copy is removed so dist holds only aorta.exe.
 //
 // Blood needs clang on PATH or BLOOD_CC set before the script runs, for example in PowerShell:
 //   $env:BLOOD_CC = "$env:LOCALAPPDATA\Programs\LLVM\bin\clang.exe"
-// Set ISCC to ISCC.exe if Inno Setup 6 is not in the usual per-user or Program Files location.
 //
 // Run from anywhere inside the repository:
 //   blood run installer/build.blood
@@ -22,8 +20,7 @@ priv fn find_root() -> Option<str> needs { std.sys.Fs } {
     let dir = start
     while true {
         let pkg = join_path(dir, "package.blood")
-        let iss = join_path(join_path(dir, "installer"), "aorta.iss")
-        if (std.sys.Fs.exists(pkg) ?? false) && (std.sys.Fs.exists(iss) ?? false) {
+        if std.sys.Fs.exists(pkg) ?? false {
             return .Some(dir)
         }
         let parent = std.path.parent_in(std.path.host_flavor(), dir) ?? { return .None }
@@ -50,42 +47,6 @@ priv fn read_version(text: str) -> Option<str> {
                     return .Some(inner[0..q].clone())
                 }
             }
-        }
-    }
-    .None
-}
-
-priv fn env_non_empty(name: str) -> Option<str> needs { std.sys.Env } {
-    let value = std.sys.Env.var(name)
-    if value is .Some(v) {
-        if v.len() > 0 {
-            return .Some(v)
-        }
-    }
-    .None
-}
-
-priv fn find_iscc() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let from_env = env_non_empty("ISCC")
-    if from_env is .Some(v) {
-        return .Some(v)
-    }
-    let candidates = Vec.new<str>()
-    let local = env_non_empty("LOCALAPPDATA")
-    if local is .Some(v) {
-        candidates.push(join_path(join_path(join_path(v, "Programs"), "Inno Setup 6"), "ISCC.exe"))
-    }
-    let pf86 = env_non_empty("ProgramFiles(x86)")
-    if pf86 is .Some(v) {
-        candidates.push(join_path(join_path(v, "Inno Setup 6"), "ISCC.exe"))
-    }
-    let pf = env_non_empty("ProgramFiles")
-    if pf is .Some(v) {
-        candidates.push(join_path(join_path(v, "Inno Setup 6"), "ISCC.exe"))
-    }
-    for candidate in candidates {
-        if std.sys.Fs.exists(candidate) ?? false {
-            return .Some(candidate.clone())
         }
     }
     .None
@@ -159,43 +120,21 @@ priv fn run_build() -> u8
     }
 
     let dist = join_path(root, "dist")
-    let ofl_src = join_path(join_path(join_path(root, "assets"), "fonts"), "OFL.txt")
-    let ofl_dst = join_path(dist, "OFL.txt")
+    let stale_setup = join_path(dist, "AortaSetup.exe")
+    let stale_ofl = join_path(dist, "OFL.txt")
     let _ = try {
         std.sys.Fs.make_dir_all(dist)?
-        let ofl_stat = std.sys.Fs.lstat(ofl_src)?
-        std.sys.Fs.copy_file(ofl_src, ofl_dst)?
-        std.sys.Fs.set_times(ofl_dst, .Omit, .At { value: ofl_stat.modified })?
+        if std.sys.Fs.exists(stale_setup) ?? false { std.sys.Fs.remove(stale_setup)? }
+        if std.sys.Fs.exists(stale_ofl) ?? false { std.sys.Fs.remove(stale_ofl)? }
         true
     } catch {
         std.sys.IoError { path, kind } => {
-            std.sys.Stdio.eprintln("copying OFL.txt failed: ${std.sys.IoKind.message(kind)}: $path")
+            std.sys.Stdio.eprintln("cleaning dist failed: ${std.sys.IoKind.message(kind)}: $path")
             return 1
         },
     }
 
-    let iscc = find_iscc() ?? {
-        std.sys.Stdio.eprintln("ISCC.exe (Inno Setup 6) was not found; set ISCC to its path")
-        return 1
-    }
-    let iscc_cmd = std.sys.command(iscc)
-    std.sys.arg(mut iscc_cmd, "/DAppVersion=$version")
-    std.sys.arg(mut iscc_cmd, join_path(join_path(root, "installer"), "aorta.iss"))
-    std.sys.in_dir(mut iscc_cmd, root)
-    let iscc_status = try {
-        run_command(mut iscc_cmd)?
-    } catch {
-        std.sys.IoError { path, kind } => {
-            std.sys.Stdio.eprintln("ISCC failed: ${std.sys.IoKind.message(kind)}: $path")
-            return 1
-        },
-    }
-    if !exit_ok(iscc_status) {
-        std.sys.Stdio.eprintln("ISCC failed (${exit_text(iscc_status)})")
-        return 1
-    }
-
-    std.sys.Stdio.write_out("Built dist\\aorta.exe and dist\\AortaSetup.exe ($version)\n")?
+    std.sys.Stdio.write_out("Built dist\\aorta.exe ($version)\n")?
     0
 }
 

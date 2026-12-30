@@ -16,6 +16,8 @@ pub const APP_TASKBAR: u32 = 0x8007
 pub const APP_QUIT: u32 = 0x8008
 /// The edit repainted after a message that may have moved its caret.
 pub const APP_CARET: u32 = 0x8009
+/// The window lost mouse capture; WM_CAPTURECHANGED is sent, never queued.
+pub const APP_CAPTURE_LOST: u32 = 0x800A
 const TRAY_CALLBACK: u32 = 0x8100
 const QUIT_WAIT_MS: u32 = 3000
 
@@ -39,6 +41,7 @@ fn on_window_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
     }
     if m == 0x111 && (w >> 16) & 0xFFFF == 0x300 { let _ = Win.post(h, APP_CHANGED, 0, 0) }
     if m == 0x06 && w & 0xFFFF == 0 { let _ = Win.post(h, APP_DEACTIVATED, 0, 0) }
+    if m == 0x215 { let _ = Win.post(h, APP_CAPTURE_LOST, 0, 0) }
     if m == 0x10 {
         let _ = Win.post(h, APP_HIDE, 0, 0)
         return 0

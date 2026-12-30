@@ -124,6 +124,10 @@ fn startup(created: u64) -> Option<StartupStat> needs { Win, Com, std.sys.Fs, st
         glass: settings.glass, saved_glass: settings.glass,
         shortcut: settings.shortcut, saved_shortcut: settings.shortcut, recording: false, glass_cache: 0,
         icons: Map.new(), ready: false, status: idle.clone(), idle_status: move idle, indexed_at: 0, index_pending: false, app_news: 0, caret_timer: 0,
+        scroll: 0, scroll_target: 0, scroll_pos: 0.0, bar_hover: 0.0, bar_drag: 0.0,
+        scroll_hover: false, scroll_drag: false, scroll_grab: 0, gutter_press: false, scroll_animated: false,
+        scroll_timer: 0, scroll_last_ns: 0, wheel_accum: 0, startup: false, saved_startup: false,
+        reg_base: "Software", exe_path: "",
     }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let icons: std.sync.Channel<IconJob> = std.sync.Channel.new(0)

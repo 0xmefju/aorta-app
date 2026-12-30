@@ -6,6 +6,9 @@ pub const IMAGE_FACTORY: [u64; 2] = [0x442fba16bcc18b79, 0x3b460cc3598ac480]
 pub const ENUM_SHELL_ITEMS: [u64; 2] = [0x4a28e36370629033, 0xd7e60680b70d67a5]
 pub const ENUM_ITEMS_HANDLER: [u64; 2] = [0x4924285094f60519, 0x398086845ed15aaa]
 pub const APPS_FOLDER: [u64; 2] = [0x42f089c21e87508d, 0x58ca500f5a647e8a]
+pub const SHELL_LINK_CLSID: [u64; 2] = [0x0000000000021401, 0x46000000000000c0]
+pub const SHELL_LINK_IID: [u64; 2] = [0x00000000000214f9, 0x46000000000000c0]
+pub const PERSIST_FILE_IID: [u64; 2] = [0x000000000000010b, 0x46000000000000c0]
 
 pub fn method(this: u64, i: u64) -> u64 needs { Win } {
     let word: [u64; 1] = [0]

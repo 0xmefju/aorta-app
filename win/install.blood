@@ -1,0 +1,690 @@
+/// Installing, updating and uninstalling Aorta. Every folder and the registry base come from
+/// `InstallEnv` so tests never touch the real installation.
+namespace aorta
+
+pub const HKCU: u64 = 0x80000001
+
+const KEY_READ: u32 = 0x20019
+const KEY_SET_VALUE: u32 = 0x0002
+const KEY_WRITE: u32 = 0x20006
+const REG_SZ: u32 = 1
+const REG_DWORD: u32 = 4
+const ERROR_FILE_NOT_FOUND: u32 = 2
+const ERROR_PATH_NOT_FOUND: u32 = 3
+
+const PROGRAMS_FOLDER: [u64; 2] = [0x44c32e2ba77f5d77, 0x514a0501a6aba2a6]
+const DESKTOP_FOLDER: [u64; 2] = [0x424cdb2cb4bfcc3a, 0x41c6879ae97f29b0]
+
+pub const APP_EXE: str = "aorta.exe"
+pub const OFL_FILE: str = "OFL.txt"
+pub const SHORTCUT_FILE: str = "Aorta.lnk"
+pub const RUN_VALUE: str = "Aorta"
+
+pub struct InstallEnv {
+    local_appdata: str
+    programs: str
+    desktop: str
+    temp: str
+    registry_base: str
+}
+
+fn join(a: str, b: str) -> str {
+    std.path.join_in(std.path.host_flavor(), a, b)
+}
+
+pub fn trim_dir(path: str) -> str {
+    let n = path.len()
+    while n > 3 && (path.byte(n - 1) == 92 || path.byte(n - 1) == 47) { n -= 1 }
+    if n == path.len() { path.clone() } else { path[0..n].clone() }
+}
+
+pub fn same_path(a: str, b: str) -> bool needs { Win } {
+    let wa = wide(trim_dir(a))
+    let wb = wide(trim_dir(b))
+    Win.compare_ordinal(wa, wa.len().to_i32(), wb, wb.len().to_i32(), 1) == 2
+}
+
+/// True when this process should install Aorta instead of running it.
+pub fn setup_mode(args: Vec<str>) -> bool {
+    if args.contains("--uninstall") || args.contains("--quit") || args.contains("--time") || args.contains("--hidden") {
+        return false
+    }
+    args.contains("--install")
+}
+
+pub fn own_exe_path() -> str needs { Win } {
+    let buf: [u16; 4096] = [0; 4096]
+    let n = Win.module_file_name(0, mut buf, 4096)
+    if n == 0 { return "" }
+    let count = std.num.min(n.to_u64(), 4095)
+    std.utf16.utf16_to_utf8_lossy(buf[0..count])
+}
+
+pub fn uninstall_key(env: InstallEnv) -> str {
+    "${env.registry_base}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Aorta"
+}
+
+pub fn inno_key(env: InstallEnv) -> str {
+    "${env.registry_base}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{13a9c91d-d678-41d1-803b-082b7602a815}_is1"
+}
+
+fn startup_run_key(base: str) -> str {
+    "${base}\\Microsoft\\Windows\\CurrentVersion\\Run"
+}
+
+pub fn run_key(env: InstallEnv) -> str {
+    startup_run_key(env.registry_base)
+}
+
+fn startup_approved_key(base: str) -> str {
+    "${base}\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"
+}
+
+pub fn install_data_folder(env: InstallEnv) -> str {
+    trim_dir(join(env.local_appdata, "Aorta"))
+}
+
+fn open_key(subkey: str, access: u32) -> u64 needs { Win } {
+    let out: [u64; 1] = [0]
+    let w = wide(subkey)
+    if Win.reg_open(HKCU, w, 0, access, mut out) != 0 { return 0 }
+    out[0]
+}
+
+pub fn reg_key_exists(subkey: str) -> bool needs { Win } {
+    let key = open_key(subkey, KEY_READ)
+    if key == 0 { return false }
+    let _ = Win.reg_close(key)
+    true
+}
+
+pub fn reg_get_string(subkey: str, name: str) -> Option<str> needs { Win } {
+    let key = open_key(subkey, KEY_READ)
+    if key == 0 { return .None }
+    let buf: [u16; 2048] = [0; 2048]
+    let bytes: [u32; 1] = [4096]
+    let kind: [u32; 1] = [0]
+    let nw = wide(name)
+    let status = Win.reg_query(key, nw, 0, mut kind, mut buf, mut bytes)
+    let _ = Win.reg_close(key)
+    if status != 0 { return .None }
+    .Some(narrow(buf))
+}
+
+priv fn reg_get_binary(subkey: str, name: str) -> Option<Vec<u8>> needs { Win } {
+    let key = open_key(subkey, KEY_READ)
+    if key == 0 { return .None }
+    let buf: [u8; 64] = [0; 64]
+    let bytes: [u32; 1] = [64]
+    let kind: [u32; 1] = [0]
+    let nw = wide(name)
+    let status = Win.reg_query_bytes(key, nw, 0, mut kind, mut buf, mut bytes)
+    let _ = Win.reg_close(key)
+    if status != 0 { return .None }
+    let n = std.num.min(bytes[0].to_u64(), 64)
+    let out = Vec.with_capacity<u8>(n)
+    for i in 0..n { out.push(buf[i]) }
+    .Some(out)
+}
+
+priv fn reg_get_dword(subkey: str, name: str) -> Option<u32> needs { Win } {
+    let key = open_key(subkey, KEY_READ)
+    if key == 0 { return .None }
+    let data: [u32; 1] = [0]
+    let bytes: [u32; 1] = [4]
+    let kind: [u32; 1] = [0]
+    let nw = wide(name)
+    let status = Win.reg_query_dword(key, nw, 0, mut kind, mut data, mut bytes)
+    let _ = Win.reg_close(key)
+    if status != 0 || kind[0] != REG_DWORD { return .None }
+    .Some(data[0])
+}
+
+/// True when the sign-in entry starts this executable and Windows has not disabled it.
+pub fn startup_state(base: str, exe: str) -> bool needs { Win } {
+    if exe.is_empty() { return false }
+    let value = reg_get_string(startup_run_key(base), RUN_VALUE) ?? { return false }
+    let target = command_exe(value) ?? { return false }
+    if !same_path(target, exe) { return false }
+    if reg_get_binary(startup_approved_key(base), RUN_VALUE) is .Some(bytes) {
+        if bytes.len() > 0 && (bytes[0] & 1) != 0 { return false }
+    }
+    true
+}
+
+/// Turn the sign-in entry on or off. Turning off leaves a foreign Run value alone.
+pub fn apply_startup(base: str, exe: str, on: bool) -> bool needs { Win } {
+    if exe.is_empty() { return false }
+    let run = startup_run_key(base)
+    if on {
+        if !reg_set_string(run, RUN_VALUE, "\"$exe\" --hidden") { return false }
+        if !reg_delete_value(startup_approved_key(base), RUN_VALUE) { return false }
+        return true
+    }
+    let value = reg_get_string(run, RUN_VALUE) ?? { return true }
+    let target = command_exe(value) ?? { return true }
+    if same_path(target, exe) {
+        reg_delete_value(run, RUN_VALUE)
+    } else {
+        true
+    }
+}
+
+pub fn reg_set_string(subkey: str, name: str, value: str) -> bool needs { Win } {
+    let out: [u64; 1] = [0]
+    let disposition: [u32; 1] = [0]
+    let sub = wide(subkey)
+    if Win.reg_create(HKCU, sub, 0, 0, 0, KEY_WRITE, 0, mut out, mut disposition) != 0 { return false }
+    let nw = wide(name)
+    let vw = wide(value)
+    let status = Win.reg_set_string(out[0], nw, 0, REG_SZ, vw, (vw.len() * 2).to_u32())
+    let _ = Win.reg_close(out[0])
+    status == 0
+}
+
+pub fn reg_set_dword(subkey: str, name: str, value: u32) -> bool needs { Win } {
+    let out: [u64; 1] = [0]
+    let disposition: [u32; 1] = [0]
+    let sub = wide(subkey)
+    if Win.reg_create(HKCU, sub, 0, 0, 0, KEY_WRITE, 0, mut out, mut disposition) != 0 { return false }
+    let nw = wide(name)
+    let data: [u32; 1] = [value]
+    let status = Win.reg_set_dword(out[0], nw, 0, REG_DWORD, data, 4)
+    let _ = Win.reg_close(out[0])
+    status == 0
+}
+
+pub fn reg_delete_value(subkey: str, name: str) -> bool needs { Win } {
+    let key = open_key(subkey, KEY_SET_VALUE)
+    if key == 0 { return true }
+    let status = Win.reg_delete_value(key, wide(name))
+    let _ = Win.reg_close(key)
+    status == 0 || status == ERROR_FILE_NOT_FOUND.to_i32()
+}
+
+pub fn reg_delete_tree(subkey: str) -> bool needs { Win } {
+    let w = wide(subkey)
+    let _ = Win.reg_delete_tree(HKCU, w)
+    let _ = Win.reg_delete_key(HKCU, w)
+    !reg_key_exists(subkey)
+}
+
+pub fn install_folder(env: InstallEnv) -> str needs { Win } {
+    let own = reg_get_string(uninstall_key(env), "InstallLocation")
+    if own is .Some(v) {
+        if !v.is_empty() { return trim_dir(v) }
+    }
+    let old = reg_get_string(inno_key(env), "InstallLocation")
+    if old is .Some(v) {
+        if !v.is_empty() { return trim_dir(v) }
+    }
+    trim_dir(join(env.local_appdata, "Programs\\Aorta"))
+}
+
+fn read_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let r = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(r)
+}
+
+fn write_bytes(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let ok = try { std.sys.Fs.write(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+fn ensure_dir(path: str) -> bool needs { std.sys.Fs } {
+    let ok = try { std.sys.Fs.make_dir_all(path)?; true } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+fn copy_file(from: str, to: str) -> bool needs { std.sys.Fs } {
+    let ok = try { std.sys.Fs.copy_file(from, to)?; true } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+fn remove_tree(path: str) -> bool needs { std.sys.Fs } {
+    let ok = try { std.sys.Fs.remove_tree(path)?; true } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+fn delete_file_if_exists(path: str) -> bool needs { Win } {
+    if Win.delete_file(wide(path)) != 0 { return true }
+    let err = Win.last_error()
+    err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND
+}
+
+fn delete_file_retry(path: str) -> bool needs { Win } {
+    for i in 0..10u64 {
+        if delete_file_if_exists(path) { return true }
+        if i < 9 { Win.sleep(100) }
+    }
+    false
+}
+
+fn replace_file(tmp: str, target: str) -> bool needs { Win } {
+    let wt = wide(tmp)
+    let wg = wide(target)
+    for i in 0..10u64 {
+        if Win.move_file_ex(wt, wg, 0x9) != 0 { return true }
+        if i < 9 { Win.sleep(100) }
+    }
+    false
+}
+
+fn write_ofl(folder: str) -> bool needs { Win, std.sys.Fs } {
+    let n = Win.ofl_size().to_u64()
+    let bytes = Vec.filled<u8>(n, 0)
+    if n > 0 {
+        let slice = bytes.items.slice_mut(0, n)
+        let _ = Win.read_u8(mut slice, Win.ofl_data(), n)
+    }
+    write_bytes(join(folder, OFL_FILE), bytes)
+}
+
+fn create_shortcut(link_path: str, target: str, working_dir: str, description: str) -> bool needs { Win, Com, std.sys.Fs } {
+    let parent = std.path.parent_in(std.path.host_flavor(), link_path) ?? ""
+    if parent.len() > 0 {
+        if !ensure_dir(parent) { return false }
+    }
+    let hr = Win.com_start(0, 0)
+    let should_end = hr >= 0
+    let out: [u64; 1] = [0]
+    let ok = false
+    if Win.create_instance(SHELL_LINK_CLSID, 0, 1, SHELL_LINK_IID, mut out) >= 0 && out[0] != 0 {
+        let link = out[0]
+        let wt = wide(target)
+        let ww = wide(working_dir)
+        let wd = wide(description)
+        let r1 = Com.shell_link_set_path(method(link, 20), link, wt)
+        let r2 = Com.shell_link_set_working_directory(method(link, 9), link, ww)
+        let r3 = Com.shell_link_set_description(method(link, 7), link, wd)
+        let r4 = Com.shell_link_set_icon(method(link, 17), link, wt, 0)
+        if r1 >= 0 && r2 >= 0 && r3 >= 0 && r4 >= 0 {
+            let pf: [u64; 1] = [0]
+            if Com.query(method(link, 0), link, PERSIST_FILE_IID, mut pf) >= 0 && pf[0] != 0 {
+                let wp = wide(link_path)
+                if Com.persist_file_save(method(pf[0], 6), pf[0], wp, 1) >= 0 { ok = true }
+                release(pf[0])
+            }
+        }
+        release(link)
+    }
+    if should_end { Win.com_end() }
+    ok
+}
+
+pub fn shortcut_target(link_path: str) -> Option<str> needs { Win, Com } {
+    let hr = Win.com_start(0, 0)
+    let should_end = hr >= 0
+    let result: Option<str> = .None
+    let out: [u64; 1] = [0]
+    if Win.create_instance(SHELL_LINK_CLSID, 0, 1, SHELL_LINK_IID, mut out) >= 0 && out[0] != 0 {
+        let link = out[0]
+        let pf: [u64; 1] = [0]
+        if Com.query(method(link, 0), link, PERSIST_FILE_IID, mut pf) >= 0 && pf[0] != 0 {
+            let wp = wide(link_path)
+            if Com.persist_file_load(method(pf[0], 5), pf[0], wp, 0) >= 0 {
+                let buf: [u16; 1024] = [0; 1024]
+                if Com.shell_link_get_path(method(link, 3), link, mut buf, 1024, 0, 0) >= 0 {
+                    let text = narrow(buf)
+                    if !text.is_empty() { result = .Some(text) }
+                }
+            }
+            release(pf[0])
+        }
+        release(link)
+    }
+    if should_end { Win.com_end() }
+    result
+}
+
+pub fn read_exe_version(path: str) -> Option<str> needs { Win } {
+    let wpath = wide(path)
+    let handle: [u32; 1] = [0]
+    let size = Win.version_size(wpath, mut handle)
+    if size == 0 { return .None }
+    let data = Vec.filled<u8>(size.to_u64(), 0)
+    let slice = data.items.slice_mut(0, size.to_u64())
+    if Win.version_info(wpath, 0, size, mut slice) == 0 { return .None }
+    let root = wide("\\")
+    let out: [u64; 1] = [0]
+    let len: [u32; 1] = [0]
+    if Win.version_query(slice, root, mut out, mut len) == 0 || out[0] == 0 { return .None }
+    let ms: [u32; 1] = [0]
+    let ls: [u32; 1] = [0]
+    let _ = Win.read_u32(mut ms, out[0] + 8, 4)
+    let _ = Win.read_u32(mut ls, out[0] + 12, 4)
+    let a = ms[0] >> 16
+    let b = ms[0] & 0xFFFF
+    let c = ls[0] >> 16
+    let d = ls[0] & 0xFFFF
+    if d == 0 { .Some("$a.$b.$c") } else { .Some("$a.$b.$c.$d") }
+}
+
+fn quit_installed(folder: str) -> bool needs { Win } {
+    let target = join(folder, APP_EXE)
+    let h = Win.find_window(wide(CLASS_NAME), 0)
+    if h == 0 { return true }
+    let pid: [u32; 1] = [0]
+    let _ = Win.window_process(h, mut pid)
+    if pid[0] == 0 { return true }
+    let process = Win.open_process(0x00101001, 0, pid[0])
+    if process == 0 { return true }
+    let name: [u16; 4096] = [0; 4096]
+    let size: [u32; 1] = [4096]
+    let verified = Win.process_image(process, 0, mut name, mut size) != 0 && same_path(narrow(name), target)
+    if !verified {
+        let _ = Win.close_handle(process)
+        return true
+    }
+    let _ = Win.post(h, APP_QUIT, 0, 0)
+    let first = Win.wait_object(process, 3000)
+    let exited = if first == 0 { true } else {
+        let _ = Win.terminate_process(process, 1)
+        Win.wait_object(process, 3000) == 0
+    }
+    let _ = Win.close_handle(process)
+    exited
+}
+
+fn update_run_entry(env: InstallEnv, exe: str, update: bool) -> bool needs { Win } {
+    if !update { return true }
+    let key = run_key(env)
+    if reg_get_string(key, RUN_VALUE).is_some() {
+        reg_set_string(key, RUN_VALUE, "\"$exe\" --hidden")
+    } else {
+        true
+    }
+}
+
+fn write_uninstall_entry(env: InstallEnv, folder: str, exe: str, version: str, size_kb: u32) -> bool needs { Win } {
+    let key = uninstall_key(env)
+    let uninstall_cmd = "\"$exe\" --uninstall"
+    let quiet_cmd = "\"$exe\" --uninstall --quiet"
+    let ok = true
+    if !reg_set_string(key, "DisplayName", "Aorta") { ok = false }
+    if !reg_set_string(key, "DisplayVersion", version) { ok = false }
+    if !reg_set_string(key, "Publisher", "Aorta") { ok = false }
+    if !reg_set_string(key, "DisplayIcon", exe) { ok = false }
+    if !reg_set_string(key, "InstallLocation", folder) { ok = false }
+    if !reg_set_string(key, "UninstallString", uninstall_cmd) { ok = false }
+    if !reg_set_string(key, "QuietUninstallString", quiet_cmd) { ok = false }
+    if !reg_set_dword(key, "NoModify", 1) { ok = false }
+    if !reg_set_dword(key, "NoRepair", 1) { ok = false }
+    if !reg_set_dword(key, "EstimatedSize", size_kb) { ok = false }
+    ok
+}
+
+/// The executable a command line starts, or none when it is empty.
+pub fn command_exe(value: str) -> Option<str> {
+    let t = value.trim()
+    if t.is_empty() { return .None }
+    if t.byte(0) == 34 {
+        let q: u64 = 1
+        while q < t.len() && t.byte(q) != 34 { q += 1 }
+        if q > 1 && q < t.len() { return .Some(t[1..q].clone()) }
+        return .None
+    }
+    let suffix = " --hidden"
+    if t.ends_with(suffix) {
+        let path = t[0..t.len() - suffix.len()].trim()
+        if !path.is_empty() { return .Some(path.clone()) }
+    }
+    let sp: u64 = 0
+    while sp < t.len() && t.byte(sp) != 32 { sp += 1 }
+    if sp == 0 { return .None }
+    .Some(t[0..sp].clone())
+}
+
+fn migrate_inno(env: InstallEnv, folder: str) -> bool needs { Win } {
+    let key = inno_key(env)
+    let cmd = reg_get_string(key, "UninstallString") ?? { return true }
+    let expected = join(folder, "unins000.exe")
+    let target = command_exe(cmd) ?? { return true }
+    if !same_path(target, expected) && !same_path(cmd.trim(), expected) { return true }
+    let ok1 = delete_file_if_exists(join(folder, "unins000.exe"))
+    let ok2 = delete_file_if_exists(join(folder, "unins000.dat"))
+    if !ok1 || !ok2 { return false }
+    reg_delete_tree(key)
+}
+
+pub fn install(env: InstallEnv, source_exe: str, version: str) -> bool needs { Win, Com, std.sys.Fs } {
+    let update = reg_key_exists(uninstall_key(env)) || reg_key_exists(inno_key(env))
+    let folder = install_folder(env)
+    let target = join(folder, APP_EXE)
+    if !quit_installed(folder) { return false }
+    let bytes = read_bytes(source_exe) ?? { return false }
+    let exe_size = bytes.len()
+    if !same_path(source_exe, target) {
+        if !ensure_dir(folder) { return false }
+        let tmp = join(folder, "aorta-${Win.current_pid()}.tmp")
+        let _ = delete_file_if_exists(tmp)
+        if !write_bytes(tmp, bytes) {
+            let _ = delete_file_if_exists(tmp)
+            return false
+        }
+        if !replace_file(tmp, target) {
+            let _ = delete_file_if_exists(tmp)
+            return false
+        }
+    }
+    if !write_ofl(folder) { return false }
+    if !create_shortcut(join(env.programs, SHORTCUT_FILE), target, folder, "Aorta keyboard launcher") { return false }
+    if !create_shortcut(join(env.desktop, SHORTCUT_FILE), target, folder, "Aorta keyboard launcher") { return false }
+    if !update_run_entry(env, target, update) { return false }
+    let size_kb = ((exe_size + Win.ofl_size().to_u64() + 1023) / 1024).to_u32()
+    if !write_uninstall_entry(env, folder, target, version, size_kb) { return false }
+    let _ = migrate_inno(env, folder)
+    true
+}
+
+pub fn uninstall_files(env: InstallEnv, folder: str, delete_data: bool) -> bool needs { Win, Com, std.sys.Fs } {
+    let dir = trim_dir(folder)
+    let exe = join(dir, APP_EXE)
+    if !delete_file_retry(exe) { return false }
+    let ok = true
+    if !delete_file_if_exists(join(dir, OFL_FILE)) { ok = false }
+    if !delete_file_if_exists(join(env.programs, SHORTCUT_FILE)) { ok = false }
+    let desktop_link = join(env.desktop, SHORTCUT_FILE)
+    if shortcut_target(desktop_link) is .Some(t) {
+        if same_path(t, exe) {
+            if !delete_file_if_exists(desktop_link) { ok = false }
+        }
+    }
+    let run = run_key(env)
+    if reg_get_string(run, RUN_VALUE) is .Some(v) {
+        if command_exe(v) is .Some(c) && same_path(c, exe) {
+            if !reg_delete_value(run, RUN_VALUE) { ok = false }
+        }
+    }
+    if !ok { return false }
+    let key = uninstall_key(env)
+    if reg_key_exists(key) {
+        if !reg_delete_tree(key) { return false }
+    }
+    let _ = Win.remove_dir(wide(dir))
+    if delete_data {
+        let data = install_data_folder(env)
+        if path_exists(data) {
+            if !remove_tree(data) { return false }
+        }
+    }
+    true
+}
+
+fn wait_for_process(pid: u32) needs { Win } {
+    let process = Win.open_process(0x00100000, 0, pid)
+    if process != 0 {
+        let _ = Win.wait_object(process, 30000)
+        let _ = Win.close_handle(process)
+    }
+}
+
+pub fn finish_uninstall(env: InstallEnv, pid: u32, delete_data: bool, folder: str) -> bool needs { Win, Com, std.sys.Fs } {
+    let registered = reg_get_string(uninstall_key(env), "InstallLocation") ?? { return false }
+    if registered.is_empty() { return false }
+    let dir = trim_dir(folder)
+    if dir.is_empty() || !same_path(registered, dir) { return false }
+    if pid > 0 { wait_for_process(pid) }
+    uninstall_files(env, dir, delete_data)
+}
+
+fn known_folder(id: [u64; 2]) -> Option<str> needs { Win } {
+    let at: [u64; 1] = [0]
+    let status = Win.known_path(id, 0, 0, mut at)
+    let path = taken(at[0])
+    if status >= 0 && !path.is_empty() { .Some(path) } else { .None }
+}
+
+pub fn real_env() -> InstallEnv needs { Win, std.sys.Env } {
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? "."
+    let temp = if std.sys.Env.var("TEMP") is .Some(v) {
+        v
+    } else if std.sys.Env.var("TMP") is .Some(v) {
+        v
+    } else {
+        "."
+    }
+    let hr = Win.com_start(0, 0)
+    let programs = if known_folder(PROGRAMS_FOLDER) is .Some(p) {
+        p
+    } else {
+        let base = std.sys.Env.var("APPDATA") ?? local.clone()
+        join(base, "Microsoft\\Windows\\Start Menu\\Programs")
+    }
+    let desktop = if known_folder(DESKTOP_FOLDER) is .Some(p) {
+        p
+    } else {
+        let base = std.sys.Env.var("USERPROFILE") ?? local.clone()
+        join(base, "Desktop")
+    }
+    if hr >= 0 { Win.com_end() }
+    InstallEnv { local_appdata: local, programs, desktop, temp, registry_base: "Software" }
+}
+
+fn unique_temp_path(temp: str, prefix: str, pid: u32) -> str needs { Win } {
+    let t: [u64; 1] = [0]
+    Win.file_time(mut t)
+    join(temp, "$prefix-$pid-${t[0]}.exe")
+}
+
+fn launch(file: str, args: str, folder: str, how: i32) -> bool needs { Win } {
+    let verb = wide("open")
+    let wfile = wide(file)
+    let wargs = wide(args)
+    let wfolder = wide(folder)
+    let folder_ptr = Win.address(wfolder, wfolder, 0)
+    Win.execute(0, verb, wfile, wargs, folder_ptr, how) > 32
+}
+
+pub fn run_install() -> u8 needs { Win, Com, std.sys.Fs, std.sys.Env } {
+    let env = real_env()
+    let source = own_exe_path()
+    let version = read_exe_version(source) ?? { return 1 }
+    if !install(env, source, version) { return 1 }
+    0
+}
+
+fn quote_arg(path: str) -> str {
+    let t = trim_dir(path)
+    if t.ends_with("\\") { "\"$t\\\"" } else { "\"$t\"" }
+}
+
+pub fn run_uninstall(quiet: bool) -> u8 needs { Win, Com, std.sys.Fs, std.sys.Env } {
+    let env = real_env()
+    let folder = install_folder(env)
+    let registered = reg_get_string(uninstall_key(env), "InstallLocation") ?? ""
+    if registered.is_empty() || !same_path(registered, folder) {
+        if !quiet {
+            Win.message_box(0, wide("Aorta could not be uninstalled. It is not registered for this user."), wide("Uninstall Aorta"), 0x10)
+        }
+        return 1
+    }
+    let delete_data = if quiet {
+        false
+    } else {
+        let data = install_data_folder(env)
+        let text = "Uninstall Aorta?\n\nChoose Yes to also delete Aorta settings and history in $data.\nChoose No to keep them.\nChoose Cancel to do nothing."
+        let answer = Win.message_box(0, wide(text), wide("Uninstall Aorta"), 0x123)
+        if answer == 6 {
+            true
+        } else if answer == 7 {
+            false
+        } else {
+            return 0
+        }
+    }
+    if !quit_installed(folder) {
+        if !quiet {
+            Win.message_box(0, wide("Aorta could not be uninstalled. Close Aorta and try again."), wide("Uninstall Aorta"), 0x10)
+        }
+        return 1
+    }
+    let source = own_exe_path()
+    let pid = Win.current_pid()
+    let copy_path = unique_temp_path(env.temp, "AortaUninstall", pid)
+    if !ensure_dir(env.temp) {
+        if !quiet {
+            Win.message_box(0, wide("Aorta could not be uninstalled. Try again."), wide("Uninstall Aorta"), 0x10)
+        }
+        return 1
+    }
+    let _ = delete_file_if_exists(copy_path)
+    if !copy_file(source, copy_path) {
+        if !quiet {
+            Win.message_box(0, wide("Aorta could not be uninstalled. Try again."), wide("Uninstall Aorta"), 0x10)
+        }
+        return 1
+    }
+    let flag = if delete_data { "1" } else { "0" }
+    let quiet_flag = if quiet { "1" } else { "0" }
+    let args = "--finish-uninstall $pid $flag $quiet_flag ${quote_arg(folder)}"
+    if !launch(copy_path, args, env.temp, 0) {
+        let _ = delete_file_if_exists(copy_path)
+        if !quiet {
+            Win.message_box(0, wide("Aorta could not be uninstalled. Try again."), wide("Uninstall Aorta"), 0x10)
+        }
+        return 1
+    }
+    0
+}
+
+pub struct FinishUninstallArgs {
+    pid: u32
+    delete_data: bool
+    quiet: bool
+    folder: str
+}
+
+/// Parses `--finish-uninstall <pid> <delete_data> <quiet> <folder>`.
+pub fn parse_finish_uninstall_args(args: Vec<str>) -> Option<FinishUninstallArgs> {
+    if args.len() != 5 || args[0] != "--finish-uninstall" { return .None }
+    let pid = std.num.parse_u64(args[1]) ?? { return .None }
+    if pid > 0xFFFFFFFF { return .None }
+    let delete_flag = args[2]
+    if delete_flag != "0" && delete_flag != "1" { return .None }
+    let quiet_flag = args[3]
+    if quiet_flag != "0" && quiet_flag != "1" { return .None }
+    if args[4].is_empty() { return .None }
+    .Some(FinishUninstallArgs {
+        pid: pid.to_u32(),
+        delete_data: delete_flag == "1",
+        quiet: quiet_flag == "1",
+        folder: args[4].clone(),
+    })
+}
+
+pub fn finish_uninstall_command(args: Vec<str>) -> u8 needs { Win, Com, std.sys.Fs, std.sys.Env } {
+    let parsed = parse_finish_uninstall_args(args) ?? { return 1 }
+    let quiet = parsed.quiet
+    let env = real_env()
+    let ok = finish_uninstall(env, parsed.pid, parsed.delete_data, parsed.folder)
+    if ok { return 0 }
+    if !quiet {
+        Win.message_box(0, wide("Aorta could not be fully removed. Try again."), wide("Uninstall Aorta"), 0x10)
+    }
+    1
+}

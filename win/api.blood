@@ -79,6 +79,10 @@ pub shareable extern service Win {
     fn set_prop(h: u64, @ptr name: [u16], data: u64) -> i32 = "SetPropW";
     fn get_prop(h: u64, @ptr name: [u16]) -> u64 = "GetPropW";
     fn remove_prop(h: u64, @ptr name: [u16]) -> u64 = "RemovePropW";
+    fn set_capture(h: u64) -> u64 = "SetCapture";
+    fn release_capture() -> i32 = "ReleaseCapture";
+    fn get_capture() -> u64 = "GetCapture";
+    fn track_mouse(@ptr mut t: [u64]) -> i32 = "TrackMouseEvent";
 
     fn screen_dc(h: u64) -> u64 = "GetDC";
     fn release_dc(h: u64, dc: u64) -> i32 = "ReleaseDC";
@@ -90,6 +94,7 @@ pub shareable extern service Win {
     fn blit(to: u64, x: i32, y: i32, w: i32, h: i32, from: u64, fx: i32, fy: i32, op: u32) -> i32 = "BitBlt";
     fn dib_section(dc: u64, @ptr info: [u32], usage: u32, @ptr mut bits: [u64], section: u64, offset: u32) -> u64 = "CreateDIBSection";
     fn read_u32(@ptr mut to: [u32], from: u64, n: u64) -> u64 = "memcpy";
+    fn read_u8(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
     fn copy_u32(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
     fn round_region(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> u64 = "CreateRoundRectRgn";
     fn set_window_region(h: u64, rgn: u64, redraw: i32) -> i32 = "SetWindowRgn";
@@ -102,6 +107,8 @@ pub shareable extern service Win {
     /// The bundled font bytes compiled into the executable.
     fn font_data() -> u64 = "aorta_font_data";
     fn font_size() -> u32 = "aorta_font_size";
+    fn ofl_data() -> u64 = "aorta_ofl_data";
+    fn ofl_size() -> u32 = "aorta_ofl_size";
     fn text_colour(dc: u64, c: u32) -> u32 = "SetTextColor";
     fn back_colour(dc: u64, c: u32) -> u32 = "SetBkColor";
     fn back_mode(dc: u64, mode: i32) -> i32 = "SetBkMode";
@@ -124,6 +131,8 @@ pub shareable extern service Win {
     fn plus_close(p: u64) -> i32 = "GdipClosePathFigure";
     fn plus_fill(g: u64, b: u64, p: u64) -> i32 = "GdipFillPath";
     fn plus_rect(g: u64, b: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipFillRectangle";
+    fn plus_set_clip_rect(g: u64, x: f32, y: f32, w: f32, h: f32, mode: i32) -> i32 = "GdipSetClipRect";
+    fn plus_reset_clip(g: u64) -> i32 = "GdipResetClip";
     fn plus_gradient(path: u64, @ptr mut b: [u64]) -> i32 = "GdipCreatePathGradientFromPath";
     fn plus_gradient_center(b: u64, argb: u32) -> i32 = "GdipSetPathGradientCenterColor";
     fn plus_gradient_surround(b: u64, @ptr colors: [u32], @ptr mut count: [i32]) -> i32 = "GdipSetPathGradientSurroundColorsWithCount";
@@ -173,6 +182,39 @@ pub shareable extern service Win {
     fn http_query(h: u64, info: u32, name: u64, @ptr mut buffer: [u32], @ptr mut len: [u32], index: u64) -> i32 = "WinHttpQueryHeaders";
     fn http_read(h: u64, @ptr mut buffer: [u8], to_read: u32, @ptr mut got: [u32]) -> i32 = "WinHttpReadData";
     fn http_close(h: u64) -> i32 = "WinHttpCloseHandle";
+
+    fn module_file_name(module: u64, @ptr mut buf: [u16], size: u32) -> u32 = "GetModuleFileNameW";
+    fn current_pid() -> u32 = "GetCurrentProcessId";
+    fn compare_ordinal(@ptr a: [u16], an: i32, @ptr b: [u16], bn: i32, ignore_case: i32) -> i32 = "CompareStringOrdinal";
+    fn window_process(h: u64, @ptr mut pid: [u32]) -> u32 = "GetWindowThreadProcessId";
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn process_image(process: u64, flags: u32, @ptr mut name: [u16], @ptr mut size: [u32]) -> i32 = "QueryFullProcessImageNameW";
+    fn terminate_process(process: u64, code: u32) -> i32 = "TerminateProcess";
+    fn wait_object(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    fn message_box(h: u64, @ptr text: [u16], @ptr caption: [u16], flags: u32) -> i32 = "MessageBoxW";
+    fn move_file_ex(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW";
+    fn delete_file(@ptr path: [u16]) -> i32 = "DeleteFileW";
+    fn remove_dir(@ptr path: [u16]) -> i32 = "RemoveDirectoryW";
+    fn create_file(@ptr name: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn write_file(handle: u64, @ptr data: [u8], bytes: u32, @ptr mut written: [u32], overlapped: u64) -> i32 = "WriteFile";
+
+    fn reg_open(key: u64, @ptr subkey: [u16], options: u32, access: u32, @ptr mut out: [u64]) -> i32 = "RegOpenKeyExW";
+    fn reg_create(key: u64, @ptr subkey: [u16], reserved: u32, class: u64, options: u32, access: u32, security: u64, @ptr mut out: [u64], @ptr mut disposition: [u32]) -> i32 = "RegCreateKeyExW";
+    fn reg_query(key: u64, @ptr name: [u16], reserved: u64, @ptr mut kind: [u32], @ptr mut data: [u16], @ptr mut bytes: [u32]) -> i32 = "RegQueryValueExW";
+    fn reg_query_dword(key: u64, @ptr name: [u16], reserved: u64, @ptr mut kind: [u32], @ptr mut data: [u32], @ptr mut bytes: [u32]) -> i32 = "RegQueryValueExW";
+    fn reg_query_bytes(key: u64, @ptr name: [u16], reserved: u64, @ptr mut kind: [u32], @ptr mut data: [u8], @ptr mut bytes: [u32]) -> i32 = "RegQueryValueExW";
+    fn reg_set_string(key: u64, @ptr name: [u16], reserved: u32, kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetValueExW";
+    fn reg_set_dword(key: u64, @ptr name: [u16], reserved: u32, kind: u32, @ptr data: [u32], bytes: u32) -> i32 = "RegSetValueExW";
+    fn reg_delete_value(key: u64, @ptr name: [u16]) -> i32 = "RegDeleteValueW";
+    fn reg_delete_key(key: u64, @ptr subkey: [u16]) -> i32 = "RegDeleteKeyW";
+    fn reg_delete_tree(key: u64, @ptr subkey: [u16]) -> i32 = "RegDeleteTreeW";
+    fn reg_close(key: u64) -> i32 = "RegCloseKey";
+
+    fn create_instance(@ptr clsid: [u64], outer: u64, context: u32, @ptr iid: [u64], @ptr mut out: [u64]) -> i32 = "CoCreateInstance";
+    fn version_size(@ptr file: [u16], @ptr mut handle: [u32]) -> u32 = "GetFileVersionInfoSizeW";
+    fn version_info(@ptr file: [u16], handle: u32, size: u32, @ptr mut data: [u8]) -> i32 = "GetFileVersionInfoW";
+    fn version_query(@ptr data: [u8], @ptr sub: [u16], @ptr mut out: [u64], @ptr mut len: [u32]) -> i32 = "VerQueryValueW";
 }
 
 /// Methods of COM objects, called by address.
@@ -182,6 +224,14 @@ pub shareable extern service Com {
     @indirect fn next(f: u64, this: u64, n: u32, @ptr mut items: [u64], @ptr mut got: [u32]) -> i32;
     @indirect fn display_name(f: u64, this: u64, kind: u32, @ptr mut out: [u64]) -> i32;
     @indirect fn image(f: u64, this: u64, size: u64, flags: u32, @ptr mut out: [u64]) -> i32;
+    @indirect fn query(f: u64, this: u64, @ptr id: [u64], @ptr mut out: [u64]) -> i32;
+    @indirect fn shell_link_set_path(f: u64, this: u64, @ptr path: [u16]) -> i32;
+    @indirect fn shell_link_get_path(f: u64, this: u64, @ptr mut path: [u16], chars: i32, data: u64, flags: u32) -> i32;
+    @indirect fn shell_link_set_description(f: u64, this: u64, @ptr text: [u16]) -> i32;
+    @indirect fn shell_link_set_working_directory(f: u64, this: u64, @ptr dir: [u16]) -> i32;
+    @indirect fn shell_link_set_icon(f: u64, this: u64, @ptr icon: [u16], index: i32) -> i32;
+    @indirect fn persist_file_load(f: u64, this: u64, @ptr path: [u16], mode: u32) -> i32;
+    @indirect fn persist_file_save(f: u64, this: u64, @ptr path: [u16], remember: i32) -> i32;
 }
 
 pub fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }

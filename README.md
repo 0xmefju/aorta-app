@@ -4,7 +4,7 @@ Aorta is a keyboard launcher for Windows, written in Blood. It searches installe
 
 ## Install
 
-Download `AortaSetup.exe` from https://github.com/0xmefju/aorta-app/releases/latest, or run in PowerShell:
+Run in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/0xmefju/aorta-app/main/installer/install.ps1 | iex
@@ -16,7 +16,7 @@ Or in Command Prompt:
 powershell -NoProfile -Command "irm https://raw.githubusercontent.com/0xmefju/aorta-app/main/installer/install.ps1 | iex"
 ```
 
-Aorta installs per user without admin rights. The install command starts Aorta when it is done. The installer is not code-signed, so SmartScreen may warn.
+The install command installs Aorta per user without admin rights, shows progress, adds Start menu and desktop shortcuts, and opens Aorta when it is done. Running it again updates Aorta. Start at sign-in can be turned on in Settings, and Aorta can be uninstalled from Windows Settings > Apps. `aorta.exe` is not code-signed, so antivirus or SmartScreen may warn.
 
 ## Building
 
@@ -26,15 +26,13 @@ The version lives in `package.blood`. From anywhere inside the repository, run:
 blood run installer/build.blood
 ```
 
-This builds `dist/aorta.exe` and `dist/AortaSetup.exe`.
+This builds `dist/aorta.exe`.
 
 Blood needs clang on `PATH` or `BLOOD_CC` set, for example in PowerShell:
 
 ```powershell
 $env:BLOOD_CC = "$env:LOCALAPPDATA\Programs\LLVM\bin\clang.exe"
 ```
-
-The installer step needs Inno Setup 6 (`ISCC.exe`). Set `ISCC` to its path if it is not in the usual per-user or Program Files location.
 
 ## License
 

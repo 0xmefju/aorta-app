@@ -48,6 +48,10 @@ pub const C_ST_TITLE: u32 = 0xFFF5F0F2
 pub const C_ST_TITLE_COMPACT: u32 = 0xFFF5F0F1
 pub const C_ST_RING: u32 = 0xFFF5F0F2
 const C_LOGO_BAR: u32 = 0xFFFFFFFF
+// Scrollbar: neutral light thumb at low opacity, brighter on hover, accent while dragging.
+pub const C_SCROLL_THUMB: u32 = 0x40FFFFFF
+pub const C_SCROLL_THUMB_HOVER: u32 = 0x73FFFFFF
+pub const C_SCROLL_TRACK: u32 = 0x0FFFFFFF
 
 // Liquid glass palette: translucent white panels over the glass, lifted dim text so every
 // colour stays legible over white, black and colourful desktops, and a faint white rim.
@@ -77,6 +81,18 @@ const SEGMENT: u32 = 0x824
 
 fn cref(argb: u32) -> u32 {
     ((argb >> 16) & 0xFF) | (argb & 0xFF00) | ((argb & 0xFF) << 16)
+}
+
+fn mix_channel(a: u32, b: u32, shift: u32, t: f64) -> u32 {
+    let ca = ((a >> shift) & 0xFF).to_f64()
+    let cb = ((b >> shift) & 0xFF).to_f64()
+    ((ca * (1.0 - t) + cb * t) + 0.5).to_u32() & 0xFF
+}
+
+/// Mix two ARGB colours including alpha, returning 0xAARRGGBB.
+pub fn mix_argb(a: u32, b: u32, t: f64) -> u32 {
+    let k = std.f64.clamp(t, 0.0, 1.0)
+    (mix_channel(a, b, 24, k) << 24) | (mix_channel(a, b, 16, k) << 16) | (mix_channel(a, b, 8, k) << 8) | mix_channel(a, b, 0, k)
 }
 
 pub fn theme_background(theme: Theme) -> u32 {
@@ -1516,11 +1532,11 @@ priv fn paint_section_heading(dc: u64, g: u64, l: Look, theme: Theme, c: AccentC
 }
 
 /// Right-aligned three-option segmented control Off | Frosted | Liquid on the Glass row.
-fn paint_glass_segments(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, current: Glass, glass: Glass) needs { Win } {
+fn paint_glass_segments(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, current: Glass, glass: Glass, dy: i32) needs { Win } {
     let first = settings_glass_segment(theme, 0)
     let last = settings_glass_segment(theme, 2)
     let x0 = px(l, first.x)
-    let y0 = px(l, first.y)
+    let y0 = px(l, first.y) - dy
     let total_w = px(l, last.x + last.w - first.x)
     let h = px(l, first.h)
     let radius = px(l, 6)
@@ -1539,7 +1555,7 @@ fn paint_glass_segments(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours
     for i in 0..GLASS_COUNT {
         let r = settings_glass_segment(theme, i)
         let x = px(l, r.x)
-        let y = px(l, r.y)
+        let y = px(l, r.y) - dy
         let w = px(l, r.w)
         let hh = px(l, r.h)
         let selected = glass_index(current) == i
@@ -1554,10 +1570,10 @@ fn paint_glass_segments(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours
 }
 
 /// Right-aligned clickable shortcut box, styled like the glass segmented control.
-fn paint_shortcut_box(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, u: Ui, glass: Glass) needs { Win } {
+fn paint_shortcut_box(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, u: Ui, glass: Glass, dy: i32) needs { Win } {
     let r = settings_shortcut_box()
     let x = px(l, r.x)
-    let y = px(l, r.y)
+    let y = px(l, r.y) - dy
     let w = px(l, r.w)
     let h = px(l, r.h)
     let radius = px(l, 6)
@@ -1581,9 +1597,7 @@ fn paint_shortcut_box(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, 
     write(dc, font, col, label, x, y, x + w, y + h, CENTRE)
 }
 
-fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
-    let theme = u.theme
-    let c = accent_colours(u.accent)
+fn paint_settings_header(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, glass: Glass) needs { Win } {
     if theme == .Main {
         if glass != .Off {
             let radius = px(l, 12)
@@ -1607,15 +1621,67 @@ fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
         }
         write(dc, l.input_compact, C_ST_TITLE_COMPACT, "Settings", px(l, 64), 0, px(l, 688), px(l, 58), LEFT)
     }
+}
+
+fn paint_settings_footer(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
+    let theme = u.theme
+    let c = accent_colours(u.accent)
+    if theme == .Main {
+        let top = px(l, 455)
+        let h = px(l, 36)
+        let mid = top + h / 2
+        logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, C_LOGO_BAR, true)
+        let status_right = draw_main_hints(dc, g, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
+        write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 52), top, status_right, top + h, LEFT)
+    } else {
+        let top = px(l, 460)
+        let h = px(l, 34)
+        let status_right = draw_compact_hints(dc, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
+        write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 32), top, status_right, top + h, LEFT)
+    }
+}
+
+/// Right-aligned sign-in toggle: accent pill with a dark knob when on, quiet bordered pill when off.
+fn paint_startup_toggle(g: u64, l: Look, theme: Theme, c: AccentColours, on: bool, glass: Glass, dy: i32) needs { Win } {
+    let r = settings_startup_toggle()
+    let x = px(l, r.x)
+    let y = px(l, r.y) - dy
+    let w = px(l, r.w)
+    let h = px(l, r.h)
+    let radius = h / 2
+    let inset = px(l, STARTUP_KNOB_INSET)
+    let knob = h - inset * 2
+    if knob < 1 { return }
+    if on {
+        round_box(g, c.base, x, y, w, h, radius)
+        round_box(g, C_MAIN_BG, x + w - inset - knob, y + inset, knob, knob, knob / 2)
+    } else {
+        if glass != .Off {
+            round_box(g, G_PANEL_CARD, x, y, w, h, radius)
+            glass_outline(g, glass, x, y, w, h, radius, px(l, 1))
+        } else {
+            let border = if theme == .Main { C_ST_BORDER } else { C_ST_BORDER_COMPACT }
+            round_box(g, border, x, y, w, h, radius)
+            let bi = px(l, 1)
+            round_box(g, C_ST_OPT_BG, x + bi, y + bi, w - bi * 2, h - bi * 2, std.num.max(0, radius - bi))
+        }
+        let knob_col = if glass != .Off { G_DIM } else if theme == .Main { C_ST_OPT_INK } else { C_ST_OPT_INK_COMPACT }
+        round_box(g, knob_col, x + inset, y + inset, knob, knob, knob / 2)
+    }
+}
+
+fn paint_settings_sections(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, dy: i32) needs { Win } {
+    let theme = u.theme
+    let c = accent_colours(u.accent)
     let left = px(l, setting_left(theme))
-    let heading_y = px(l, settings_heading_y())
+    let heading_y = px(l, settings_heading_y()) - dy
     let heading_h = px(l, settings_heading_height())
     paint_section_heading(dc, g, l, theme, c, "Theme", "", left, heading_y, heading_h, u.section == .Theme, glass)
     for i in 0..2u64 {
         let r = settings_option(theme, i)
         let on = (i == 0 && theme == .Main) || (i == 1 && theme == .Compact)
         let x = px(l, r.x)
-        let y = px(l, r.y)
+        let y = px(l, r.y) - dy
         let w = px(l, r.w)
         let h = px(l, r.h)
         let radius = if theme == .Main { px(l, 12) } else { px(l, 8) }
@@ -1688,7 +1754,7 @@ fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
             if on { round_box(g, c.base, dot_x, dot_y, dot, dot, dot / 2) }
         }
     }
-    let accent_y = px(l, settings_accent_y())
+    let accent_y = px(l, settings_accent_y()) - dy
     let accent_text = accent_name(u.accent)
     paint_section_heading(dc, g, l, theme, c, "Accent color", accent_text, left, accent_y, heading_h, u.section == .Accent, glass)
     let selected = accent_index(u.accent)
@@ -1696,7 +1762,7 @@ fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
     for i in 0..ACCENT_COUNT {
         let r = settings_swatch(theme, i)
         let x = px(l, r.x)
-        let y = px(l, r.y)
+        let y = px(l, r.y) - dy
         let w = px(l, r.w)
         let h = px(l, r.h)
         let cx = x + w / 2
@@ -1715,30 +1781,84 @@ fn paint_settings(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
         let dot = px(l, 24)
         round_box(g, accent_colours(accent_at(i)).base, cx - dot / 2, cy - dot / 2, dot, dot, dot / 2)
     }
-    let glass_y = px(l, settings_glass_y())
+    let glass_y = px(l, settings_glass_y()) - dy
     paint_section_heading(dc, g, l, theme, c, "Glass", "", left, glass_y, heading_h, u.section == .Glass, glass)
-    paint_glass_segments(dc, g, l, theme, c, u.glass, glass)
-    let secondary_y = px(l, settings_glass_secondary_y())
+    paint_glass_segments(dc, g, l, theme, c, u.glass, glass, dy)
+    let secondary_y = px(l, settings_glass_secondary_y()) - dy
     let secondary_col = if glass != .Off { G_DIM } else if theme == .Main { C_ST_LABEL } else { C_ST_LABEL_COMPACT }
     write(dc, l.small, secondary_col, glass_description(u.glass), left + px(l, 12), secondary_y, px(l, 690), secondary_y + px(l, 16), LEFT)
-    let shortcut_y = px(l, settings_shortcut_y())
+    let shortcut_y = px(l, settings_shortcut_y()) - dy
     paint_section_heading(dc, g, l, theme, c, "Shortcut", "", left, shortcut_y, heading_h, u.section == .Shortcut, glass)
-    paint_shortcut_box(dc, g, l, theme, c, u, glass)
-    let shortcut_secondary_y = px(l, settings_shortcut_secondary_y())
+    paint_shortcut_box(dc, g, l, theme, c, u, glass, dy)
+    let shortcut_secondary_y = px(l, settings_shortcut_secondary_y()) - dy
     let shortcut_hint = if u.recording { "Esc to cancel" } else { "Space or click to change" }
     write(dc, l.small, secondary_col, shortcut_hint, left + px(l, 12), shortcut_secondary_y, px(l, 690), shortcut_secondary_y + px(l, 16), LEFT)
-    if theme == .Main {
-        let top = px(l, 455)
-        let h = px(l, 36)
-        let mid = top + h / 2
-        logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, C_LOGO_BAR, true)
-        let status_right = draw_main_hints(dc, g, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
-        write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 52), top, status_right, top + h, LEFT)
-    } else {
-        let top = px(l, 460)
-        let h = px(l, 34)
-        let status_right = draw_compact_hints(dc, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
-        write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 32), top, status_right, top + h, LEFT)
+    let startup_y = px(l, settings_startup_y()) - dy
+    paint_section_heading(dc, g, l, theme, c, "Startup", "", left, startup_y, heading_h, u.section == .Startup, glass)
+    paint_startup_toggle(g, l, theme, c, u.startup, glass, dy)
+    let startup_secondary_y = px(l, settings_startup_secondary_y()) - dy
+    write(dc, l.small, secondary_col, "Open Aorta in the background when you sign in to Windows", left + px(l, 12), startup_secondary_y, px(l, 690), startup_secondary_y + px(l, 16), LEFT)
+}
+
+fn fade_row(g: u64, argb: u32, x: i32, y: i32, w: i32) needs { Win } {
+    let brush: [u64; 1] = [0]
+    let _ = Win.plus_brush(argb, mut brush)
+    if brush[0] != 0 {
+        // GDI+ samples pixel centres on integer coordinates here, so half-pixel offset covers exactly row y.
+        let _ = Win.plus_rect(g, brush[0], x.to_f32(), y.to_f32() - 0.5, w.to_f32(), 1.0)
+        let _ = Win.plus_drop_brush(brush[0])
+    }
+}
+
+/// Soft edges in solid mode: rows blending to the theme background only where content continues.
+fn paint_settings_fades(g: u64, l: Look, theme: Theme, scroll: i32) needs { Win } {
+    let max = settings_max_scroll(theme, l.dpi)
+    if max <= 0 { return }
+    let vp = settings_viewport_px(theme, l.dpi)
+    let fade = px(l, SCROLL_FADE)
+    if fade <= 0 || vp.h <= 0 { return }
+    let f = std.num.min(fade, vp.h)
+    let bg = theme_background(theme) & 0x00FFFFFF
+    if scroll > 0 {
+        for i in 0..f {
+            let a = (255 * (f - i)) / f
+            fade_row(g, (a.to_u32() << 24) | bg, vp.x, vp.y + i, vp.w)
+        }
+    }
+    if scroll < max {
+        let y0 = vp.y + vp.h - f
+        for i in 0..f {
+            let a = (255 * (i + 1)) / f
+            fade_row(g, (a.to_u32() << 24) | bg, vp.x, y0 + i, vp.w)
+        }
+    }
+}
+
+/// Overlay pill scrollbar in the right gutter: grows and brightens on hover, accent while dragging.
+fn paint_settings_scrollbar(g: u64, l: Look, u: Ui, c: AccentColours) needs { Win } {
+    let theme = u.theme
+    let max = settings_max_scroll(theme, l.dpi)
+    if max <= 0 { return }
+    if settings_thumb(theme, l.dpi, u.scroll) is .Some(thumb) {
+        let hover = std.f64.clamp(u.bar_hover, 0.0, 1.0)
+        let drag = std.f64.clamp(u.bar_drag, 0.0, 1.0)
+        let amount = std.f64.max(hover, drag)
+        let cx = px(l, SCROLLBAR_CENTER_X)
+        let base_w = px(l, SCROLLBAR_WIDTH)
+        let hover_w = px(l, SCROLLBAR_HOVER_WIDTH)
+        let vp = settings_viewport_px(theme, l.dpi)
+        let inset = px(l, SCROLLBAR_INSET)
+        let track_h = vp.h - inset * 2
+        let track_alpha = (15.0 * amount + 0.5).to_u32() & 0xFF
+        if track_alpha > 0 && track_h > 0 {
+            let track = (track_alpha << 24) | 0xFFFFFF
+            round_box(g, track, cx - base_w / 2, vp.y + inset, base_w, track_h, base_w / 2)
+        }
+        let w = base_w + ((hover_w - base_w).to_f64() * amount + 0.5).to_i32()
+        let ww = if w < 1 { 1 } else { w }
+        let neutral = mix_argb(C_SCROLL_THUMB, C_SCROLL_THUMB_HOVER, hover)
+        let col = mix_argb(neutral, c.base, drag)
+        round_box(g, col, cx - ww / 2, thumb.y, ww, thumb.h, ww / 2)
     }
 }
 
@@ -1752,7 +1872,18 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
     let _ = Win.plus_from_dc(dc, mut g)
     let _ = Win.plus_smooth(g[0], 4)
     if u.settings {
-        paint_settings(dc, g[0], l, u, glass)
+        let c = accent_colours(u.accent)
+        paint_settings_header(dc, g[0], l, u.theme, c, glass)
+        let vp = settings_viewport_px(u.theme, l.dpi)
+        let saved = Win.save_dc(dc)
+        if saved != 0 { let _ = Win.intersect_clip(dc, vp.x, vp.y, vp.x + vp.w, vp.y + vp.h) }
+        let _ = Win.plus_set_clip_rect(g[0], vp.x.to_f32(), vp.y.to_f32(), vp.w.to_f32(), vp.h.to_f32(), 0)
+        paint_settings_sections(dc, g[0], l, u, glass, u.scroll)
+        let _ = Win.plus_reset_clip(g[0])
+        if saved != 0 { let _ = Win.restore_dc(dc, saved) }
+        if glass == .Off { paint_settings_fades(g[0], l, u.theme, u.scroll) }
+        paint_settings_scrollbar(g[0], l, u, c)
+        paint_settings_footer(dc, g[0], l, u, glass)
     } else {
         let c = accent_colours(u.accent)
         if u.theme == .Main { paint_main_search(g[0], l, c, glass) } else { paint_compact_search(dc, g[0], l, glass) }

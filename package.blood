@@ -1,7 +1,7 @@
 /// Aorta: a keyboard launcher for Windows.
 Package {
     name: "aorta"
-    version: "0.2.0"
+    version: "0.3.1"
     entry: "aorta.main"
     unloaded: ["installer/build.blood"]
     windows: Windows { icon: "assets/aorta.ico", product: "Aorta", description: "Aorta" }
@@ -13,21 +13,31 @@ Package {
             "ValidateRect", "InvalidateRect", "BeginPaint", "EndPaint", "GetUpdateRect", "GetClientRect", "GetParent", "GetDpiForWindow", "SetProcessDpiAwarenessContext", "GetCursorPos", "MonitorFromPoint", "GetMonitorInfoW", "LoadCursorW", "LoadImageW", "GetSystemMetrics", "MessageBeep",
             "RegisterHotKey", "UnregisterHotKey", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "Shell_NotifyIconW", "GetModuleHandleW", "GetCurrentProcess", "GetGuiResources", "GetLastError", "CreateMutexW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetPropW", "GetPropW", "RemovePropW",
             "GetDC", "ReleaseDC", "CreateCompatibleDC", "CreateCompatibleBitmap", "DeleteDC", "DeleteObject", "SelectObject", "BitBlt", "AlphaBlend", "CreateFontW", "SaveDC", "RestoreDC", "IntersectClipRect",
+            "SetCapture", "ReleaseCapture", "GetCapture", "TrackMouseEvent",
             "CreateDIBSection", "CreateRoundRectRgn", "SetWindowRgn", "GetWindowRect",
-            "AddFontMemResourceEx", "RemoveFontMemResourceEx", "aorta_font_data", "aorta_font_size",
+            "AddFontMemResourceEx", "RemoveFontMemResourceEx", "aorta_font_data", "aorta_font_size", "aorta_ofl_data", "aorta_ofl_size",
             "SetTextColor", "SetBkColor", "SetBkMode", "SetDCBrushColor", "GetStockObject", "FillRect", "DrawTextW", "GetTextMetricsW", "GetTextFaceW", "HideCaret",
-            "GdiplusStartup", "GdipCreateFromHDC", "GdipDeleteGraphics", "GdipSetSmoothingMode", "GdipCreateSolidFill", "GdipDeleteBrush", "GdipCreatePath", "GdipAddPathArc", "GdipClosePathFigure", "GdipFillPath", "GdipFillRectangle", "GdipDeletePath",
+            "GdiplusStartup", "GdipCreateFromHDC", "GdipDeleteGraphics", "GdipSetSmoothingMode", "GdipCreateSolidFill", "GdipDeleteBrush", "GdipCreatePath", "GdipAddPathArc", "GdipClosePathFigure", "GdipFillPath", "GdipFillRectangle", "GdipSetClipRect", "GdipResetClip", "GdipDeletePath",
             "GdipCreateLineBrush", "GdipSetPenBrushFill", "GdipCreatePathGradientFromPath", "GdipSetPathGradientCenterColor", "GdipSetPathGradientSurroundColorsWithCount", "GdipGetPointCount",
             "GdipCreatePen1", "GdipSetPenLineCap197819", "GdipSetPenLineJoin", "GdipAddPathLine", "GdipDrawPath", "GdipDeletePen",
             "DwmSetWindowAttribute", "GetSystemTimeAsFileTime", "GetSystemTimePreciseAsFileTime", "GetProcessTimes", "PeekMessageW", "Sleep", "FindFirstFileExW", "FindNextFileW", "FindClose",
             "CoInitializeEx", "CoUninitialize", "CoTaskMemFree", "SHGetKnownFolderItem", "SHGetKnownFolderPath", "SHCreateItemFromParsingName", "ShellExecuteW",
             "GetLocaleInfoEx", "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
             "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSetTimeouts", "WinHttpSendRequest", "WinHttpReceiveResponse", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle",
+            "GetModuleFileNameW", "GetCurrentProcessId", "CompareStringOrdinal", "OpenProcess", "QueryFullProcessImageNameW", "TerminateProcess", "WaitForSingleObject", "CloseHandle", "GetWindowThreadProcessId", "MessageBoxW",
+            "MoveFileExW", "DeleteFileW", "RemoveDirectoryW", "CreateFileW", "WriteFile",
+            "RegOpenKeyExW", "RegCreateKeyExW", "RegQueryValueExW", "RegSetValueExW", "RegDeleteValueW", "RegDeleteKeyW", "RegDeleteTreeW", "RegCloseKey",
+            "CoCreateInstance", "GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerQueryValueW",
         ]
         windows: Link {
             c_sources: ["assets/fonts/aorta_font.c"]
-            libs: ["user32", "gdi32", "gdiplus", "msimg32", "dwmapi", "shell32", "ole32", "kernel32", "winhttp"]
-            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:winhttp.dll", "-Wl,/DELAYLOAD:shell32.dll", "-Wl,/DELAYLOAD:ole32.dll", "-Wl,/DELAYLOAD:msimg32.dll", "-Wl,/DELAYLOAD:gdiplus.dll"]
+            // libvcruntime supplies the vcruntime helpers (memcpy, __C_specific_handler, ...)
+            // statically instead of importing VCRUNTIME140.dll, which clean Windows 10/11 lacks.
+            // It precedes Clang's implicit -lvcruntime; the UCRT stays dynamic (api-ms-win-crt-*).
+            libs: ["user32", "gdi32", "gdiplus", "msimg32", "dwmapi", "shell32", "ole32", "kernel32", "winhttp", "advapi32", "version", "libvcruntime"]
+            // Blood's ld_flags reject /DEPENDENTLOADFLAG; assets/fonts/aorta_font.c sets the same
+            // DependentLoadFlags in the load config.
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:winhttp.dll", "-Wl,/DELAYLOAD:shell32.dll", "-Wl,/DELAYLOAD:ole32.dll", "-Wl,/DELAYLOAD:msimg32.dll", "-Wl,/DELAYLOAD:gdiplus.dll", "-Wl,/DELAYLOAD:advapi32.dll", "-Wl,/DELAYLOAD:version.dll"]
         }
     }
 }
