@@ -715,7 +715,7 @@ pub fn place_window_state(h: u64, theme: Theme, collapsed: bool) -> i32 needs { 
     let size = popup_size(dpi, work_w, work_h)
     let eff = size.dpi
     let x = info[5] + (work_w - size.w) / 2
-    let y = info[6] + (work_h - size.h) / 3
+    let y = info[6] + (work_h - size.h) * 2 / 9
     let out_h = popup_height_px(collapsed, eff)
     let same_size = have_rect && wr[2] - wr[0] == size.w && wr[3] - wr[1] == out_h
     let same_pos = have_rect && wr[0] == x && wr[1] == y
@@ -728,8 +728,8 @@ pub fn place_window_state(h: u64, theme: Theme, collapsed: bool) -> i32 needs { 
     eff
 }
 
-/// Put the window on the screen that has the pointer, centred horizontally one third down the
-/// work area. Returns its effective DPI (scale * 96), not the raw monitor DPI.
+/// Put the window on the screen that has the pointer, centred horizontally at 2/9 down the
+/// vertical slack of the work area. Returns its effective DPI (scale * 96), not the raw monitor DPI.
 pub fn place_window(h: u64) -> i32 needs { Win } {
     let theme = theme_from_code(window_look_code(h))
     place_window_state(h, theme, false)

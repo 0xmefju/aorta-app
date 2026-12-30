@@ -1984,7 +1984,7 @@ fn paint_segment_setup(g: u64, l: Look, pal: Palette, glass: Glass, dy: i32, fir
     let y0 = px(l, first.y) - dy
     let total_w = px(l, last.x + last.w - first.x)
     let h = px(l, first.h)
-    let radius = px(l, 6)
+    let radius = px(l, 7)
     paint_segment_frame(g, l, pal, glass, x0, y0, total_w, h, radius)
     let inset = px(l, 2)
     (inset, std.num.max(0, radius - inset))
@@ -2046,7 +2046,7 @@ fn paint_shortcut_box(dc: u64, g: u64, l: Look, theme: Theme, pal: Palette, c: A
     let y = px(l, r.y) - dy
     let w = px(l, r.w)
     let h = px(l, r.h)
-    let radius = px(l, 6)
+    let radius = px(l, 7)
     let font = if theme != .Compact { l.main_heading } else { l.compact_label }
     if u.recording {
         round_box(g, c.base, x, y, w, h, radius)

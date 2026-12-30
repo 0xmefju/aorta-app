@@ -4,6 +4,12 @@ Flicklance is a fast keyboard launcher for Windows, written in Blood. It searche
 
 See [CHANGELOG.md](CHANGELOG.md) for version history.
 
+## Performance
+
+`blood bench` (`-O3`) on fixed synthetic 20k/200k file fixtures measures median search latency from 20.0 µs to 398.2 µs, all inside a 1.23 MiB standalone `.exe`.
+
+![Flicklance benchmarks](assets/benchmarks.svg)
+
 ## Install
 
 Run in PowerShell:

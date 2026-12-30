@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.2 - 2026-12-31
+
+### Changed
+
+- Positioned the popup higher on the screen (`2/9` down the work-area slack instead of `1/3`), matching Spotlight/Raycast placement across displays.
+- Widened the Mode, Selector and Glass segmented controls in Settings and increased pill height so labels like `Hollow Frame` have comfortable padding.
+
 ## 0.5.1 - 2026-12-31
 
 ### Changed
