@@ -9,7 +9,11 @@ pub fn load_bundled_font() -> u64 needs { Win } {
     let handle = Win.add_font_memory(data, Win.font_size(), 0, mut count)
     // AddFontMemResourceEx copies the font, so the decompressed buffer can go at once.
     Win.font_free(data)
-    if handle == 0 || count[0] == 0 { return 0 }
+    if handle == 0 { return 0 }
+    if count[0] == 0 {
+        let _ = Win.drop_font_memory(handle)
+        return 0
+    }
     handle
 }
 

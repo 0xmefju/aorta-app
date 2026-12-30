@@ -1,75 +1,158 @@
 /// Drawing. Sizes are for 96 DPI and `px` scales them.
 namespace aorta
 
-/// COLORREF for the DWM border, which stays neutral in both themes.
-pub const BORDER: u32 = 0x2F2A3A
+/// COLORREF for the Dark DWM border; set_theme_data swaps it with the mode-specific value.
+pub const BORDER: u32 = 0x3D3030
 
 // GDI+ colours are 0xAARRGGBB. Accent colours come from accent_colours; the rest stay neutral.
-pub const C_MAIN_BG: u32 = 0xFF131114
-pub const C_MAIN_SEARCH: u32 = 0xFF211C20
-const C_MAIN_SEL: u32 = 0xFF2A2429
-pub const C_MAIN_NAME: u32 = 0xFFD8D2D6
-pub const C_MAIN_NAME_SEL: u32 = 0xFFFFFFFF
-const C_MAIN_PATH: u32 = 0xFFA69EA3
-const C_MAIN_APP_PATH: u32 = 0xFF9B9399
-pub const C_MAIN_PATH_SEL: u32 = 0xFFD8CFD3
-const C_MAIN_HEADING: u32 = 0xFF9A9197
-pub const C_MAIN_QUERY: u32 = 0xFFF5F0F2
-const C_MAIN_PLACEHOLDER: u32 = 0xFF8A8594
-const C_SEARCH_ICON: u32 = 0xFFA39BA0
-pub const C_COMPACT_BG: u32 = 0xFF151316
-const C_COMPACT_RULE: u32 = 0xFF2F292E
-const C_COMPACT_NAME: u32 = 0xFF9E969B
-pub const C_COMPACT_NAME_SEL: u32 = 0xFFFAF7F8
-const C_COMPACT_META: u32 = 0xFF9B9298
-pub const C_COMPACT_META_SEL: u32 = 0xFFC9C1C5
-pub const C_COMPACT_QUERY: u32 = 0xFFF5F0F1
-const C_COMPACT_PLACEHOLDER: u32 = 0xFF6F686D
-const C_FOOTER: u32 = 0xFFA39BA0
-const C_KEY_BG: u32 = 0xFF242024
-pub const C_KEY_FG: u32 = 0xFFE6E0E3
-pub const C_COMPACT_KEY_FG: u32 = 0xFFE8E2E5
-const C_EMPTY: u32 = 0xFF9A9197
-const C_ST_OPT_BG: u32 = 0xFF1B171B
-const C_ST_BORDER: u32 = 0xFF4A4046
-const C_ST_BORDER_COMPACT: u32 = 0xFF443B40
-const C_ST_SEL_BG: u32 = 0xFF2A2429
-const C_ST_SEL_BG_COMPACT: u32 = 0xFF1E181B
-const C_ST_LABEL: u32 = 0xFF9A9197
-const C_ST_LABEL_COMPACT: u32 = 0xFFA69EA3
-pub const C_ST_OPT_INK: u32 = 0xFFC9C1C6
-pub const C_ST_OPT_INK_COMPACT: u32 = 0xFF9E969B
-pub const C_ST_OPT_SEL_INK: u32 = 0xFFFFFFFF
-pub const C_ST_OPT_SEL_INK_COMPACT: u32 = 0xFFFAF7F8
-const C_ST_RADIO: u32 = 0xFF756A70
-const C_ST_BACK: u32 = 0xFFC8C0C5
-const C_ST_BACK_COMPACT: u32 = 0xFFB5ACB0
-pub const C_ST_TITLE: u32 = 0xFFF5F0F2
-pub const C_ST_TITLE_COMPACT: u32 = 0xFFF5F0F1
-pub const C_ST_RING: u32 = 0xFFF5F0F2
-const C_LOGO_BAR: u32 = 0xFFFFFFFF
-// Scrollbar: neutral light thumb at low opacity, brighter on hover, accent while dragging.
+// Backward-compatible Dark solid constants; painting uses the mode-aware Palette below.
+pub const C_MAIN_BG: u32 = 0xFF0E0E12
+pub const C_MAIN_SEARCH: u32 = 0xFF16161C
+pub const C_MAIN_SEL: u32 = 0xFF1D1D26
+pub const C_MAIN_NAME: u32 = 0xFFC2C2D2
+pub const C_MAIN_NAME_SEL: u32 = 0xFFF8F8FC
+pub const C_MAIN_PATH_SEL: u32 = 0xFFD8D8E6
+pub const C_MAIN_QUERY: u32 = 0xFFF8F8FC
+pub const C_KEY_FG: u32 = 0xFFE8E8F2
+pub const C_COMPACT_BG: u32 = 0xFF0E0E12
+pub const C_COMPACT_QUERY: u32 = 0xFFF8F8FC
+pub const C_COMPACT_KEY_FG: u32 = 0xFFE8E8F2
+pub const C_ST_OPT_SEL_INK: u32 = 0xFFF8F8FC
+pub const C_ST_OPT_SEL_INK_COMPACT: u32 = 0xFFF8F8FC
+pub const C_ST_TITLE: u32 = 0xFFF8F8FC
+pub const C_ST_TITLE_COMPACT: u32 = 0xFFF8F8FC
+pub const G_TEXT: u32 = 0xFFFFFFFF
+pub const G_PATH_SEL: u32 = 0xFFFFFFFF
+pub const G_DIM: u32 = 0xFFE2E2EE
+pub const G_PLACEHOLDER: u32 = 0xFFE2E2EE
+pub const G_PANEL_SEARCH: u32 = 0x1AFFFFFF
+pub const G_PANEL_CARD: u32 = 0x1AFFFFFF
+pub const G_PANEL_SEL: u32 = 0x1AFFFFFF
+pub const G_PANEL_KEY: u32 = 0x1AFFFFFF
+pub const G_RULE: u32 = 0x24FFFFFF
 pub const C_SCROLL_THUMB: u32 = 0x40FFFFFF
 pub const C_SCROLL_THUMB_HOVER: u32 = 0x73FFFFFF
 pub const C_SCROLL_TRACK: u32 = 0x0FFFFFFF
 
-// Liquid glass palette: translucent white panels over the glass, lifted dim text so every
-// colour stays legible over white, black and colourful desktops, and a faint white rim.
-pub const G_PANEL_SEARCH: u32 = 0x1AFFFFFF
-pub const G_PANEL_CARD: u32 = 0x17FFFFFF
-pub const G_PANEL_SEL: u32 = 0x1CFFFFFF
-pub const G_PANEL_KEY: u32 = 0x1CFFFFFF
-const G_RIM_TOP: u32 = 0x5CFFFFFF
-const G_RIM_BOTTOM: u32 = 0x14FFFFFF
-/// Flat even hairline for Frosted panels, which have no raised top rim.
-const G_FROST_RIM: u32 = 0x1FFFFFFF
-pub const G_RULE: u32 = 0x24FFFFFF
-const G_CARD_DISC: u32 = 0x1AFFFFFF
-const G_RADIO_OFF: u32 = 0xB3FFFFFF
-pub const G_TEXT: u32 = 0xFFFFFFFF
-pub const G_PATH_SEL: u32 = 0xFFF0ECEF
-pub const G_DIM: u32 = 0xFFE4E0E4
-pub const G_PLACEHOLDER: u32 = 0xFFE4E0E4
+/// Mode-aware palette fields for every painted surface.
+@derive(Copy)
+pub struct Palette {
+    mode: Mode,
+    bg: u32,
+    search: u32,
+    sel: u32,
+    rule: u32,
+    border: u32,
+    name: u32,
+    name_sel: u32,
+    path: u32,
+    path_sel: u32,
+    heading: u32,
+    query: u32,
+    placeholder: u32,
+    key_bg: u32,
+    key_fg: u32,
+    logo_back: u32,
+    search_icon: u32,
+    footer: u32,
+    empty: u32,
+    st_opt_bg: u32,
+    st_border: u32,
+    st_sel_bg: u32,
+    st_label: u32,
+    st_opt_ink: u32,
+    st_opt_sel_ink: u32,
+    st_radio: u32,
+    st_back: u32,
+    st_title: u32,
+    st_ring: u32,
+    panel_search: u32,
+    panel_card: u32,
+    panel_sel: u32,
+    panel_key: u32,
+    rim_top: u32,
+    rim_bottom: u32,
+    frost_rim: u32,
+    g_rule: u32,
+    card_disc: u32,
+    radio_off: u32,
+    g_text: u32,
+    g_path_sel: u32,
+    g_dim: u32,
+    g_placeholder: u32,
+    scroll_thumb: u32,
+    scroll_thumb_hover: u32,
+    scroll_track: u32,
+    scroll_ink: u32,
+    glass_bg: u32,
+}
+
+fn palette_base(mode: Mode, glass_on: bool) -> Palette {
+    let dark = mode == .Dark
+    let bg = if dark { 0xFF0E0E12 } else { 0xFFF8F8F5 }
+    let search = if dark { 0xFF16161C } else { 0xFFFFFFFF }
+    let sel = if dark { 0xFF1D1D26 } else { 0xFFECECE6 }
+    let rule = if dark { 0xFF22222B } else { 0xFFE4E4DE }
+    let border = if dark { 0xFF30303D } else { 0xFFD4D4CC }
+    let name = if dark { 0xFFC2C2D2 } else { 0xFF4D4D49 }
+    let name_sel = if dark { 0xFFF8F8FC } else { 0xFF111111 }
+    let path = if dark { 0xFF828298 } else { 0xFF5E5E58 }
+    let path_sel = if dark { 0xFFD8D8E6 } else { 0xFF2D2D2A }
+    let heading = if dark { 0xFF828298 } else { 0xFF595953 }
+    let query = if dark { 0xFFF8F8FC } else { 0xFF111111 }
+    let placeholder = if dark { 0xFF6E6E82 } else { 0xFF8C8C85 }
+    let key_bg = if dark { 0xFF1C1C24 } else { 0xFFECECE6 }
+    let key_fg = if dark { 0xFFE8E8F2 } else { 0xFF1C1C19 }
+    let logo_back = if dark { 0x73F8F8FC } else { 0x61111111 }
+    let scroll_thumb = if dark { 0x40FFFFFF } else { 0x40000000 }
+    let scroll_thumb_hover = if dark { 0x73FFFFFF } else { 0x73000000 }
+    let scroll_track = if dark { 0x0FFFFFFF } else { 0x0F000000 }
+    let scroll_ink = if dark { 0xFFFFFF } else { 0x000000 }
+    let panel_search = if dark { 0x1AFFFFFF } else { 0x94FFFFFF }
+    let panel_card = if dark { 0x1AFFFFFF } else { 0x78FFFFFF }
+    let panel_sel = if dark { 0x1AFFFFFF } else { 0x8AFFFFFF }
+    let panel_key = if dark { 0x1AFFFFFF } else { 0x80FFFFFF }
+    let g_text = if dark { 0xFFFFFFFF } else { 0xFF111111 }
+    let g_path_sel = if dark { 0xFFFFFFFF } else { 0xFF111111 }
+    let g_dim = if dark { 0xFFE2E2EE } else { 0xFF444440 }
+    let g_placeholder = if dark { 0xFFE2E2EE } else { 0xFF444440 }
+    let glass_bg = if dark { 0xFF17171D } else { 0xFFF4F4EF }
+    Palette {
+        mode,
+        bg, search, sel, rule, border, name, name_sel, path, path_sel, heading, query,
+        placeholder, key_bg, key_fg, logo_back,
+        search_icon: if dark { 0xFF7C7C90 } else { 0xFF7A7A73 },
+        footer: if dark { 0xFF8A8A9C } else { 0xFF62625C },
+        empty: if dark { 0xFF828298 } else { 0xFF595953 },
+        st_opt_bg: if dark { 0xFF14141B } else { 0xFFF2F2EE },
+        st_border: border,
+        st_sel_bg: sel,
+        st_label: heading,
+        st_opt_ink: name,
+        st_opt_sel_ink: name_sel,
+        st_radio: if dark { 0xFF5C5C70 } else { 0xFFA8A8A0 },
+        st_back: path_sel,
+        st_title: if dark { 0xFFF8F8FC } else { 0xFF111111 },
+        st_ring: if dark { 0xFFF8F8FC } else { 0xFF111111 },
+        panel_search, panel_card, panel_sel, panel_key,
+        rim_top: if dark { 0x5CFFFFFF } else { 0x2E000000 },
+        rim_bottom: if dark { 0x14FFFFFF } else { 0x14000000 },
+        frost_rim: if dark { 0x1FFFFFFF } else { 0x1F000000 },
+        g_rule: if dark { 0x24FFFFFF } else { 0x1F000000 },
+        card_disc: if dark { 0x1AFFFFFF } else { 0x1A000000 },
+        radio_off: if dark { 0xB3FFFFFF } else { 0x66000000 },
+        g_text, g_path_sel, g_dim, g_placeholder,
+        scroll_thumb,
+        scroll_thumb_hover,
+        scroll_track,
+        scroll_ink,
+        glass_bg,
+    }
+}
+
+pub fn solid_palette(mode: Mode) -> Palette { palette_base(mode, false) }
+pub fn glass_palette(mode: Mode) -> Palette { palette_base(mode, true) }
+pub fn palette(mode: Mode, glass: Glass) -> Palette { palette_base(mode, glass != .Off) }
 
 const LEFT: u32 = 0x8824
 const CENTRE: u32 = 0x8825
@@ -94,58 +177,47 @@ pub fn mix_argb(a: u32, b: u32, t: f64) -> u32 {
     (mix_channel(a, b, 24, k) << 24) | (mix_channel(a, b, 16, k) << 16) | (mix_channel(a, b, 8, k) << 8) | mix_channel(a, b, 0, k)
 }
 
-pub fn theme_background(theme: Theme) -> u32 {
+pub fn theme_background(theme: Theme, mode: Mode) -> u32 {
+    let _ = theme
+    if mode == .Dark { C_MAIN_BG } else { 0xFFF8F8F5 }
+}
+
+fn edit_background(theme: Theme, mode: Mode, glass: Glass) -> u32 {
+    let p = palette(mode, glass)
+    if glass != .Off { return p.glass_bg }
     match theme {
-        .Main => C_MAIN_BG,
-        .Compact => C_COMPACT_BG,
+        .Compact | .SplitDeck | .Pill => p.bg,
+        _ => p.search,
     }
 }
 
-fn edit_background(theme: Theme, glass: Glass) -> u32 {
-    if glass != .Off {
-        0xFF17171A
-    } else {
-        match theme {
-            .Main => C_MAIN_SEARCH,
-            .Compact => C_COMPACT_BG,
-        }
-    }
-}
-
-fn edit_ink(theme: Theme, glass: Glass) -> u32 {
-    if glass != .Off {
-        0xFFFFFFFF
-    } else {
-        match theme {
-            .Main => C_MAIN_QUERY,
-            .Compact => C_COMPACT_QUERY,
-        }
-    }
+fn edit_ink(theme: Theme, mode: Mode, glass: Glass) -> u32 {
+    let _ = theme
+    let p = palette(mode, glass)
+    if glass != .Off { p.g_text } else { p.query }
 }
 
 /// Text and background for the search edit control, both as COLORREF.
-pub fn edit_colours(theme: Theme, glass: Glass) -> (u32, u32) {
-    (cref(edit_ink(theme, glass)), cref(edit_background(theme, glass)))
+pub fn edit_colours(theme: Theme, mode: Mode, glass: Glass) -> (u32, u32) {
+    (cref(edit_ink(theme, mode, glass)), cref(edit_background(theme, mode, glass)))
 }
 
-fn placeholder_colour(theme: Theme, glass: Glass) -> u32 {
-    if glass != .Off { return G_PLACEHOLDER }
-    match theme {
-        .Main => C_MAIN_PLACEHOLDER,
-        .Compact => C_COMPACT_PLACEHOLDER,
-    }
+fn placeholder_colour(theme: Theme, mode: Mode, glass: Glass) -> u32 {
+    let _ = theme
+    let p = palette(mode, glass)
+    if glass != .Off { p.g_placeholder } else { p.placeholder }
 }
 
 /// Share of the accent mixed into the search field background for a selection.
 pub const SELECTION_PERCENT: u32 = 35
 /// Lower share on glass so the tint stays legible over bright backdrops.
-pub const GLASS_SELECTION_PERCENT: u32 = 25
+pub const GLASS_SELECTION_PERCENT: u32 = 15
 
 /// Selection background as GDI+ ARGB: the current accent blended over the actual search field
 /// background, so it reads as the accent at partial opacity. Selected text keeps the normal ink.
-pub fn selection_colour(theme: Theme, accent: Accent) -> u32 {
-    let bg = edit_background(theme, .Off)
-    let fg = accent_colours(accent).base
+pub fn selection_colour(theme: Theme, mode: Mode, accent: Accent) -> u32 {
+    let bg = edit_background(theme, mode, .Off)
+    let fg = accent_colours(accent, mode).base
     blend_argb(bg, fg, SELECTION_PERCENT.to_f64() / 100.0)
 }
 
@@ -179,8 +251,8 @@ fn pxf(l: Look, v: f32) -> f32 { v * l.dpi.to_f32() / 96.0 }
 
 fn input_font(l: Look, theme: Theme) -> u64 {
     match theme {
-        .Main => l.input_main,
         .Compact => l.input_compact,
+        _ => l.input_main,
     }
 }
 
@@ -266,8 +338,8 @@ pub fn drop_look(l: Look) needs { Win } {
     }
 }
 
-fn gdiplus_prop() -> [u16; 13] {
-    [65, 111, 114, 116, 97, 71, 100, 105, 112, 108, 117, 115, 0]
+fn gdiplus_prop() -> [u16; 18] {
+    [70, 108, 105, 99, 107, 108, 97, 110, 99, 101, 71, 100, 105, 112, 108, 117, 115, 0]
 }
 
 /// Start GDI+ once per process, tracked on the launcher window so hidden runs pay nothing.
@@ -284,11 +356,11 @@ pub fn ensure_gdiplus(h: u64) needs { Win } {
 
 fn edit_margins(dpi: i32, theme: Theme) -> (i32, i32) {
     match theme {
-        .Main => (scaled_px(MAIN_MARGIN_LEFT, dpi), scaled_px(MAIN_MARGIN_RIGHT, dpi)),
         .Compact => {
             let m = scaled_px(COMPACT_MARGIN, dpi)
             (m, m)
         }
+        _ => (scaled_px(MAIN_MARGIN_LEFT, dpi), scaled_px(MAIN_MARGIN_RIGHT, dpi)),
     }
 }
 
@@ -307,14 +379,24 @@ pub fn edit_box(edit: u64, l: Look, theme: Theme) -> (i32, i32, i32, i32) needs 
     let leading = if tm[3] > 0 { tm[3] } else { 0 }
     let margins = edit_margins(l.dpi, theme)
     let text = match theme {
-        .Main => {
-            let field_top = px(l, 12)
-            let field_h = px(l, 54)
-            (px(l, 60), field_top + (field_h - h - leading) / 2, px(l, 600), h)
-        }
         .Compact => {
             let field_h = px(l, 58)
             (px(l, 32), (field_h - h - leading) / 2, px(l, 656), h)
+        }
+        .SplitDeck => {
+            let field_top = px(l, search_field_top(theme))
+            let field_h = px(l, search_field_height())
+            (px(l, 60), field_top + (field_h - h - leading) / 2, px(l, 592), h)
+        }
+        .Pill => {
+            let field_top = px(l, search_field_top(theme))
+            let field_h = px(l, search_field_height())
+            (px(l, 68), field_top + (field_h - h - leading) / 2, px(l, 512), h)
+        }
+        _ => {
+            let field_top = px(l, search_field_top(theme))
+            let field_h = px(l, search_field_height())
+            (px(l, 60), field_top + (field_h - h - leading) / 2, px(l, 592), h)
         }
     }
     (text.0 - margins.0, text.1, text.2 + margins.0 + margins.1, text.3)
@@ -350,20 +432,9 @@ fn measure_slice(dc: u64, font: u64, units: [u16], n: u64) -> i32 needs { Win } 
 }
 
 fn caret_path(g: u64, x: f32, y: f32, w: f32, h: f32, radius: f32) -> u64 needs { Win } {
-    let path: [u64; 1] = [0]
-    let _ = Win.plus_path(0, mut path)
+    let _ = g
     let r = std.f32.min(std.f32.max(radius, 0.0), std.f32.min(w, h) / 2.0)
-    let d = r * 2.0
-    let left = x
-    let top = y
-    let right = x + w - d
-    let bottom = y + h - d
-    let _ = Win.plus_arc(path[0], left, top, d, d, 180.0, 90.0)
-    let _ = Win.plus_arc(path[0], right, top, d, d, 270.0, 90.0)
-    let _ = Win.plus_arc(path[0], right, bottom, d, d, 0.0, 90.0)
-    let _ = Win.plus_arc(path[0], left, bottom, d, d, 90.0, 90.0)
-    let _ = Win.plus_close(path[0])
-    path[0]
+    rounded_path(x, y, w, h, r)
 }
 
 /// Soft accent halo behind the caret, fading to zero at the edit's edges.
@@ -417,7 +488,7 @@ fn draw_caret_bar(g: u64, accent_argb: u32, cx: f32, edit_h: f32, dpi: i32) need
 
 /// Draw the static edit layer (field background or glass backdrop, then the selection tint)
 /// into `dc` and return which glass mode it actually painted with.
-fn paint_edit_base(dc: u64, edit: u64, theme: Theme, accent: Accent, glass_wanted: Glass, w: i32, h: i32,
+fn paint_edit_base(dc: u64, edit: u64, theme: Theme, mode: Mode, accent: Accent, glass_wanted: Glass, w: i32, h: i32,
     font: u64, units: [u16], len: u64, start: u64, end: u64, origin: i32, margin: i32, view_right: i32) -> Glass needs { Win } {
     let backdrop: Option<Glass> = if glass_wanted != .Off {
         glass_edit_backdrop(Win.parent(edit), theme, w, h, dc)
@@ -425,10 +496,10 @@ fn paint_edit_base(dc: u64, edit: u64, theme: Theme, accent: Accent, glass_wante
         .None
     }
     let glass: Glass = if backdrop is .Some(g) {
-        if theme == .Main { fill_alpha(dc, G_PANEL_SEARCH, 0, 0, w, h) }
+        if theme == .Standard { fill_alpha(dc, palette(mode, g).panel_search, 0, 0, w, h) }
         g
     } else {
-        fill(dc, edit_background(theme, .Off), 0, 0, w, h)
+        fill(dc, edit_background(theme, mode, .Off), 0, 0, w, h)
         .Off
     }
     if len > 0 && start < end && font != 0 {
@@ -439,9 +510,9 @@ fn paint_edit_base(dc: u64, edit: u64, theme: Theme, accent: Accent, glass_wante
         if sx1 > sx0 {
             if glass != .Off {
                 let tint = (GLASS_SELECTION_PERCENT * 255 / 100) << 24
-                fill_alpha(dc, tint | (accent_colours(accent).base & 0x00FFFFFF), sx0, 0, sx1, h)
+                fill_alpha(dc, tint | (accent_colours(accent, mode).base & 0x00FFFFFF), sx0, 0, sx1, h)
             } else {
-                fill(dc, selection_colour(theme, accent), sx0, 0, sx1, h)
+                fill(dc, selection_colour(theme, mode, accent), sx0, 0, sx1, h)
             }
         }
     }
@@ -455,8 +526,8 @@ fn paint_edit_base(dc: u64, edit: u64, theme: Theme, accent: Accent, glass_wante
 /// stay cached so a caret tick redraws just its small strip.
 pub fn paint_edit(edit: u64, dc: u64, left: i32, top: i32, right: i32, bottom: i32) needs { Win } {
     let owner = Win.parent(edit)
-    let h = if owner != 0 { owner } else { edit }
-    ensure_gdiplus(h)
+    let h0 = if owner != 0 { owner } else { edit }
+    ensure_gdiplus(h0)
     let client: [i32; 4] = [0, 0, 0, 0]
     let _ = Win.client_rect(edit, mut client)
     let w = client[2] - client[0]
@@ -464,26 +535,36 @@ pub fn paint_edit(edit: u64, dc: u64, left: i32, top: i32, right: i32, bottom: i
     if w <= 0 || h <= 0 { return }
     let code = window_look_code(Win.parent(edit))
     let theme = theme_from_code(code)
+    let mode = mode_from_code(code)
     let accent = accent_from_code(code)
     let glass_wanted = glass_from_code(code)
     let font = Win.send(edit, 0x31, 0, 0).to_u64()
-    let len = Win.send(edit, 0x0E, 0, 0).to_u64()
-    let buf: Vec<u16> = Vec.filled<u16>(len + 1, 0)
+    let raw_len = Win.send(edit, 0x0E, 0, 0).to_u64()
+    let len = std.num.min(raw_len, 512u64)
+    let buf: [u16; 513] = [0; 513]
     if len > 0 {
-        let slice = buf.items.slice_mut(0, len + 1)
-        let _ = Win.read_text(edit, 0x0D, len + 1, mut slice)
+        let _ = Win.read_text(edit, 0x0D, len + 1, mut buf)
     }
-    let hash = hash_units(buf.view_of(), len)
+    let hash = hash_units(buf[0..len], len)
     let sel = Win.send(edit, 0xB0, 0, 0)
     let start = std.num.min((sel & 0xFFFF).to_u64(), len)
     let end = std.num.min(((sel >> 16) & 0xFFFF).to_u64(), len)
     let _ = Win.hide_caret(edit)
     let now = std.perf.now_ns()
-    let frame = caret_sync(edit, now)
+    let loaded = caret_state_load(edit)
+    let raw = loaded.0
+    let s = loaded.1
+    let frame = if raw != 0 { caret_sync_state(edit, mut s, now) } else { caret_sync(edit, now) }
     let margins = edit_margins(frame.dpi, theme)
     let margin = margins.0
     let view_right = if w > margins.1 { w - margins.1 } else { w }
     let origin = if len > 0 { signed16(Win.send(edit, 0xD6, 0, 0)) } else { margin }
+    let ghost = if frame.focused && !s.composing && len > 0 && start == end && end == len {
+        ghost_text_of(s.ghost)
+    } else {
+        ""
+    }
+    let ghost_sig = ghost_signature_of(s.ghost)
 
     let mut_x0 = std.num.max(0, std.num.min(w, left))
     let mut_y0 = std.num.max(0, std.num.min(h, top))
@@ -496,47 +577,95 @@ pub fn paint_edit(edit: u64, dc: u64, left: i32, top: i32, right: i32, bottom: i
         mut_y1 = h
     }
 
-    let base = caret_base_buffers(edit, w, h)
-    let base_dc = base.0
+    if raw != 0 {
+        if s.base_dc != 0 && (s.base_w != w || s.base_h != h) {
+            free_buf(s.base_dc, s.base_bmp, s.base_old)
+            s.base_dc = 0
+            s.base_bmp = 0
+            s.base_old = 0
+            s.base_w = 0
+            s.base_h = 0
+            s.base_valid = false
+        }
+        if s.base_dc == 0 {
+            let fresh = alloc_buf(w, h)
+            s.base_dc = fresh.0
+            s.base_bmp = fresh.1
+            s.base_old = fresh.2
+            s.base_w = w
+            s.base_h = h
+            s.base_valid = false
+        }
+    }
+    let base_dc = s.base_dc
     let have_base = base_dc != 0
-    let base_ok = have_base && caret_base_matches(edit, w, h, code, frame.dpi, font, len, hash, start, end, origin)
+    let base_ok = have_base && s.base_valid && s.base_w == w && s.base_h == h && s.base_code == code && s.base_dpi == frame.dpi &&
+        s.base_font == font && s.base_len == len && s.base_hash == hash &&
+        s.base_sel_start == start && s.base_sel_end == end && s.base_origin == origin
     let actual_glass: Glass = if base_ok {
-        caret_base_glass(edit)
+        glass_at(s.base_glass.to_u64())
     } else if have_base {
-        let glass = paint_edit_base(base_dc, edit, theme, accent, glass_wanted, w, h, font, buf[0..len], len, start, end, origin, margin, view_right)
-        caret_base_store(edit, w, h, code, frame.dpi, font, len, hash, start, end, origin, glass)
+        let glass = paint_edit_base(base_dc, edit, theme, mode, accent, glass_wanted, w, h, font, buf[0..len], len, start, end, origin, margin, view_right)
+        s.base_valid = true
+        s.base_glass = glass_index(glass).to_i32()
+        s.base_w = w
+        s.base_h = h
+        s.base_code = code
+        s.base_dpi = frame.dpi
+        s.base_font = font
+        s.base_len = len
+        s.base_hash = hash
+        s.base_sel_start = start
+        s.base_sel_end = end
+        s.base_origin = origin
         glass
     } else {
         .Off
     }
 
-    let accent_argb = accent_colours(accent).base
+    let accent_argb = accent_colours(accent, mode).base
     let level = glow_level(now.to_f64() / 1000000.0)
     let scale = frame.dpi.to_f32() / 96.0
     let glow_r = glow_radius(level).to_f32() * scale
     let glow_a = ((glow_alpha(level) * 255.0 + 0.5).to_u32() & 0xFF)
     let cx = frame.x.to_f32() + 0.5
 
-    let back = caret_buffer(edit, w, h)
-    let cached = back.0 != 0
-    let mem = if cached { back.0 } else { Win.memory_dc(dc) }
-    let page = if cached { back.1 } else { Win.bitmap(dc, w, h) }
+    if raw != 0 {
+        if s.buf_dc != 0 && (s.buf_w != w || s.buf_h != h) {
+            free_buf(s.buf_dc, s.buf_bmp, s.buf_old)
+            s.buf_dc = 0
+            s.buf_bmp = 0
+            s.buf_old = 0
+            s.buf_w = 0
+            s.buf_h = 0
+        }
+        if s.buf_dc == 0 {
+            let fresh = alloc_buf(w, h)
+            s.buf_dc = fresh.0
+            s.buf_bmp = fresh.1
+            s.buf_old = fresh.2
+            s.buf_w = w
+            s.buf_h = h
+        }
+    }
+    let cached = raw != 0 && s.buf_dc != 0
+    let mem = if cached { s.buf_dc } else { Win.memory_dc(dc) }
+    let page = if cached { s.buf_bmp } else { Win.bitmap(dc, w, h) }
     let old = if cached { 0 } else { Win.select(mem, page) }
     let _ = Win.back_mode(mem, 1)
     let actual_glass = if have_base {
         let _ = Win.blit(mem, mut_x0, mut_y0, mut_x1 - mut_x0, mut_y1 - mut_y0, base_dc, mut_x0, mut_y0, 0x00CC0020)
         actual_glass
     } else {
-        paint_edit_base(mem, edit, theme, accent, glass_wanted, w, h, font, buf[0..len], len, start, end, origin, margin, view_right)
+        paint_edit_base(mem, edit, theme, mode, accent, glass_wanted, w, h, font, buf[0..len], len, start, end, origin, margin, view_right)
     }
-    if frame.focused && frame.animated {
-        let g: [u64; 1] = [0]
-        let _ = Win.plus_from_dc(mem, mut g)
-        if g[0] != 0 {
-            let _ = Win.plus_smooth(g[0], 4)
-            draw_caret_glow(g[0], accent_argb, cx, h.to_f32(), frame.dpi, level)
-            let _ = Win.plus_delete(g[0])
-        }
+    let caret_g: [u64; 1] = [0]
+    if frame.focused {
+        let _ = Win.plus_from_dc(mem, mut caret_g)
+        if caret_g[0] != 0 { let _ = Win.plus_smooth(caret_g[0], 4) }
+    }
+    if frame.focused && frame.animated && caret_g[0] != 0 {
+        draw_caret_glow(caret_g[0], accent_argb, cx, h.to_f32(), frame.dpi, level)
     }
     if font != 0 {
         let saved = Win.save_dc(mem)
@@ -546,33 +675,61 @@ pub fn paint_edit(edit: u64, dc: u64, left: i32, top: i32, right: i32, bottom: i
         }
         let _ = Win.select(mem, font)
         if len > 0 {
-            let _ = Win.text_colour(mem, cref(edit_ink(theme, actual_glass)))
+            let _ = Win.text_colour(mem, cref(edit_ink(theme, mode, actual_glass)))
             let r: [i32; 4] = [origin, 0, w, h]
             let _ = Win.draw_text(mem, buf[0..len], len.to_i32(), mut r, 0x820)
+            if !ghost.is_empty() {
+                let gx = origin + measure_units(mem, font, buf[0..len], len)
+                if gx < view_right {
+                    let units = std.utf16.utf8_to_utf16(ghost)
+                    if !units.is_empty() {
+                        let _ = Win.text_colour(mem, cref(placeholder_colour(theme, mode, actual_glass)))
+                        let gr: [i32; 4] = [gx, 0, w, h]
+                        let _ = Win.draw_text(mem, units, units.len().to_i32(), mut gr, 0x820)
+                    }
+                }
+            }
         } else {
-            let _ = Win.text_colour(mem, cref(placeholder_colour(theme, actual_glass)))
+            let _ = Win.text_colour(mem, cref(placeholder_colour(theme, mode, actual_glass)))
             let r: [i32; 4] = [margin, 0, view_right, h]
             let _ = Win.draw_text(mem, wide("Search apps and files"), -1, mut r, TOP_LEFT)
         }
         if saved != 0 { let _ = Win.restore_dc(mem, saved) }
     }
-    if frame.focused {
-        let g: [u64; 1] = [0]
-        let _ = Win.plus_from_dc(mem, mut g)
-        if g[0] != 0 {
-            let _ = Win.plus_smooth(g[0], 4)
-            draw_caret_bar(g[0], accent_argb, cx, h.to_f32(), frame.dpi)
-            let _ = Win.plus_delete(g[0])
-        }
+    if frame.focused && caret_g[0] != 0 {
+        draw_caret_bar(caret_g[0], accent_argb, cx, h.to_f32(), frame.dpi)
     }
+    if caret_g[0] != 0 { let _ = Win.plus_delete(caret_g[0]) }
     let _ = Win.blit(dc, mut_x0, mut_y0, mut_x1 - mut_x0, mut_y1 - mut_y0, mem, mut_x0, mut_y0, 0x00CC0020)
     if !cached {
         let _ = Win.select(mem, old)
         let _ = Win.delete_object(page)
         let _ = Win.delete_dc(mem)
     }
-    caret_drawn_store(edit, frame.focused, frame.animated, cx, glow_r, glow_a, frame.dpi)
-    caret_msg_store(edit, w, h, code, frame.dpi, font, len, hash, start, end, origin, frame.focused, frame.pos_x)
+    if raw != 0 {
+        s.drawn_valid = true
+        s.drawn_focused = frame.focused
+        s.drawn_animated = frame.animated
+        s.drawn_x = cx
+        s.drawn_radius = glow_r
+        s.drawn_alpha = glow_a
+        s.drawn_dpi = frame.dpi
+        s.msg_valid = true
+        s.msg_w = w
+        s.msg_h = h
+        s.msg_code = code
+        s.msg_dpi = frame.dpi
+        s.msg_font = font
+        s.msg_len = len
+        s.msg_hash = hash
+        s.msg_ghost = ghost_sig
+        s.msg_sel_start = start
+        s.msg_sel_end = end
+        s.msg_origin = origin
+        s.msg_focused = frame.focused
+        s.msg_caret_x = frame.pos_x
+        caret_state_store(raw, s)
+    }
 }
 
 const TEXT_UNITS: u64 = 512
@@ -649,6 +806,29 @@ fn fill(dc: u64, argb: u32, x: i32, y: i32, right: i32, bottom: i32) needs { Win
     let _ = Win.fill(dc, [x, y, right, bottom], Win.stock(18))
 }
 
+/// Build one rounded-rectangle path: four corner arcs (or straight edges when radius is zero).
+fn rounded_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> u64 needs { Win } {
+    let path: [u64; 1] = [0]
+    let _ = Win.plus_path(0, mut path)
+    if path[0] == 0 { return 0 }
+    if r <= 0.0 {
+        let _ = Win.plus_line(path[0], x, y, x + w, y)
+        let _ = Win.plus_line(path[0], x + w, y, x + w, y + h)
+        let _ = Win.plus_line(path[0], x + w, y + h, x, y + h)
+        let _ = Win.plus_line(path[0], x, y + h, x, y)
+    } else {
+        let d = r * 2.0
+        let right = x + w - d
+        let bottom = y + h - d
+        let _ = Win.plus_arc(path[0], x, y, d, d, 180.0, 90.0)
+        let _ = Win.plus_arc(path[0], right, y, d, d, 270.0, 90.0)
+        let _ = Win.plus_arc(path[0], right, bottom, d, d, 0.0, 90.0)
+        let _ = Win.plus_arc(path[0], x, bottom, d, d, 90.0, 90.0)
+        let _ = Win.plus_close(path[0])
+    }
+    path[0]
+}
+
 fn round_box(g: u64, argb: u32, x: i32, y: i32, w: i32, h: i32, radius: i32) needs { Win } {
     if w <= 0 || h <= 0 { return }
     let brush: [u64; 1] = [0]
@@ -657,28 +837,24 @@ fn round_box(g: u64, argb: u32, x: i32, y: i32, w: i32, h: i32, radius: i32) nee
     if r <= 0 {
         let _ = Win.plus_rect(g, brush[0], x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32())
     } else {
-        let path: [u64; 1] = [0]
-        let _ = Win.plus_path(0, mut path)
-        let d = (r * 2).to_f32()
-        let left = x.to_f32()
-        let top = y.to_f32()
-        let right = (x + w).to_f32() - d
-        let bottom = (y + h).to_f32() - d
-        let _ = Win.plus_arc(path[0], left, top, d, d, 180.0, 90.0)
-        let _ = Win.plus_arc(path[0], right, top, d, d, 270.0, 90.0)
-        let _ = Win.plus_arc(path[0], right, bottom, d, d, 0.0, 90.0)
-        let _ = Win.plus_arc(path[0], left, bottom, d, d, 90.0, 90.0)
-        let _ = Win.plus_close(path[0])
-        let _ = Win.plus_fill(g, brush[0], path[0])
-        let _ = Win.plus_drop_path(path[0])
+        let path = rounded_path(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), r.to_f32())
+        if path != 0 {
+            let _ = Win.plus_fill(g, brush[0], path)
+            let _ = Win.plus_drop_path(path)
+        }
     }
     let _ = Win.plus_drop_brush(brush[0])
 }
 
 /// A stroked rounded-rectangle outline kept inside the given bounds: the faint rim of a glass panel.
 fn round_outline(g: u64, argb: u32, x: i32, y: i32, w: i32, h: i32, radius: i32, thickness: i32) needs { Win } {
-    if w <= 0 || h <= 0 || thickness <= 0 { return }
-    let t = thickness.to_f32()
+    round_outline_f(g, argb, x, y, w, h, radius, thickness.to_f32())
+}
+
+/// Fractional-width rounded outline for crisp 1.5px selector frames and hairline borders.
+fn round_outline_f(g: u64, argb: u32, x: i32, y: i32, w: i32, h: i32, radius: i32, thickness: f32) needs { Win } {
+    if w <= 0 || h <= 0 || thickness <= 0.0 { return }
+    let t = thickness
     let inset = t / 2.0
     let left = x.to_f32() + inset
     let top = y.to_f32() + inset
@@ -690,25 +866,13 @@ fn round_outline(g: u64, argb: u32, x: i32, y: i32, w: i32, h: i32, radius: i32,
     let r = if raw_r < 0.0 { 0.0 } else if raw_r > max_r { max_r } else { raw_r }
     let pen = make_pen(argb, t)
     if pen == 0 { return }
-    let path: [u64; 1] = [0]
-    let _ = Win.plus_path(0, mut path)
-    if r <= 0.0 {
-        let _ = Win.plus_line(path[0], left, top, left + ww, top)
-        let _ = Win.plus_line(path[0], left + ww, top, left + ww, top + hh)
-        let _ = Win.plus_line(path[0], left + ww, top + hh, left, top + hh)
-        let _ = Win.plus_line(path[0], left, top + hh, left, top)
-    } else {
-        let d = r * 2.0
-        let right = left + ww - d
-        let bottom = top + hh - d
-        let _ = Win.plus_arc(path[0], left, top, d, d, 180.0, 90.0)
-        let _ = Win.plus_arc(path[0], right, top, d, d, 270.0, 90.0)
-        let _ = Win.plus_arc(path[0], right, bottom, d, d, 0.0, 90.0)
-        let _ = Win.plus_arc(path[0], left, bottom, d, d, 90.0, 90.0)
-        let _ = Win.plus_close(path[0])
+    let path = rounded_path(left, top, ww, hh, r)
+    if path == 0 {
+        let _ = Win.plus_drop_pen(pen)
+        return
     }
-    let _ = Win.plus_draw(g, pen, path[0])
-    let _ = Win.plus_drop_path(path[0])
+    let _ = Win.plus_draw(g, pen, path)
+    let _ = Win.plus_drop_path(path)
     let _ = Win.plus_drop_pen(pen)
 }
 
@@ -726,46 +890,28 @@ fn round_outline_grad(g: u64, top_argb: u32, bottom_argb: u32, x: i32, y: i32, w
     let max_r = std.f32.min(ww, hh) / 2.0
     let raw_r = radius.to_f32() - inset
     let r = if raw_r < 0.0 { 0.0 } else if raw_r > max_r { max_r } else { raw_r }
-    let path: [u64; 1] = [0]
-    let _ = Win.plus_path(0, mut path)
-    if r <= 0.0 {
-        let _ = Win.plus_line(path[0], left, top, left + ww, top)
-        let _ = Win.plus_line(path[0], left + ww, top, left + ww, top + hh)
-        let _ = Win.plus_line(path[0], left + ww, top + hh, left, top + hh)
-        let _ = Win.plus_line(path[0], left, top + hh, left, top)
-    } else {
-        let d = r * 2.0
-        let right = left + ww - d
-        let bottom = top + hh - d
-        let _ = Win.plus_arc(path[0], left, top, d, d, 180.0, 90.0)
-        let _ = Win.plus_arc(path[0], right, top, d, d, 270.0, 90.0)
-        let _ = Win.plus_arc(path[0], right, bottom, d, d, 0.0, 90.0)
-        let _ = Win.plus_arc(path[0], left, bottom, d, d, 90.0, 90.0)
-        let _ = Win.plus_close(path[0])
-    }
+    let path = rounded_path(left, top, ww, hh, r)
+    if path == 0 { return }
     let p1: [f32; 2] = [x.to_f32() + w.to_f32() / 2.0, y.to_f32()]
     let p2: [f32; 2] = [x.to_f32() + w.to_f32() / 2.0, (y + h).to_f32()]
     let brush: [u64; 1] = [0]
     let _ = Win.line_brush(p1, p2, top_argb, bottom_argb, 0, mut brush)
-    let pen: [u64; 1] = [0]
-    let _ = Win.plus_pen(top_argb, t, 2, mut pen)
-    if pen[0] != 0 {
-        if brush[0] != 0 { let _ = Win.pen_brush(pen[0], brush[0]) }
-        let _ = Win.plus_cap(pen[0], 2, 2, 2)
-        let _ = Win.plus_join(pen[0], 2)
-        let _ = Win.plus_draw(g, pen[0], path[0])
-        let _ = Win.plus_drop_pen(pen[0])
+    let pen = make_pen(top_argb, t)
+    if pen != 0 {
+        if brush[0] != 0 { let _ = Win.pen_brush(pen, brush[0]) }
+        let _ = Win.plus_draw(g, pen, path)
+        let _ = Win.plus_drop_pen(pen)
     }
     if brush[0] != 0 { let _ = Win.plus_drop_brush(brush[0]) }
-    let _ = Win.plus_drop_path(path[0])
+    let _ = Win.plus_drop_path(path)
 }
 
 /// Panel outline: raised gradient rim on Liquid, flat even hairline on Frosted, none when Off.
-fn glass_outline(g: u64, glass: Glass, x: i32, y: i32, w: i32, h: i32, radius: i32, thickness: i32) needs { Win } {
+fn glass_outline(g: u64, pal: Palette, glass: Glass, x: i32, y: i32, w: i32, h: i32, radius: i32, thickness: i32) needs { Win } {
     if glass == .Liquid {
-        round_outline_grad(g, G_RIM_TOP, G_RIM_BOTTOM, x, y, w, h, radius, thickness)
+        round_outline_grad(g, pal.rim_top, pal.rim_bottom, x, y, w, h, radius, thickness)
     } else if glass == .Frosted {
-        round_outline(g, G_FROST_RIM, x, y, w, h, radius, thickness)
+        round_outline(g, pal.frost_rim, x, y, w, h, radius, thickness)
     }
 }
 
@@ -815,69 +961,70 @@ fn stroke_line(g: u64, pen: u64, x1: f32, y1: f32, x2: f32, y2: f32) needs { Win
     let _ = Win.plus_drop_path(path[0])
 }
 
-/// Map the 256-unit app icon mark into the space the previous logo had: its real bounds,
-/// strokes included, fill the same height and share its optical centre.
-fn logo_x(cx: f32, k: f32, u: f32) -> f32 { cx + (u - 128.0) * k }
-fn logo_y(cy: f32, sy: f32, k: f32, v: f32) -> f32 { cy + (v - sy) * k }
-
-/// At tiny sizes the full round-capped mark turns into a blur, so keep its three parts
-/// pixel-aligned and at least a pixel apart.
-fn logo_tiny(g: u64, cx: f32, cy: f32, target_h: f32, argb: u32, bar_argb: u32) needs { Win } {
-    let h = std.f32.max(3.0, std.f32.round(target_h))
-    let top = std.f32.round(cy - h / 2.0)
-    let bottom = top + h
-    let cw = if h >= 7.0 { 1.6 } else { 1.0 }
-    let bw = if h >= 7.0 { 1.2 } else { 1.0 }
-    let gap = if h >= 7.0 { 1.2 } else { 1.0 }
-    let bar_y = bottom - bw / 2.0
-    let end_y = bottom - bw - gap - cw / 2.0
-    let peak_y = top + cw / 2.0
-    let width = h * 158.0 / 167.0
-    let dx = (width - cw) / 2.0
-    let bar_half = std.f32.max(0.0, (width * 72.0 / 158.0 - bw) / 2.0)
-    let pen = make_pen(argb, cw)
+/// Draw one parallelogram of the Twin // mark with a solid GDI+ fill.
+fn logo_quad(g: u64, argb: u32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) needs { Win } {
+    let brush: [u64; 1] = [0]
+    if Win.plus_brush(argb, mut brush) != 0 || brush[0] == 0 { return }
     let path: [u64; 1] = [0]
-    let _ = Win.plus_path(0, mut path)
-    let _ = Win.plus_line(path[0], cx - dx, end_y, cx, peak_y)
-    let _ = Win.plus_line(path[0], cx, peak_y, cx + dx, end_y)
-    let _ = Win.plus_draw(g, pen, path[0])
-    let _ = Win.plus_drop_path(path[0])
-    let _ = Win.plus_drop_pen(pen)
-    let bar_pen = make_pen(bar_argb, bw)
-    stroke_line(g, bar_pen, cx - bar_half, bar_y, cx + bar_half, bar_y)
-    let _ = Win.plus_drop_pen(bar_pen)
+    let ok = Win.plus_path(0, mut path) == 0 && path[0] != 0
+    if ok {
+        let _ = Win.plus_line(path[0], x0, y0, x1, y1)
+        let _ = Win.plus_line(path[0], x1, y1, x2, y2)
+        let _ = Win.plus_line(path[0], x2, y2, x3, y3)
+        let _ = Win.plus_line(path[0], x3, y3, x0, y0)
+        let _ = Win.plus_close(path[0])
+        let _ = Win.plus_fill(g, brush[0], path[0])
+        let _ = Win.plus_drop_path(path[0])
+    }
+    let _ = Win.plus_drop_brush(brush[0])
 }
 
-/// Draw the app icon mark: an accent caret with a white bar, both round-capped. The previous
-/// logo occupied 0.8833 * size in height around (x + size/2, y + 12.5/24 * size).
+fn logo_alpha(argb: u32, percent: u32) -> u32 {
+    let a = ((argb >> 24) & 0xFF) * percent / 100u32
+    (a << 24) | (argb & 0x00FFFFFF)
+}
+
+/// At tiny sizes the slanted mark turns into a blur, so keep both lances whole-pixel aligned
+/// with a clear one-pixel gap between them.
+fn logo_tiny(g: u64, cx: f32, cy: f32, target_h: f32, argb: u32, bar_argb: u32) needs { Win } {
+    let h = std.f32.max(4.0, std.f32.round(target_h))
+    let bw = std.f32.max(1.0, std.f32.round(h * 32.0 / 120.0))
+    let gap = std.f32.max(1.0, std.f32.round(h * 24.0 / 120.0))
+    let slant = std.f32.max(1.0, std.f32.round(h * 64.0 / 120.0))
+    let total = slant + bw * 2.0 + gap
+    let x0 = std.f32.round(cx - total / 2.0)
+    let top = std.f32.round(cy - h / 2.0)
+    let bottom = top + h
+    let back = bar_argb
+    let bx = x0
+    let fx = x0 + bw + gap
+    logo_quad(g, back, bx + slant, top, bx + slant + bw, top, bx + bw, bottom, bx, bottom)
+    logo_quad(g, argb, fx + slant, top, fx + slant + bw, top, fx + bw, bottom, fx, bottom)
+}
+
+/// Draw the Twin // mark: a translucent silver back lance and an accent front lance, angled
+/// the same way as the app icon. It is centred on (x + size/2, y + size*0.52).
 fn logo(g: u64, x: f32, y: f32, size: f32, argb: u32, bar_argb: u32, small: bool) needs { Win } {
     let cx = x + size * 0.5
-    let cy = y + size * 12.5 / 24.0
-    let target_h = size * 0.8833333
-    if small && target_h < 9.0 {
+    let cy = y + size * 0.52
+    let target_h = size * 0.74
+    if small && size < 12.0 {
         logo_tiny(g, cx, cy, target_h, argb, bar_argb)
         return
     }
-    // At small sizes thin the strokes and open the gap a little so caret and bar stay apart.
-    let caret_sw = if small { 28.0 } else { 34.0 }
-    let bar_sw = if small { 20.0 } else { 24.0 }
-    let end_y = if small { 158.0 } else { 164.0 }
-    let bar_y = if small { 203.0 } else { 200.0 }
-    let top = 62.0 - caret_sw / 2.0
-    let bottom = bar_y + bar_sw / 2.0
-    let sy = (top + bottom) / 2.0
-    let k = target_h / (bottom - top)
-    let caret_pen = make_pen(argb, caret_sw * k)
-    let path: [u64; 1] = [0]
-    let _ = Win.plus_path(0, mut path)
-    let _ = Win.plus_line(path[0], logo_x(cx, k, 66.0), logo_y(cy, sy, k, end_y), logo_x(cx, k, 128.0), logo_y(cy, sy, k, 62.0))
-    let _ = Win.plus_line(path[0], logo_x(cx, k, 128.0), logo_y(cy, sy, k, 62.0), logo_x(cx, k, 190.0), logo_y(cy, sy, k, end_y))
-    let _ = Win.plus_draw(g, caret_pen, path[0])
-    let _ = Win.plus_drop_path(path[0])
-    let _ = Win.plus_drop_pen(caret_pen)
-    let bar_pen = make_pen(bar_argb, bar_sw * k)
-    stroke_line(g, bar_pen, logo_x(cx, k, 104.0), logo_y(cy, sy, k, bar_y), logo_x(cx, k, 152.0), logo_y(cy, sy, k, bar_y))
-    let _ = Win.plus_drop_pen(bar_pen)
+    let k = target_h / 120.0
+    let back = bar_argb
+    // Master geometry from assets/flicklance.svg, centred in the 256-unit tile.
+    logo_quad(g, back,
+        cx + (52.0 - 128.0) * k, cy + (188.0 - 128.0) * k,
+        cx + (116.0 - 128.0) * k, cy + (68.0 - 128.0) * k,
+        cx + (148.0 - 128.0) * k, cy + (68.0 - 128.0) * k,
+        cx + (84.0 - 128.0) * k, cy + (188.0 - 128.0) * k)
+    logo_quad(g, argb,
+        cx + (108.0 - 128.0) * k, cy + (188.0 - 128.0) * k,
+        cx + (172.0 - 128.0) * k, cy + (68.0 - 128.0) * k,
+        cx + (204.0 - 128.0) * k, cy + (68.0 - 128.0) * k,
+        cx + (140.0 - 128.0) * k, cy + (188.0 - 128.0) * k)
 }
 
 fn magnifier(g: u64, x: f32, y: f32, size: f32, width: f32, argb: u32) needs { Win } {
@@ -1005,14 +1152,118 @@ fn keycap_width(dc: u64, l: Look, label: str) -> i32 needs { Win } {
     text_width(dc, l.key, label) + px(l, 12)
 }
 
-fn draw_keycap(dc: u64, g: u64, l: Look, label: str, x: i32, y: i32, w: i32, h: i32, glass: Glass) needs { Win } {
+fn draw_keycap(dc: u64, g: u64, l: Look, pal: Palette, label: str, x: i32, y: i32, w: i32, h: i32, glass: Glass) needs { Win } {
     if glass != .Off {
-        round_box(g, G_PANEL_KEY, x, y, w, h, px(l, 4))
-        glass_outline(g, glass, x, y, w, h, px(l, 4), px(l, 1))
+        round_box(g, pal.panel_key, x, y, w, h, px(l, 4))
+        glass_outline(g, pal, glass, x, y, w, h, px(l, 4), px(l, 1))
     } else {
-        round_box(g, C_KEY_BG, x, y, w, h, px(l, 4))
+        round_box(g, pal.key_bg, x, y, w, h, px(l, 4))
     }
-    write(dc, l.key, C_KEY_FG, label, x, y, x + w, y + h, CENTRE)
+    write(dc, l.key, pal.key_fg, label, x, y, x + w, y + h, CENTRE)
+}
+
+pub const ENTER_BADGE_WIDTH: i32 = 24;
+pub const ENTER_BADGE_HEIGHT: i32 = 18;
+pub const ENTER_BADGE_INSET: i32 = 10;
+pub const ENTER_BADGE_GAP: i32 = 8;
+
+fn accent_percent(argb: u32, percent: u32) -> u32 {
+    let a = ((argb >> 24) & 0xFF) * percent / 100u32
+    (a & 0xFF) << 24 | (argb & 0x00FFFFFF)
+}
+
+/// Micro-keycap pill at the right edge of a selected row, inside the row bounds.
+pub fn enter_badge_rect(l: Look, x: i32, y: i32, w: i32, h: i32) -> Rect {
+    let bw = px(l, ENTER_BADGE_WIDTH)
+    let bh = std.num.min(px(l, ENTER_BADGE_HEIGHT), std.num.max(1, h - px(l, 4)))
+    let right = x + w - px(l, ENTER_BADGE_INSET)
+    Rect { x: right - bw, y: y + (h - bh) / 2, w: bw, h: bh }
+}
+
+/// Right edge available to right-aligned path/meta text after reserving the Enter badge.
+pub fn selected_text_right(l: Look, x: i32, y: i32, w: i32, h: i32, selected: bool, base_right: i32) -> i32 {
+    if !selected { return base_right }
+    let badge = enter_badge_rect(l, x, y, w, h)
+    // Shift by the badge width + gap, never letting text intrude on the badge itself.
+    let shifted = base_right - px(l, ENTER_BADGE_WIDTH) - px(l, ENTER_BADGE_GAP)
+    let edge = badge.x - px(l, ENTER_BADGE_GAP)
+    if edge < shifted { edge } else { shifted }
+}
+
+fn paint_selector_bar(g: u64, l: Look, c: AccentColours, x: i32, y: i32, w: i32, h: i32) needs { Win } {
+    let _ = w
+    let bw = std.num.max(1, px(l, 3))
+    let inset = px(l, 5)
+    let bh = if h - inset * 2 > 0 { h - inset * 2 } else { h }
+    round_box(g, c.base, x + px(l, 2), y + (h - bh) / 2, bw, bh, px(l, 2))
+}
+
+/// Clean GDI+ vector return-arrow inside the Enter keycap (never relies on font fallback).
+fn paint_enter_badge(g: u64, l: Look, c: AccentColours, mode: Mode, r: Rect) needs { Win } {
+    if r.w <= 0 || r.h <= 0 { return }
+    let pct = if mode == .Dark { 18 } else { 14 }
+    let radius = r.h / 2
+    round_box(g, accent_percent(c.base, pct), r.x, r.y, r.w, r.h, radius)
+    round_outline_f(g, accent_percent(c.base, 60), r.x, r.y, r.w, r.h, radius, std.num.max(1, px(l, 1)).to_f32())
+    let glyph_pen = make_pen(c.base, std.num.max(1.2, pxf(l, 1.35)))
+    if glyph_pen == 0 { return }
+    let x0 = r.x.to_f32()
+    let y0 = r.y.to_f32()
+    let w = r.w.to_f32()
+    let h = r.h.to_f32()
+    let stem_x = x0 + w * 0.72
+    let turn_y = y0 + h * 0.66
+    let left_x = x0 + w * 0.29
+    let head_x = x0 + w * 0.46
+    let path: [u64; 1] = [0]
+    let _ = Win.plus_path(0, mut path)
+    if path[0] != 0 {
+        let _ = Win.plus_line(path[0], stem_x, y0 + h * 0.28, stem_x, turn_y)
+        let _ = Win.plus_line(path[0], stem_x, turn_y, left_x, turn_y)
+        let _ = Win.plus_line(path[0], left_x, turn_y, head_x, y0 + h * 0.48)
+        let _ = Win.plus_line(path[0], left_x, turn_y, head_x, y0 + h * 0.84)
+        let _ = Win.plus_draw(g, glyph_pen, path[0])
+        let _ = Win.plus_drop_path(path[0])
+    }
+    let _ = Win.plus_drop_pen(glyph_pen)
+}
+
+/// Unified selected-row treatment: LeftPill, CometFade or HollowFrame plus the inline Enter badge.
+fn paint_row_selector(g: u64, l: Look, c: AccentColours, selector: Selector, mode: Mode, glass: Glass, pal: Palette, x: i32, y: i32, w: i32, h: i32) needs { Win } {
+    if w <= 0 || h <= 0 { return }
+    let radius = std.num.min(px(l, 8), h / 2)
+    match selector {
+        .LeftPill => {
+            let pct = if mode == .Dark { 14 } else { 10 }
+            if glass != .Off {
+                round_box(g, pal.panel_sel, x, y, w, h, radius)
+                glass_outline(g, pal, glass, x, y, w, h, radius, px(l, 1))
+            }
+            round_box(g, accent_percent(c.base, pct), x, y, w, h, radius)
+            paint_selector_bar(g, l, c, x, y, w, h)
+        }
+        .CometFade => {
+            let path = caret_path(g, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), radius.to_f32())
+            if path != 0 {
+                let p1: [f32; 2] = [x.to_f32(), (y + h / 2).to_f32()]
+                let p2: [f32; 2] = [(x + w).to_f32(), (y + h / 2).to_f32()]
+                let brush: [u64; 1] = [0]
+                let _ = Win.line_brush(p1, p2, accent_percent(c.base, 28), 0x00000000, 0, mut brush)
+                if brush[0] != 0 {
+                    let _ = Win.plus_fill(g, brush[0], path)
+                    let _ = Win.plus_drop_brush(brush[0])
+                }
+                let _ = Win.plus_drop_path(path)
+            }
+            paint_selector_bar(g, l, c, x, y, w, h)
+        }
+        .HollowFrame => {
+            round_box(g, accent_percent(c.base, 6), x, y, w, h, radius)
+            round_outline_f(g, c.base, x, y, w, h, radius, pxf(l, 1.5))
+        }
+    }
+    let badge = enter_badge_rect(l, x, y, w, h)
+    paint_enter_badge(g, l, c, mode, badge)
 }
 
 fn main_hint_width(dc: u64, l: Look, key: str, label: str) -> i32 needs { Win } {
@@ -1023,22 +1274,22 @@ fn compact_hint_width(dc: u64, l: Look, key: str, label: str) -> i32 needs { Win
     text_width(dc, l.key_compact, key) + px(l, 6) + text_width(dc, l.small, label)
 }
 
-fn draw_main_hint(dc: u64, g: u64, l: Look, key: str, label: str, x: i32, top: i32, h: i32, glass: Glass) needs { Win } {
+fn draw_main_hint(dc: u64, g: u64, l: Look, pal: Palette, key: str, label: str, x: i32, top: i32, h: i32, glass: Glass) needs { Win } {
     let kw = keycap_width(dc, l, key)
     let cap_h = px(l, 20)
-    draw_keycap(dc, g, l, key, x, top + (h - cap_h) / 2, kw, cap_h, glass)
+    draw_keycap(dc, g, l, pal, key, x, top + (h - cap_h) / 2, kw, cap_h, glass)
     let lx = x + kw + px(l, 6)
-    write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, label, lx, top, lx + text_width(dc, l.small, label) + px(l, 4), top + h, LEFT)
+    write(dc, l.small, if glass != .Off { pal.g_dim } else { pal.footer }, label, lx, top, lx + text_width(dc, l.small, label) + px(l, 4), top + h, LEFT)
 }
 
-fn draw_compact_hint(dc: u64, l: Look, key: str, label: str, x: i32, top: i32, h: i32, glass: Glass) needs { Win } {
+fn draw_compact_hint(dc: u64, l: Look, pal: Palette, key: str, label: str, x: i32, top: i32, h: i32, glass: Glass) needs { Win } {
     let kw = text_width(dc, l.key_compact, key)
-    write(dc, l.key_compact, C_COMPACT_KEY_FG, key, x, top, x + kw + px(l, 4), top + h, LEFT)
+    write(dc, l.key_compact, pal.key_fg, key, x, top, x + kw + px(l, 4), top + h, LEFT)
     let lx = x + kw + px(l, 6)
-    write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, label, lx, top, lx + text_width(dc, l.small, label) + px(l, 4), top + h, LEFT)
+    write(dc, l.small, if glass != .Off { pal.g_dim } else { pal.footer }, label, lx, top, lx + text_width(dc, l.small, label) + px(l, 4), top + h, LEFT)
 }
 
-priv fn draw_main_hints(dc: u64, g: u64, l: Look, key1: str, label1: str, has_second: bool, key2: str, label2: str, top: i32, h: i32, glass: Glass) -> i32 needs { Win } {
+priv fn draw_main_hints(dc: u64, g: u64, l: Look, pal: Palette, key1: str, label1: str, has_second: bool, key2: str, label2: str, top: i32, h: i32, glass: Glass) -> i32 needs { Win } {
     let right = px(l, 690)
     let w1 = main_hint_width(dc, l, key1, label1)
     let x1 = right - w1
@@ -1046,16 +1297,16 @@ priv fn draw_main_hints(dc: u64, g: u64, l: Look, key1: str, label1: str, has_se
         let w2 = main_hint_width(dc, l, key2, label2)
         let x2 = right - w2
         let x1b = x2 - px(l, 16) - w1
-        draw_main_hint(dc, g, l, key1, label1, x1b, top, h, glass)
-        draw_main_hint(dc, g, l, key2, label2, x2, top, h, glass)
+        draw_main_hint(dc, g, l, pal, key1, label1, x1b, top, h, glass)
+        draw_main_hint(dc, g, l, pal, key2, label2, x2, top, h, glass)
         x1b - px(l, 12)
     } else {
-        draw_main_hint(dc, g, l, key1, label1, x1, top, h, glass)
+        draw_main_hint(dc, g, l, pal, key1, label1, x1, top, h, glass)
         x1 - px(l, 12)
     }
 }
 
-priv fn draw_compact_hints(dc: u64, l: Look, key1: str, label1: str, has_second: bool, key2: str, label2: str, top: i32, h: i32, glass: Glass) -> i32 needs { Win } {
+priv fn draw_compact_hints(dc: u64, l: Look, pal: Palette, key1: str, label1: str, has_second: bool, key2: str, label2: str, top: i32, h: i32, glass: Glass) -> i32 needs { Win } {
     let right = px(l, 688)
     let w1 = compact_hint_width(dc, l, key1, label1)
     let x1 = right - w1
@@ -1063,38 +1314,78 @@ priv fn draw_compact_hints(dc: u64, l: Look, key1: str, label1: str, has_second:
         let w2 = compact_hint_width(dc, l, key2, label2)
         let x2 = right - w2
         let x1b = x2 - px(l, 18) - w1
-        draw_compact_hint(dc, l, key1, label1, x1b, top, h, glass)
-        draw_compact_hint(dc, l, key2, label2, x2, top, h, glass)
+        draw_compact_hint(dc, l, pal, key1, label1, x1b, top, h, glass)
+        draw_compact_hint(dc, l, pal, key2, label2, x2, top, h, glass)
         x1b - px(l, 12)
     } else {
-        draw_compact_hint(dc, l, key1, label1, x1, top, h, glass)
+        draw_compact_hint(dc, l, pal, key1, label1, x1, top, h, glass)
         x1 - px(l, 12)
     }
 }
 
-fn paint_main_search(g: u64, l: Look, c: AccentColours, glass: Glass) needs { Win } {
+fn paint_main_search(g: u64, l: Look, c: AccentColours, pal: Palette, glass: Glass, theme: Theme) needs { Win } {
+    let top = px(l, search_field_top(theme))
+    let dy = top - px(l, 12)
+    let x = px(l, 12)
+    let w = px(l, 696)
+    let h = px(l, search_field_height())
+    let radius = px(l, 12)
     if glass != .Off {
-        let x = px(l, 12)
-        let y = px(l, 12)
-        let w = px(l, 696)
-        let h = px(l, 54)
-        let radius = px(l, 12)
-        round_box(g, G_PANEL_SEARCH, x, y, w, h, radius)
-        glass_outline(g, glass, x, y, w, h, radius, px(l, 1))
-        magnifier(g, px(l, 30).to_f32(), px(l, 30).to_f32(), px(l, 18).to_f32(), pxf(l, 1.425), G_DIM)
+        if theme == .Standard {
+            round_box(g, pal.panel_search, x, top, w, h, radius)
+            glass_outline(g, pal, glass, x, top, w, h, radius, px(l, 1))
+        }
+        magnifier(g, px(l, 30).to_f32(), (px(l, 30) + dy).to_f32(), px(l, 18).to_f32(), pxf(l, 1.425), pal.g_dim)
     } else {
-        round_box(g, C_MAIN_SEARCH, px(l, 12), px(l, 12), px(l, 696), px(l, 54), px(l, 12))
-        magnifier(g, px(l, 30).to_f32(), px(l, 30).to_f32(), px(l, 18).to_f32(), pxf(l, 1.425), C_SEARCH_ICON)
+        if theme == .Standard {
+            round_box(g, pal.search, x, top, w, h, radius)
+        }
+        magnifier(g, px(l, 30).to_f32(), (px(l, 30) + dy).to_f32(), px(l, 18).to_f32(), pxf(l, 1.425), pal.search_icon)
     }
-    logo(g, px(l, 670).to_f32(), px(l, 28).to_f32(), px(l, 22).to_f32(), c.base, C_LOGO_BAR, false)
+    logo(g, px(l, 674).to_f32(), (px(l, 28) + dy).to_f32(), px(l, 22).to_f32(), c.base, pal.logo_back, false)
 }
 
-fn paint_compact_search(dc: u64, g: u64, l: Look, glass: Glass) needs { Win } {
+/// Pill top bar shared by the collapsed 64px pill and the expanded popup: accent logo, edit,
+/// and a subtle shortcut hint pill on the right so expanding never moves the search bar.
+/// Clickable shortcut hint pill at the right of the collapsed Pill bar.
+pub fn pill_hint_rect(dc: u64, l: Look, u: Ui) -> Rect needs { Win } {
+    let label = format_shortcut(u.shortcut)
+    let max_w = px(l, 92)
+    let pad = px(l, 12)
+    let mut_w = text_width(dc, l.small, label) + pad * 2
+    if mut_w > max_w { mut_w = max_w }
+    if mut_w < px(l, 34) { mut_w = px(l, 34) }
+    let ph = px(l, 22)
+    let cy = px(l, 32)
+    Rect { x: px(l, 696) - mut_w, y: cy - ph / 2, w: mut_w, h: ph }
+}
+
+fn paint_pill_bar(dc: u64, g: u64, l: Look, c: AccentColours, pal: Palette, u: Ui, glass: Glass) needs { Win } {
+    let cy = px(l, 32)
+    logo(g, px(l, 26).to_f32(), (cy - px(l, 11)).to_f32(), px(l, 22).to_f32(), c.base, pal.logo_back, false)
+    let label = format_shortcut(u.shortcut)
+    let pad = px(l, 12)
+    let hint = pill_hint_rect(dc, l, u)
+    let px0 = hint.x
+    let py0 = hint.y
+    let mut_w = hint.w
+    let ph = hint.h
+    if glass != .Off {
+        round_box(g, pal.panel_key, px0, py0, mut_w, ph, ph / 2)
+        glass_outline(g, pal, glass, px0, py0, mut_w, ph, ph / 2, px(l, 1))
+    } else {
+        round_box(g, pal.key_bg, px0, py0, mut_w, ph, ph / 2)
+    }
+    let shown = ellipsize(dc, l.small, label, mut_w - pad * 2)
+    write(dc, l.small, if glass != .Off { pal.g_dim } else { pal.footer }, shown, px0, py0, px0 + mut_w, py0 + ph, CENTRE)
+}
+
+fn paint_compact_search(dc: u64, g: u64, l: Look, pal: Palette, glass: Glass) needs { Win } {
     let h = if px(l, 1) < 1 { 1 } else { px(l, 1) }
     if glass != .Off {
-        round_box(g, G_RULE, px(l, 32), px(l, 58), px(l, 656), h, 0)
+        round_box(g, pal.g_rule, px(l, 32), px(l, 58), px(l, 656), h, 0)
     } else {
-        fill(dc, C_COMPACT_RULE, px(l, 32), px(l, 58), px(l, 688), px(l, 58) + h)
+        fill(dc, pal.rule, px(l, 32), px(l, 58), px(l, 688), px(l, 58) + h)
     }
 }
 
@@ -1109,36 +1400,33 @@ fn heading_text(code: u8) -> str {
     }
 }
 
-fn paint_heading(dc: u64, l: Look, theme: Theme, p: Placed, glass: Glass) needs { Win } {
+fn paint_heading(dc: u64, l: Look, theme: Theme, pal: Palette, p: Placed, glass: Glass) needs { Win } {
     let top = px(l, p.heading_y)
     let h = px(l, heading_text_height())
     match theme {
-        .Main => write(dc, l.main_heading, if glass != .Off { G_DIM } else { C_MAIN_HEADING }, heading_text(p.heading), px(l, 30), top, px(l, 690), top + h, LEFT),
-        .Compact => write(dc, l.compact_label, if glass != .Off { G_DIM } else { C_ST_LABEL_COMPACT }, heading_text(p.heading), px(l, 32), top, px(l, 688), top + h, LEFT),
+        .Compact => write(dc, l.compact_label, if glass != .Off { pal.g_dim } else { pal.heading }, heading_text(p.heading), px(l, 32), top, px(l, 688), top + h, LEFT),
+        _ => write(dc, l.main_heading, if glass != .Off { pal.g_dim } else { pal.heading }, heading_text(p.heading), px(l, 30), top, px(l, 690), top + h, LEFT),
     }
 }
 
-priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Placed, hit: Hit, selected: bool, glass: Glass) needs { Win } {
+priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, pal: Palette, u: Ui, p: Placed, hit: Hit, selected: bool, glass: Glass) needs { Win } {
     let top = px(l, p.y)
     let h = px(l, p.h)
+    let row_x = px(l, 12)
+    let row_w = px(l, 696)
     if selected {
-        if glass != .Off {
-            round_box(g, G_PANEL_SEL, px(l, 12), top, px(l, 696), h, px(l, 8))
-            glass_outline(g, glass, px(l, 12), top, px(l, 696), h, px(l, 8), px(l, 1))
-        } else {
-            round_box(g, C_MAIN_SEL, px(l, 12), top, px(l, 696), h, px(l, 8))
-        }
+        paint_row_selector(g, l, c, u.selector, u.mode, glass, pal, row_x, top, row_w, h)
     }
     let size = icon_size(l)
     if hit.kind == .Web {
-        let icon_col = if glass != .Off { G_DIM } else if selected { C_MAIN_NAME_SEL } else { C_SEARCH_ICON }
+        let icon_col = if glass != .Off { pal.g_dim } else if selected { pal.name_sel } else { pal.search_icon }
         magnifier(g, px(l, 30).to_f32(), (top + (h - size) / 2).to_f32(), size.to_f32(), pxf(l, 1.425), icon_col)
     } else {
         if u.icons.get_view(hit.target) is .Some(bitmap) {
             if bitmap != 0 { draw_icon(dc, bitmap, px(l, 30), top + (h - size) / 2, size) }
         }
     }
-    let base = if glass != .Off { G_TEXT } else if selected { C_MAIN_NAME_SEL } else { C_MAIN_NAME }
+    let base = if glass != .Off { pal.g_text } else if selected { pal.name_sel } else { pal.name }
     let hl = if glass != .Off {
         if selected { c.glass_hl_sel } else { c.glass_hl }
     } else {
@@ -1148,36 +1436,34 @@ priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Pla
     let marks: Vec<Mark> = hit_marks(u.query, hit)
     let text = if hit.kind == .App { "Application" } else { hit.detail }
     let colour = if glass != .Off {
-        if selected { G_PATH_SEL } else { G_DIM }
+        if selected { pal.g_path_sel } else { pal.g_dim }
     } else if selected {
-        C_MAIN_PATH_SEL
-    } else if hit.kind == .App {
-        C_MAIN_APP_PATH
+        pal.path_sel
     } else {
-        C_MAIN_PATH
+        pal.path
     }
     let left = px(l, 60)
-    let right = px(l, 690)
+    let right = selected_text_right(l, row_x, top, row_w, h, selected, px(l, 690))
     let meta_w = std.num.min(text_width(dc, l.main_path, text), (right - left) * 3 / 5)
     let meta_x = right - meta_w
     draw_name(dc, l, font, base, hl, hit.name, move marks, left, top, h, meta_x - px(l, 16))
     write(dc, l.main_path, colour, text, meta_x, top, right, top + h, PATH_RIGHT)
 }
 
-priv fn paint_compact_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Placed, hit: Hit, selected: bool, glass: Glass) needs { Win } {
+priv fn paint_compact_row(dc: u64, g: u64, l: Look, c: AccentColours, pal: Palette, u: Ui, p: Placed, hit: Hit, selected: bool, glass: Glass) needs { Win } {
     let top = px(l, p.y)
     let h = px(l, p.h)
+    let row_x = px(l, 12)
+    let row_w = px(l, 696)
     if selected {
-        let bw = px(l, 4)
-        let bh = px(l, 16)
-        round_box(g, c.base, px(l, 18), top + (h - bh) / 2, bw, bh, px(l, 2))
+        paint_row_selector(g, l, c, u.selector, u.mode, glass, pal, row_x, top, row_w, h)
     }
     let left = px(l, 32)
-    let right = px(l, 688)
+    let right = selected_text_right(l, row_x, top, row_w, h, selected, px(l, 688))
     let meta = if hit.kind == .App { "Application" } else { hit.detail }
     let meta_w = std.num.min(text_width(dc, l.compact_meta, meta), (right - left) * 3 / 5)
     let meta_x = right - meta_w
-    let base = if glass != .Off { G_TEXT } else if selected { C_COMPACT_NAME_SEL } else { C_COMPACT_NAME }
+    let base = if glass != .Off { pal.g_text } else if selected { pal.name_sel } else { pal.name }
     let hl = if glass != .Off {
         if selected { c.glass_hl_sel } else { c.glass_hl }
     } else {
@@ -1187,11 +1473,11 @@ priv fn paint_compact_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: 
     let marks: Vec<Mark> = hit_marks(u.query, hit)
     draw_name(dc, l, font, base, hl, hit.name, move marks, left, top, h, meta_x - px(l, 16))
     let meta_col = if glass != .Off {
-        if selected { G_PATH_SEL } else { G_PLACEHOLDER }
+        if selected { pal.g_path_sel } else { pal.g_placeholder }
     } else if selected {
-        C_COMPACT_META_SEL
+        pal.path_sel
     } else {
-        C_COMPACT_META
+        pal.path
     }
     write(dc, l.compact_meta, meta_col, meta, meta_x, top, right, top + h, PATH_RIGHT)
 }
@@ -1206,13 +1492,6 @@ pub fn search_hints(dc: u64, l: Look, u: Ui) -> FooterHints needs { Win } {
     let folder = has_folder_hint(u)
     let open_label = enter_label(u)
     match u.theme {
-        .Main => footer_hints(
-            px(l, 690),
-            main_hint_width(dc, l, "Ctrl+,", "Settings"),
-            main_hint_width(dc, l, "Enter", open_label),
-            main_hint_width(dc, l, "Ctrl+Enter", "Show in folder"),
-            has_hit, folder, px(l, 16), px(l, 12),
-        ),
         .Compact => footer_hints(
             px(l, 688),
             compact_hint_width(dc, l, "Ctrl+,", "Settings"),
@@ -1220,26 +1499,34 @@ pub fn search_hints(dc: u64, l: Look, u: Ui) -> FooterHints needs { Win } {
             compact_hint_width(dc, l, "Ctrl+Enter", "Show in folder"),
             has_hit, folder, px(l, 18), px(l, 12),
         ),
+        _ => footer_hints(
+            px(l, 690),
+            main_hint_width(dc, l, "Ctrl+,", "Settings"),
+            main_hint_width(dc, l, "Enter", open_label),
+            main_hint_width(dc, l, "Ctrl+Enter", "Show in folder"),
+            has_hit, folder, px(l, 16), px(l, 12),
+        ),
     }
 }
 
 fn launcher_footer_chrome_at(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, top: i32, h: i32) -> i32 needs { Win } {
-    let c = accent_colours(u.accent)
+    let pal = palette(u.mode, glass)
+    let c = accent_colours(u.accent, u.mode)
     let hints = search_hints(dc, l, u)
-    if u.theme == .Main {
+    if u.theme != .Compact {
         let mid = top + h / 2
-        logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, C_LOGO_BAR, true)
+        logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, pal.logo_back, true)
         if has_folder_hint(u) {
-            draw_main_hint(dc, g, l, "Ctrl+Enter", "Show in folder", hints.folder.x, top, h, glass)
+            draw_main_hint(dc, g, l, pal, "Ctrl+Enter", "Show in folder", hints.folder.x, top, h, glass)
         }
-        if has_enter(u) { draw_main_hint(dc, g, l, "Enter", enter_label(u), hints.open.x, top, h, glass) }
-        draw_main_hint(dc, g, l, "Ctrl+,", "Settings", hints.settings.x, top, h, glass)
+        if has_enter(u) { draw_main_hint(dc, g, l, pal, "Enter", enter_label(u), hints.open.x, top, h, glass) }
+        draw_main_hint(dc, g, l, pal, "Ctrl+,", "Settings", hints.settings.x, top, h, glass)
     } else {
         if has_folder_hint(u) {
-            draw_compact_hint(dc, l, "Ctrl+Enter", "Show in folder", hints.folder.x, top, h, glass)
+            draw_compact_hint(dc, l, pal, "Ctrl+Enter", "Show in folder", hints.folder.x, top, h, glass)
         }
-        if has_enter(u) { draw_compact_hint(dc, l, "Enter", enter_label(u), hints.open.x, top, h, glass) }
-        draw_compact_hint(dc, l, "Ctrl+,", "Settings", hints.settings.x, top, h, glass)
+        if has_enter(u) { draw_compact_hint(dc, l, pal, "Enter", enter_label(u), hints.open.x, top, h, glass) }
+        draw_compact_hint(dc, l, pal, "Ctrl+,", "Settings", hints.settings.x, top, h, glass)
     }
     hints.status_right
 }
@@ -1320,24 +1607,25 @@ fn fitted_end(dc: u64, fonts: [u64; 3], s: str, avail: i32) -> (u64, str) needs 
     (fonts[2], ellipsize_end(dc, fonts[2], s, avail))
 }
 
-fn paint_two_card(dc: u64, g: u64, l: Look, ac: AccentColours, card: Card, theme: Theme, top: i32, glass: Glass) needs { Win } {
-    let x = px(l, if theme == .Main { 12 } else { 32 })
-    let w = px(l, if theme == .Main { 696 } else { 656 })
+fn paint_two_card(dc: u64, g: u64, l: Look, ac: AccentColours, pal: Palette, card: Card, theme: Theme, top: i32, glass: Glass) needs { Win } {
+    let main = theme != .Compact
+    let x = px(l, if main { 12 } else { 32 })
+    let w = px(l, if main { 696 } else { 656 })
     let h = px(l, 128)
-    if theme == .Main {
+    if main {
         if glass != .Off {
             let radius = px(l, 12)
-            round_box(g, G_PANEL_CARD, x, top, w, h, radius)
-            glass_outline(g, glass, x, top, w, h, radius, px(l, 1))
+            round_box(g, pal.panel_card, x, top, w, h, radius)
+            glass_outline(g, pal, glass, x, top, w, h, radius, px(l, 1))
         } else {
-            round_box(g, C_MAIN_SEARCH, x, top, w, h, px(l, 12))
+            round_box(g, pal.search, x, top, w, h, px(l, 12))
         }
     } else {
         let lh = if px(l, 1) < 1 { 1 } else { px(l, 1) }
         if glass != .Off {
-            round_box(g, G_RULE, x, top + h - lh, w, lh, 0)
+            round_box(g, pal.g_rule, x, top + h - lh, w, lh, 0)
         } else {
-            fill(dc, C_COMPACT_RULE, x, top + h - lh, x + w, top + h)
+            fill(dc, pal.rule, x, top + h - lh, x + w, top + h)
         }
     }
     let gap = px(l, 44)
@@ -1347,11 +1635,11 @@ fn paint_two_card(dc: u64, g: u64, l: Look, ac: AccentColours, card: Card, theme
     let arrow = px(l, 36)
     let arrow_x = px(l, 360) - arrow / 2
     let arrow_y = top + (h - arrow) / 2
-    if theme == .Main {
+    if main {
         if glass != .Off {
-            round_box(g, G_CARD_DISC, arrow_x, arrow_y, arrow, arrow, arrow / 2)
+            round_box(g, pal.card_disc, arrow_x, arrow_y, arrow, arrow, arrow / 2)
         } else {
-            round_box(g, C_MAIN_BG, arrow_x, arrow_y, arrow, arrow, arrow / 2)
+            round_box(g, pal.bg, arrow_x, arrow_y, arrow, arrow, arrow / 2)
         }
     }
     let value_top = top + px(l, 33)
@@ -1360,7 +1648,7 @@ fn paint_two_card(dc: u64, g: u64, l: Look, ac: AccentColours, card: Card, theme
     let label_h = px(l, 17)
     let accent_light = if glass != .Off {
         ac.glass_hl_sel
-    } else if theme == .Main {
+    } else if main {
         ac.main_hl_sel
     } else {
         ac.compact_hl_sel
@@ -1373,94 +1661,86 @@ fn paint_two_card(dc: u64, g: u64, l: Look, ac: AccentColours, card: Card, theme
     } else {
         fitted(dc, fonts, card.left_value, avail)
     }
-    write(dc, lf, if glass != .Off { G_TEXT } else { C_MAIN_NAME }, lv, left_cx - avail / 2, value_top, left_cx + avail / 2, value_top + value_h, CENTRE)
+    write(dc, lf, if glass != .Off { pal.g_text } else { pal.name }, lv, left_cx - avail / 2, value_top, left_cx + avail / 2, value_top + value_h, CENTRE)
     let (rf, rv) = fitted(dc, fonts, card.right_value, avail)
-    write(dc, rf, if glass != .Off { G_TEXT } else { C_MAIN_NAME_SEL }, rv, right_cx - avail / 2, value_top, right_cx + avail / 2, value_top + value_h, CENTRE)
+    write(dc, rf, if glass != .Off { pal.g_text } else { pal.name_sel }, rv, right_cx - avail / 2, value_top, right_cx + avail / 2, value_top + value_h, CENTRE)
     let ll = ellipsize(dc, l.card_label, card.left_label, avail)
-    write(dc, l.card_label, if glass != .Off { G_DIM } else { C_MAIN_PATH }, ll, left_cx - avail / 2, label_top, left_cx + avail / 2, label_top + label_h, CENTRE)
+    write(dc, l.card_label, if glass != .Off { pal.g_dim } else { pal.path }, ll, left_cx - avail / 2, label_top, left_cx + avail / 2, label_top + label_h, CENTRE)
     let rl = ellipsize(dc, l.card_label, card.right_label, avail)
     write(dc, l.card_label, accent_light, rl, right_cx - avail / 2, label_top, right_cx + avail / 2, label_top + label_h, CENTRE)
     let at = ellipsize(dc, l.card_arrow, card.middle, arrow)
     write(dc, l.card_arrow, accent_light, at, arrow_x, arrow_y, arrow_x + arrow, arrow_y + arrow, CENTRE)
 }
 
-fn paint_rate_line(dc: u64, l: Look, text: str, slot: PageSlot, glass: Glass) needs { Win } {
+fn paint_rate_line(dc: u64, l: Look, pal: Palette, text: str, slot: PageSlot, glass: Glass) needs { Win } {
     let y = px(l, slot.y)
     let avail = px(l, WIDTH) - px(l, 60)
     let shown = ellipsize(dc, l.small, text, avail)
-    write(dc, l.small, if glass != .Off { G_DIM } else { C_MAIN_PATH }, shown, 0, y, px(l, WIDTH), y + px(l, 17), CENTRE)
+    write(dc, l.small, if glass != .Off { pal.g_dim } else { pal.path }, shown, 0, y, px(l, WIDTH), y + px(l, 17), CENTRE)
 }
 
-fn paint_other_head(dc: u64, l: Look, slot: PageSlot, glass: Glass) needs { Win } {
+fn paint_other_head(dc: u64, l: Look, pal: Palette, slot: PageSlot, glass: Glass) needs { Win } {
     let y = px(l, slot.y)
-    write(dc, l.main_heading, if glass != .Off { G_DIM } else { C_MAIN_HEADING }, "Other currencies", px(l, 30), y, px(l, 690), y + px(l, 17), LEFT)
+    write(dc, l.main_heading, if glass != .Off { pal.g_dim } else { pal.heading }, "Other currencies", px(l, 30), y, px(l, 690), y + px(l, 17), LEFT)
 }
 
-priv fn paint_other_row(dc: u64, g: u64, l: Look, ac: AccentColours, theme: Theme, slot: PageSlot, other: OtherValue, selected: bool, glass: Glass) needs { Win } {
+priv fn paint_other_row(dc: u64, g: u64, l: Look, ac: AccentColours, pal: Palette, theme: Theme, slot: PageSlot, other: OtherValue, selected: bool, glass: Glass, selector: Selector, mode: Mode) needs { Win } {
     let top = px(l, slot.y)
     let h = px(l, slot.h)
-    if theme == .Main {
-        if selected {
-            if glass != .Off {
-                round_box(g, G_PANEL_SEL, px(l, 12), top, px(l, 696), h, px(l, 8))
-                glass_outline(g, glass, px(l, 12), top, px(l, 696), h, px(l, 8), px(l, 1))
-            } else {
-                round_box(g, C_MAIN_SEL, px(l, 12), top, px(l, 696), h, px(l, 8))
-            }
-        }
+    let row_x = px(l, 12)
+    let row_w = px(l, 696)
+    if selected {
+        paint_row_selector(g, l, ac, selector, mode, glass, pal, row_x, top, row_w, h)
+    }
+    if theme != .Compact {
         let sq = px(l, 20)
         let sx = px(l, 30)
         let sy = top + px(l, 8)
         round_box(g, ac.base, sx, sy, sq, sq, px(l, 5))
-        write(dc, l.opt_name, C_MAIN_BG, "=", sx, sy, sx + sq, sy + sq, CENTRE)
+        write(dc, l.opt_name, pal.bg, "=", sx, sy, sx + sq, sy + sq, CENTRE)
         let left = px(l, 60)
-        let right = px(l, 690)
+        let right = selected_text_right(l, row_x, top, row_w, h, selected, px(l, 690))
         let meta_w = std.num.min(text_width(dc, l.main_path, other.label), (right - left) * 3 / 5)
         let meta_x = right - meta_w
         let name_font = if selected { l.main_name_sel } else { l.main_name }
-        let name_col = if glass != .Off { G_TEXT } else if selected { C_MAIN_NAME_SEL } else { C_MAIN_NAME }
+        let name_col = if glass != .Off { pal.g_text } else if selected { pal.name_sel } else { pal.name }
         let name = ellipsize(dc, name_font, other.text, meta_x - px(l, 16) - left)
         write(dc, name_font, name_col, name, left, top, meta_x - px(l, 16), top + h, LEFT)
-        let detail_col = if glass != .Off { if selected { G_PATH_SEL } else { G_DIM } } else if selected { C_MAIN_PATH_SEL } else { C_MAIN_PATH }
+        let detail_col = if glass != .Off { if selected { pal.g_path_sel } else { pal.g_dim } } else if selected { pal.path_sel } else { pal.path }
         write(dc, l.main_path, detail_col, other.label, meta_x, top, right, top + h, PATH_RIGHT)
     } else {
-        if selected {
-            let bw = px(l, 4)
-            let bh = px(l, 16)
-            round_box(g, ac.base, px(l, 18), top + (h - bh) / 2, bw, bh, px(l, 2))
-        }
         let left = px(l, 32)
-        let right = px(l, 688)
+        let right = selected_text_right(l, row_x, top, row_w, h, selected, px(l, 688))
         let meta_w = std.num.min(text_width(dc, l.compact_meta, other.label), (right - left) * 3 / 5)
         let meta_x = right - meta_w
         let name_font = if selected { l.compact_name_sel } else { l.compact_name }
-        let name_col = if glass != .Off { G_TEXT } else if selected { C_COMPACT_NAME_SEL } else { C_COMPACT_NAME }
+        let name_col = if glass != .Off { pal.g_text } else if selected { pal.name_sel } else { pal.name }
         let name = ellipsize(dc, name_font, other.text, meta_x - px(l, 16) - left)
         write(dc, name_font, name_col, name, left, top, meta_x - px(l, 16), top + h, LEFT)
-        let meta_col = if glass != .Off { if selected { G_PATH_SEL } else { G_PLACEHOLDER } } else if selected { C_COMPACT_META_SEL } else { C_COMPACT_META }
+        let meta_col = if glass != .Off { if selected { pal.g_path_sel } else { pal.g_placeholder } } else if selected { pal.path_sel } else { pal.path }
         write(dc, l.compact_meta, meta_col, other.label, meta_x, top, right, top + h, PATH_RIGHT)
     }
 }
 
-fn paint_page(dc: u64, g: u64, l: Look, ac: AccentColours, u: Ui, theme: Theme, glass: Glass) needs { Win } {
+fn paint_page(dc: u64, g: u64, l: Look, ac: AccentColours, u: Ui, theme: Theme, glass: Glass, arr: Arrangement) needs { Win } {
+    let pal = palette(u.mode, glass)
     let cl = card_layout(u) ?? CardLayout { rate: false, others: 0 }
-    let arr = arrange(u.hits, theme)
     let placed = layout_page(theme, .Some(cl), arr, u.top)
     for p in placed {
         match p.kind {
             .Card => match u.card {
-                .Some(card) => paint_two_card(dc, g, l, ac, card, theme, px(l, p.y), glass),
+                .Some(card) => paint_two_card(dc, g, l, ac, pal, card, theme, px(l, p.y), glass),
                 .None => {}
             },
             .Rate => match u.card {
-                .Some(card) => paint_rate_line(dc, l, card.rate_line, p, glass),
+                .Some(card) => paint_rate_line(dc, l, pal, card.rate_line, p, glass),
                 .None => {}
             },
-            .OtherHead => paint_other_head(dc, l, p, glass),
+            .OtherHead => paint_other_head(dc, l, pal, p, glass),
             .Other { index } => match u.card {
                 .Some(card) => {
                     if index < card.others.len() {
-                        paint_other_row(dc, g, l, ac, theme, p, card.others[index], u.pick == .Other(index), glass)
+                        paint_other_row(dc, g, l, ac, pal, theme, p, card.others[index], u.pick == .Other(index), glass, u.selector, u.mode)
                     }
                 }
                 .None => {}
@@ -1469,11 +1749,11 @@ fn paint_page(dc: u64, g: u64, l: Look, ac: AccentColours, u: Ui, theme: Theme, 
                 let hit = u.hits[index]
                 let selected = u.pick == .Hit(index)
                 let row = Placed { row: 0, y: p.y, h: p.h, heading_y: p.heading_y, heading_h: p.heading_h, heading }
-                if heading != 0 { paint_heading(dc, l, theme, row, glass) }
-                if theme == .Main {
-                    paint_main_row(dc, g, l, ac, u, row, hit, selected, glass)
+                if heading != 0 { paint_heading(dc, l, theme, pal, row, glass) }
+                if theme != .Compact {
+                    paint_main_row(dc, g, l, ac, pal, u, row, hit, selected, glass)
                 } else {
-                    paint_compact_row(dc, g, l, ac, u, row, hit, selected, glass)
+                    paint_compact_row(dc, g, l, ac, pal, u, row, hit, selected, glass)
                 }
             }
         }
@@ -1494,22 +1774,22 @@ fn thumb_box(g: u64, ox: i32, oy: i32, tw: i32, th: i32, x: i32, y: i32, w: i32,
     round_box(g, argb, rx, ry, rw, rh, rr)
 }
 
-fn thumb_logo(g: u64, ox: i32, oy: i32, tw: i32, th: i32, x: i32, y: i32, size: i32, argb: u32) needs { Win } {
+fn thumb_logo(g: u64, ox: i32, oy: i32, tw: i32, th: i32, x: i32, y: i32, size: i32, argb: u32, bar_argb: u32) needs { Win } {
     let s = tx(size, tw).to_f32()
-    logo(g, (ox + tx(x, tw)).to_f32(), (oy + ty(y, th)).to_f32(), s, argb, C_LOGO_BAR, true)
+    logo(g, (ox + tx(x, tw)).to_f32(), (oy + ty(y, th)).to_f32(), s, argb, bar_argb, true)
 }
 
-fn paint_thumb_main(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours) needs { Win } {
-    thumb_box(g, ox, oy, tw, th, 12, 12, 696, 54, C_MAIN_SEARCH, 12)
+fn paint_thumb_main(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
+    thumb_box(g, ox, oy, tw, th, 16, 16, 688, 50, pal.search, 12)
     let ms = tx(18, tw).to_f32()
-    magnifier(g, (ox + tx(30, tw)).to_f32(), (oy + ty(30, th)).to_f32(), ms, ms * 1.9 / 24.0, C_SEARCH_ICON)
-    thumb_box(g, ox, oy, tw, th, 60, 30, 11, 17, C_MAIN_QUERY, 2)
-    thumb_box(g, ox, oy, tw, th, 75, 30, 11, 17, C_MAIN_QUERY, 2)
+    magnifier(g, (ox + tx(30, tw)).to_f32(), (oy + ty(30, th)).to_f32(), ms, ms * 1.9 / 24.0, pal.search_icon)
+    thumb_box(g, ox, oy, tw, th, 60, 30, 11, 17, pal.query, 2)
+    thumb_box(g, ox, oy, tw, th, 75, 30, 11, 17, pal.query, 2)
     thumb_box(g, ox, oy, tw, th, 91, 27, 2, 23, c.base, 1)
-    thumb_logo(g, ox, oy, tw, th, 670, 28, 22, c.base)
+    thumb_logo(g, ox, oy, tw, th, 670, 28, 22, c.base, pal.logo_back)
     let headings: [[i32; 2]; 3] = [[77, 28], [212, 23], [347, 36]]
-    for hd in headings { thumb_box(g, ox, oy, tw, th, 30, hd[0] + 5, hd[1], 6, C_MAIN_HEADING, 2) }
-    thumb_box(g, ox, oy, tw, th, 12, 231, 696, 36, C_MAIN_SEL, 8)
+    for hd in headings { thumb_box(g, ox, oy, tw, th, 30, hd[0] + 5, hd[1], 6, pal.heading, 2) }
+    thumb_box(g, ox, oy, tw, th, 12, 231, 696, 36, pal.sel, 8)
     let rows: [i32; 8] = [96, 132, 168, 231, 267, 303, 366, 402]
     let kinds: [i32; 8] = [0, 0, 0, 1, 1, 1, 2, 2]
     let name_w: [i32; 8] = [82, 88, 120, 84, 78, 62, 64, 52]
@@ -1518,32 +1798,32 @@ fn paint_thumb_main(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours
     for i in 0..rows.len() {
         let top = rows[i]
         let selected = i == 3
-        let icon_col = if selected { C_MAIN_NAME_SEL } else { C_MAIN_PATH }
+        let icon_col = if selected { pal.name_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 30, top + 10, 16, 16, icon_col, 4)
-        let ncol = if selected { C_MAIN_NAME_SEL } else { C_MAIN_NAME }
+        let ncol = if selected { pal.name_sel } else { pal.name }
         let hcol = if selected { c.main_hl_sel } else { c.main_hl }
         let hw = hl_w[i]
         let nw = name_w[i] - hw
         thumb_box(g, ox, oy, tw, th, 60, top + 14, hw, 7, hcol, 2)
         thumb_box(g, ox, oy, tw, th, 60 + hw, top + 14, nw, 7, ncol, 2)
-        let pcol = if selected { C_MAIN_PATH_SEL } else if kinds[i] == 0 { C_MAIN_APP_PATH } else { C_MAIN_PATH }
+        let pcol = if selected { pal.path_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 690 - path_w[i], top + 16, path_w[i], 5, pcol, 1)
     }
-    thumb_logo(g, ox, oy, tw, th, 30, 466, 14, c.base)
-    thumb_box(g, ox, oy, tw, th, 52, 470, 70, 5, C_FOOTER, 1)
-    thumb_box(g, ox, oy, tw, th, 450, 463, 38, 20, C_KEY_BG, 4)
-    thumb_box(g, ox, oy, tw, th, 456, 470, 26, 5, C_KEY_FG, 1)
-    thumb_box(g, ox, oy, tw, th, 494, 470, 28, 5, C_FOOTER, 1)
-    thumb_box(g, ox, oy, tw, th, 538, 463, 68, 20, C_KEY_BG, 4)
-    thumb_box(g, ox, oy, tw, th, 544, 470, 56, 5, C_KEY_FG, 1)
-    thumb_box(g, ox, oy, tw, th, 612, 470, 78, 5, C_FOOTER, 1)
+    thumb_logo(g, ox, oy, tw, th, 30, 466, 14, c.base, pal.logo_back)
+    thumb_box(g, ox, oy, tw, th, 52, 470, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 450, 463, 38, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 456, 470, 26, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 494, 470, 28, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 538, 463, 68, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 544, 470, 56, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 612, 470, 78, 5, pal.footer, 1)
 }
 
-fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours) needs { Win } {
-    thumb_box(g, ox, oy, tw, th, 32, 17, 15, 20, C_COMPACT_QUERY, 2)
-    thumb_box(g, ox, oy, tw, th, 51, 17, 14, 20, C_COMPACT_QUERY, 2)
+fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
+    thumb_box(g, ox, oy, tw, th, 32, 17, 15, 20, pal.query, 2)
+    thumb_box(g, ox, oy, tw, th, 51, 17, 14, 20, pal.query, 2)
     thumb_box(g, ox, oy, tw, th, 69, 15, 2, 25, c.base, 1)
-    thumb_box(g, ox, oy, tw, th, 32, 58, 656, 1, C_COMPACT_RULE, 0)
+    thumb_box(g, ox, oy, tw, th, 32, 58, 656, 1, pal.rule, 0)
     let name_w: [i32; 13] = [78, 84, 116, 82, 78, 62, 64, 52, 88, 96, 94, 82, 58]
     let hl_w: [i32; 13] = [12, 12, 12, 11, 11, 11, 12, 10, 11, 11, 11, 11, 11]
     let meta_w: [i32; 13] = [46, 46, 46, 190, 152, 124, 100, 96, 146, 162, 158, 164, 104]
@@ -1551,7 +1831,7 @@ fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColo
         let top = 77 + 28 * i.to_i32()
         let selected = i == 3
         if selected { thumb_box(g, ox, oy, tw, th, 18, top + 6, 4, 16, c.base, 2) }
-        let ncol = if selected { C_COMPACT_NAME_SEL } else { C_COMPACT_NAME }
+        let ncol = if selected { pal.name_sel } else { pal.name }
         let hcol = if selected { c.compact_hl_sel } else { c.compact_hl }
         let hw = hl_w[i]
         let nw = name_w[i] - hw
@@ -1568,26 +1848,113 @@ fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColo
             thumb_box(g, ox, oy, tw, th, 32, top + 10, hw, 7, hcol, 2)
             thumb_box(g, ox, oy, tw, th, 32 + hw, top + 10, nw, 7, ncol, 2)
         }
-        let mcol = if selected { C_COMPACT_META_SEL } else { C_COMPACT_META }
+        let mcol = if selected { pal.path_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 688 - meta_w[i], top + 11, meta_w[i], 5, mcol, 1)
     }
-    thumb_box(g, ox, oy, tw, th, 32, 474, 70, 5, C_FOOTER, 1)
-    thumb_box(g, ox, oy, tw, th, 448, 473, 34, 6, C_COMPACT_KEY_FG, 1)
-    thumb_box(g, ox, oy, tw, th, 488, 474, 30, 5, C_FOOTER, 1)
-    thumb_box(g, ox, oy, tw, th, 536, 473, 64, 6, C_COMPACT_KEY_FG, 1)
-    thumb_box(g, ox, oy, tw, th, 606, 474, 82, 5, C_FOOTER, 1)
+    thumb_box(g, ox, oy, tw, th, 32, 474, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 448, 473, 34, 6, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 488, 474, 30, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 536, 473, 64, 6, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 606, 474, 82, 5, pal.footer, 1)
 }
 
-priv fn paint_section_heading(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, label: str, value: str, left: i32, y: i32, h: i32, active: bool, glass: Glass) needs { Win } {
-    let font = if theme == .Main { l.main_heading } else { l.compact_label }
-    let label_col = if glass != .Off {
-        G_DIM
-    } else if theme == .Main {
-        C_ST_LABEL
-    } else {
-        C_ST_LABEL_COMPACT
+fn paint_thumb_split(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
+    // Top slab is the search bar itself (no nested box inside the 64px slab).
+    let ms = tx(18, tw).to_f32()
+    magnifier(g, (ox + tx(30, tw)).to_f32(), (oy + ty(23, th)).to_f32(), ms, ms * 1.9 / 24.0, pal.search_icon)
+    thumb_box(g, ox, oy, tw, th, 60, 24, 11, 17, pal.query, 2)
+    thumb_box(g, ox, oy, tw, th, 75, 24, 11, 17, pal.query, 2)
+    thumb_box(g, ox, oy, tw, th, 91, 21, 2, 23, c.base, 1)
+    thumb_logo(g, ox, oy, tw, th, 670, 21, 22, c.base, pal.logo_back)
+    // Bottom slab list and footer.
+    thumb_box(g, ox, oy, tw, th, 30, 88, 32, 6, pal.heading, 2)
+    let name_w: [i32; 4] = [82, 94, 76, 88]
+    let path_w: [i32; 4] = [48, 214, 146, 182]
+    let hl_w: [i32; 4] = [12, 12, 11, 11]
+    for i in 0..4u64 {
+        let top = 108 + 36 * i.to_i32()
+        let selected = i == 1
+        if selected {
+            thumb_box(g, ox, oy, tw, th, 12, top, 696, 36, accent_percent(c.base, 14), 8)
+            thumb_box(g, ox, oy, tw, th, 14, top + 5, 3, 26, c.base, 1)
+        }
+        let icon_col = if selected { pal.name_sel } else { pal.path }
+        thumb_box(g, ox, oy, tw, th, 30, top + 10, 16, 16, icon_col, 4)
+        let ncol = if selected { pal.name_sel } else { pal.name }
+        let hcol = if selected { c.main_hl_sel } else { c.main_hl }
+        let hw = hl_w[i]
+        let nw = name_w[i] - hw
+        thumb_box(g, ox, oy, tw, th, 60, top + 14, hw, 7, hcol, 2)
+        thumb_box(g, ox, oy, tw, th, 60 + hw, top + 14, nw, 7, ncol, 2)
+        let pcol = if selected { pal.path_sel } else { pal.path }
+        thumb_box(g, ox, oy, tw, th, 690 - path_w[i], top + 16, path_w[i], 5, pcol, 1)
     }
-    let title_col = if theme == .Main { C_ST_TITLE } else { C_ST_TITLE_COMPACT }
+    thumb_logo(g, ox, oy, tw, th, 30, 471, 14, c.base, pal.logo_back)
+    thumb_box(g, ox, oy, tw, th, 52, 475, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 450, 468, 38, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 456, 475, 26, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 494, 475, 28, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 538, 468, 68, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 544, 475, 56, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 612, 475, 78, 5, pal.footer, 1)
+}
+
+/// Collapsed Pill preview: one slim full-radius bar centred vertically in the 720x500 space.
+fn paint_thumb_pill(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
+    let top = 218
+    thumb_logo(g, ox, oy, tw, th, 26, top + 21, 22, c.base, pal.logo_back)
+    thumb_box(g, ox, oy, tw, th, 68, top + 24, 11, 17, pal.query, 2)
+    thumb_box(g, ox, oy, tw, th, 83, top + 24, 11, 17, pal.query, 2)
+    thumb_box(g, ox, oy, tw, th, 99, top + 21, 2, 23, c.base, 1)
+    thumb_box(g, ox, oy, tw, th, 624, top + 21, 70, 22, pal.key_bg, 11)
+    thumb_box(g, ox, oy, tw, th, 636, top + 29, 46, 5, pal.footer, 2)
+}
+
+fn paint_thumb_base(g: u64, th: Theme, thumb_x: i32, thumb_y: i32, thumb_w: i32, thumb_h: i32, thumb_r: i32, solid: Palette) needs { Win } {
+    match th {
+        .SplitDeck => {
+            thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, 0, 720, 64, solid.bg, 14)
+            thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, 74, 720, 426, solid.bg, 14)
+        }
+        .Pill => thumb_box(g, thumb_x, thumb_y, thumb_w, thumb_h, 0, 218, 720, 64, solid.bg, 32),
+        _ => round_box(g, solid.bg, thumb_x, thumb_y, thumb_w, thumb_h, thumb_r),
+    }
+}
+
+fn paint_thumb_content(g: u64, th: Theme, thumb_x: i32, thumb_y: i32, thumb_w: i32, thumb_h: i32, c: AccentColours, solid: Palette) needs { Win } {
+    match th {
+        .SplitDeck => paint_thumb_split(g, thumb_x, thumb_y, thumb_w, thumb_h, c, solid),
+        .Pill => paint_thumb_pill(g, thumb_x, thumb_y, thumb_w, thumb_h, c, solid),
+        .Compact => paint_thumb_compact(g, thumb_x, thumb_y, thumb_w, thumb_h, c, solid),
+        _ => paint_thumb_main(g, thumb_x, thumb_y, thumb_w, thumb_h, c, solid),
+    }
+}
+
+fn thumb_temp_dib(w: i32, h: i32) -> (u64, u64, u64, u64) needs { Win } {
+    let header = dib_header(w, h)
+    let bits: [u64; 1] = [0]
+    let dc = Win.memory_dc(0)
+    let bmp = Win.dib_section(0, header, 0, mut bits, 0, 0)
+    if dc == 0 || bmp == 0 || bits[0] == 0 {
+        if bmp != 0 { let _ = Win.delete_object(bmp) }
+        if dc != 0 { let _ = Win.delete_dc(dc) }
+        return (0, 0, 0, 0)
+    }
+    let old = Win.select(dc, bmp)
+    (dc, bmp, old, bits[0])
+}
+
+fn thumb_temp_free(dc: u64, bmp: u64, old: u64) needs { Win } {
+    if dc != 0 && old != 0 { let _ = Win.select(dc, old) }
+    if bmp != 0 { let _ = Win.delete_object(bmp) }
+    if dc != 0 { let _ = Win.delete_dc(dc) }
+}
+
+priv fn paint_section_heading(dc: u64, g: u64, l: Look, theme: Theme, pal: Palette, c: AccentColours, label: str, value: str, left: i32, y: i32, h: i32, active: bool, glass: Glass) needs { Win } {
+    let main = theme != .Compact
+    let font = if main { l.main_heading } else { l.compact_label }
+    let label_col = if glass != .Off { pal.g_dim } else { pal.st_label }
+    let title_col = pal.st_title
     let text_x = left + px(l, 12)
     let right = px(l, 690)
     if active {
@@ -1602,113 +1969,150 @@ priv fn paint_section_heading(dc: u64, g: u64, l: Look, theme: Theme, c: AccentC
     }
 }
 
-/// Right-aligned three-option segmented control Off | Frosted | Liquid on the Glass row.
-fn paint_glass_segments(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, current: Glass, glass: Glass, dy: i32) needs { Win } {
-    let first = settings_glass_segment(theme, 0)
-    let last = settings_glass_segment(theme, 2)
+fn paint_segment_frame(g: u64, l: Look, pal: Palette, glass: Glass, x0: i32, y0: i32, total_w: i32, h: i32, radius: i32) needs { Win } {
+    if glass != .Off {
+        round_box(g, pal.panel_card, x0, y0, total_w, h, radius)
+        glass_outline(g, pal, glass, x0, y0, total_w, h, radius, px(l, 1))
+    } else {
+        round_box(g, pal.st_border, x0, y0, total_w, h, radius)
+        let bi = px(l, 1)
+        round_box(g, pal.st_opt_bg, x0 + bi, y0 + bi, total_w - bi * 2, h - bi * 2, std.num.max(0, radius - bi))
+    }
+}
+
+fn paint_segment_setup(g: u64, l: Look, pal: Palette, glass: Glass, dy: i32, first: Rect, last: Rect) -> (i32, i32) needs { Win } {
     let x0 = px(l, first.x)
     let y0 = px(l, first.y) - dy
     let total_w = px(l, last.x + last.w - first.x)
     let h = px(l, first.h)
     let radius = px(l, 6)
-    if glass != .Off {
-        round_box(g, G_PANEL_CARD, x0, y0, total_w, h, radius)
-        glass_outline(g, glass, x0, y0, total_w, h, radius, px(l, 1))
-    } else {
-        let border = if theme == .Main { C_ST_BORDER } else { C_ST_BORDER_COMPACT }
-        round_box(g, border, x0, y0, total_w, h, radius)
-        let bi = px(l, 1)
-        round_box(g, C_ST_OPT_BG, x0 + bi, y0 + bi, total_w - bi * 2, h - bi * 2, std.num.max(0, radius - bi))
-    }
+    paint_segment_frame(g, l, pal, glass, x0, y0, total_w, h, radius)
     let inset = px(l, 2)
-    let seg_r = std.num.max(0, radius - inset)
-    let font = if theme == .Main { l.main_heading } else { l.compact_label }
-    for i in 0..GLASS_COUNT {
-        let r = settings_glass_segment(theme, i)
-        let x = px(l, r.x)
-        let y = px(l, r.y) - dy
-        let w = px(l, r.w)
-        let hh = px(l, r.h)
-        let selected = glass_index(current) == i
-        if selected {
-            round_box(g, c.base, x + inset, y + inset, w - inset * 2, hh - inset * 2, seg_r)
-            write(dc, font, C_MAIN_BG, glass_name(glass_at(i)), x, y, x + w, y + hh, CENTRE)
-        } else {
-            let col = if glass != .Off { G_DIM } else if theme == .Main { C_ST_OPT_INK } else { C_ST_OPT_INK_COMPACT }
-            write(dc, font, col, glass_name(glass_at(i)), x, y, x + w, y + hh, CENTRE)
-        }
+    (inset, std.num.max(0, radius - inset))
+}
+
+fn paint_segment_item(dc: u64, g: u64, l: Look, pal: Palette, c: AccentColours, accent: Accent, glass: Glass, dy: i32, r: Rect, selected: bool, label: str, font: u64, inset: i32, seg_r: i32) needs { Win } {
+    let x = px(l, r.x)
+    let y = px(l, r.y) - dy
+    let w = px(l, r.w)
+    let hh = px(l, r.h)
+    if selected {
+        round_box(g, c.base, x + inset, y + inset, w - inset * 2, hh - inset * 2, seg_r)
+        write(dc, font, segment_ink(accent, pal.mode), label, x, y, x + w, y + hh, CENTRE)
+    } else {
+        let col = if glass != .Off { pal.g_dim } else { pal.st_opt_ink }
+        write(dc, font, col, label, x, y, x + w, y + hh, CENTRE)
     }
 }
 
-/// Right-aligned clickable shortcut box, styled like the glass segmented control.
-fn paint_shortcut_box(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, u: Ui, glass: Glass, dy: i32) needs { Win } {
+/// Right-aligned Dark | Light segmented control.
+fn paint_mode_segments(dc: u64, g: u64, l: Look, theme: Theme, pal: Palette, c: AccentColours, accent: Accent, current: Mode, glass: Glass, dy: i32) needs { Win } {
+    let first = settings_mode_segment(theme, 0)
+    let last = settings_mode_segment(theme, 1)
+    let geo = paint_segment_setup(g, l, pal, glass, dy, first, last)
+    let font = if theme != .Compact { l.main_heading } else { l.compact_label }
+    for i in 0..MODE_COUNT {
+        let r = settings_mode_segment(theme, i)
+        paint_segment_item(dc, g, l, pal, c, accent, glass, dy, r, mode_index(current) == i, mode_name(mode_at(i)), font, geo.0, geo.1)
+    }
+}
+
+/// Right-aligned Left Pill | Comet Fade | Hollow Frame segmented control.
+fn paint_selector_segments(dc: u64, g: u64, l: Look, theme: Theme, pal: Palette, c: AccentColours, accent: Accent, current: Selector, glass: Glass, dy: i32) needs { Win } {
+    let first = settings_selector_segment(theme, 0)
+    let last = settings_selector_segment(theme, 2)
+    let geo = paint_segment_setup(g, l, pal, glass, dy, first, last)
+    let font = if theme != .Compact { l.main_heading } else { l.compact_label }
+    for i in 0..SELECTOR_COUNT {
+        let r = settings_selector_segment(theme, i)
+        paint_segment_item(dc, g, l, pal, c, accent, glass, dy, r, selector_index(current) == i, selector_name(selector_at(i)), font, geo.0, geo.1)
+    }
+}
+
+/// Right-aligned three-option segmented control Off | Frosted | Liquid on the Glass row.
+fn paint_glass_segments(dc: u64, g: u64, l: Look, theme: Theme, pal: Palette, c: AccentColours, accent: Accent, current: Glass, glass: Glass, dy: i32) needs { Win } {
+    let first = settings_glass_segment(theme, 0)
+    let last = settings_glass_segment(theme, 2)
+    let geo = paint_segment_setup(g, l, pal, glass, dy, first, last)
+    let font = if theme != .Compact { l.main_heading } else { l.compact_label }
+    for i in 0..GLASS_COUNT {
+        let r = settings_glass_segment(theme, i)
+        paint_segment_item(dc, g, l, pal, c, accent, glass, dy, r, glass_index(current) == i, glass_name(glass_at(i)), font, geo.0, geo.1)
+    }
+}
+
+fn paint_shortcut_box(dc: u64, g: u64, l: Look, theme: Theme, pal: Palette, c: AccentColours, u: Ui, glass: Glass, dy: i32) needs { Win } {
     let r = settings_shortcut_box()
     let x = px(l, r.x)
     let y = px(l, r.y) - dy
     let w = px(l, r.w)
     let h = px(l, r.h)
     let radius = px(l, 6)
-    let font = if theme == .Main { l.main_heading } else { l.compact_label }
+    let font = if theme != .Compact { l.main_heading } else { l.compact_label }
     if u.recording {
         round_box(g, c.base, x, y, w, h, radius)
-        write(dc, font, C_MAIN_BG, "Press keys…", x, y, x + w, y + h, CENTRE)
+        write(dc, font, segment_ink(u.accent, u.mode), "Press keys…", x, y, x + w, y + h, CENTRE)
         return
     }
-    if glass != .Off {
-        round_box(g, G_PANEL_CARD, x, y, w, h, radius)
-        glass_outline(g, glass, x, y, w, h, radius, px(l, 1))
-    } else {
-        let border = if theme == .Main { C_ST_BORDER } else { C_ST_BORDER_COMPACT }
-        round_box(g, border, x, y, w, h, radius)
-        let bi = px(l, 1)
-        round_box(g, C_ST_OPT_BG, x + bi, y + bi, w - bi * 2, h - bi * 2, std.num.max(0, radius - bi))
-    }
-    let col = if glass != .Off { G_DIM } else if theme == .Main { C_ST_OPT_INK } else { C_ST_OPT_INK_COMPACT }
+    paint_segment_frame(g, l, pal, glass, x, y, w, h, radius)
+    let col = if glass != .Off { pal.g_dim } else { pal.st_opt_ink }
     let label = format_shortcut(u.shortcut)
     write(dc, font, col, label, x, y, x + w, y + h, CENTRE)
 }
 
-fn paint_settings_header(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColours, glass: Glass) needs { Win } {
-    if theme == .Main {
+fn paint_settings_header(dc: u64, g: u64, l: Look, theme: Theme, pal: Palette, c: AccentColours, glass: Glass) needs { Win } {
+    if theme != .Compact {
+        let top = px(l, search_field_top(theme))
+        let dy = top - px(l, 12)
         if glass != .Off {
-            let radius = px(l, 12)
-            round_box(g, G_PANEL_SEARCH, px(l, 12), px(l, 12), px(l, 696), px(l, 54), radius)
-            glass_outline(g, glass, px(l, 12), px(l, 12), px(l, 696), px(l, 54), radius, px(l, 1))
-            back_arrow(g, px(l, 30).to_f32(), px(l, 30).to_f32(), px(l, 18).to_f32(), pxf(l, 1.5), G_DIM)
+            if theme == .Standard {
+                let radius = px(l, 12)
+                round_box(g, pal.panel_search, px(l, 12), top, px(l, 696), px(l, search_field_height()), radius)
+                glass_outline(g, pal, glass, px(l, 12), top, px(l, 696), px(l, search_field_height()), radius, px(l, 1))
+            } else if theme == .Pill {
+                let h = if px(l, 1) < 1 { 1 } else { px(l, 1) }
+                round_box(g, pal.g_rule, px(l, 24), px(l, 64), px(l, 672), h, 0)
+            }
+            back_arrow(g, px(l, 30).to_f32(), (px(l, 30) + dy).to_f32(), px(l, 18).to_f32(), pxf(l, 1.5), pal.g_dim)
         } else {
-            round_box(g, C_MAIN_SEARCH, px(l, 12), px(l, 12), px(l, 696), px(l, 54), px(l, 12))
-            back_arrow(g, px(l, 30).to_f32(), px(l, 30).to_f32(), px(l, 18).to_f32(), pxf(l, 1.5), C_ST_BACK)
+            if theme == .Standard {
+                round_box(g, pal.search, px(l, 12), top, px(l, 696), px(l, search_field_height()), px(l, 12))
+            } else if theme == .Pill {
+                let h = if px(l, 1) < 1 { 1 } else { px(l, 1) }
+                fill(dc, pal.rule, px(l, 24), px(l, 64), px(l, 696), px(l, 64) + h)
+            }
+            back_arrow(g, px(l, 30).to_f32(), (px(l, 30) + dy).to_f32(), px(l, 18).to_f32(), pxf(l, 1.5), pal.st_back)
         }
-        write(dc, l.input_main, C_ST_TITLE, "Settings", px(l, 60), px(l, 12), px(l, 650), px(l, 66), LEFT)
-        logo(g, px(l, 670).to_f32(), px(l, 28).to_f32(), px(l, 22).to_f32(), c.base, C_LOGO_BAR, false)
+        write(dc, l.input_main, pal.st_title, "Settings", px(l, 60), top, px(l, 650), top + px(l, search_field_height()), LEFT)
+        logo(g, px(l, 674).to_f32(), (px(l, 28) + dy).to_f32(), px(l, 22).to_f32(), c.base, pal.logo_back, false)
     } else {
         let h = if px(l, 1) < 1 { 1 } else { px(l, 1) }
         if glass != .Off {
-            round_box(g, G_RULE, 0, px(l, 57), px(l, 720), h, 0)
-            back_arrow(g, px(l, 32).to_f32(), px(l, 19).to_f32(), px(l, 20).to_f32(), pxf(l, 1.667), G_DIM)
+            round_box(g, pal.g_rule, 0, px(l, 57), px(l, 720), h, 0)
+            back_arrow(g, px(l, 32).to_f32(), px(l, 19).to_f32(), px(l, 20).to_f32(), pxf(l, 1.667), pal.g_dim)
         } else {
-            fill(dc, C_COMPACT_RULE, 0, px(l, 57), px(l, 720), px(l, 57) + h)
-            back_arrow(g, px(l, 32).to_f32(), px(l, 19).to_f32(), px(l, 20).to_f32(), pxf(l, 1.667), C_ST_BACK_COMPACT)
+            fill(dc, pal.rule, 0, px(l, 57), px(l, 720), px(l, 57) + h)
+            back_arrow(g, px(l, 32).to_f32(), px(l, 19).to_f32(), px(l, 20).to_f32(), pxf(l, 1.667), pal.st_back)
         }
-        write(dc, l.input_compact, C_ST_TITLE_COMPACT, "Settings", px(l, 64), 0, px(l, 688), px(l, 58), LEFT)
+        write(dc, l.input_compact, pal.st_title, "Settings", px(l, 64), 0, px(l, 688), px(l, 58), LEFT)
     }
 }
 
 /// Static footer strip at `top` with height `h`, without the status text; returns status_right.
-fn paint_footer_chrome_at(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, top: i32, h: i32) -> i32 needs { Win } {
-    let c = accent_colours(u.accent)
-    if u.theme == .Main {
+fn paint_footer_chrome_at(dc: u64, g: u64, l: Look, u: Ui, pal: Palette, glass: Glass, top: i32, h: i32) -> i32 needs { Win } {
+    let c = accent_colours(u.accent, u.mode)
+    if u.theme != .Compact {
         let mid = top + h / 2
-        logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, C_LOGO_BAR, true)
-        draw_main_hints(dc, g, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
+        logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, pal.logo_back, true)
+        draw_main_hints(dc, g, l, pal, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
     } else {
-        draw_compact_hints(dc, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
+        draw_compact_hints(dc, l, pal, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
     }
 }
 
 /// Status boundary matching the fixed Esc/Back + Enter/Apply hint widths on the Settings screen.
 fn settings_status_right(dc: u64, l: Look, theme: Theme) -> i32 needs { Win } {
-    if theme == .Main {
+    if theme != .Compact {
         let right = px(l, 690)
         let w1 = main_hint_width(dc, l, "Esc", "Back")
         let w2 = main_hint_width(dc, l, "Enter", "Apply")
@@ -1722,7 +2126,7 @@ fn settings_status_right(dc: u64, l: Look, theme: Theme) -> i32 needs { Win } {
 }
 
 /// Right-aligned sign-in toggle: accent pill with a dark knob when on, quiet bordered pill when off.
-fn paint_startup_toggle(g: u64, l: Look, theme: Theme, c: AccentColours, on: bool, glass: Glass, dy: i32) needs { Win } {
+fn paint_startup_toggle(g: u64, l: Look, theme: Theme, pal: Palette, c: AccentColours, on: bool, glass: Glass, dy: i32) needs { Win } {
     let r = settings_startup_toggle()
     let x = px(l, r.x)
     let y = px(l, r.y) - dy
@@ -1734,43 +2138,47 @@ fn paint_startup_toggle(g: u64, l: Look, theme: Theme, c: AccentColours, on: boo
     if knob < 1 { return }
     if on {
         round_box(g, c.base, x, y, w, h, radius)
-        round_box(g, C_MAIN_BG, x + w - inset - knob, y + inset, knob, knob, knob / 2)
+        round_box(g, pal.bg, x + w - inset - knob, y + inset, knob, knob, knob / 2)
     } else {
         if glass != .Off {
-            round_box(g, G_PANEL_CARD, x, y, w, h, radius)
-            glass_outline(g, glass, x, y, w, h, radius, px(l, 1))
+            round_box(g, pal.panel_card, x, y, w, h, radius)
+            glass_outline(g, pal, glass, x, y, w, h, radius, px(l, 1))
         } else {
-            let border = if theme == .Main { C_ST_BORDER } else { C_ST_BORDER_COMPACT }
-            round_box(g, border, x, y, w, h, radius)
+            round_box(g, pal.st_border, x, y, w, h, radius)
             let bi = px(l, 1)
-            round_box(g, C_ST_OPT_BG, x + bi, y + bi, w - bi * 2, h - bi * 2, std.num.max(0, radius - bi))
+            round_box(g, pal.st_opt_bg, x + bi, y + bi, w - bi * 2, h - bi * 2, std.num.max(0, radius - bi))
         }
-        let knob_col = if glass != .Off { G_DIM } else if theme == .Main { C_ST_OPT_INK } else { C_ST_OPT_INK_COMPACT }
+        let knob_col = if glass != .Off { pal.g_dim } else { pal.st_opt_ink }
         round_box(g, knob_col, x + inset, y + inset, knob, knob, knob / 2)
     }
 }
 
-fn paint_settings_sections(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, dy: i32) needs { Win } {
+fn paint_settings_sections(dc: u64, g: u64, l: Look, u: Ui, pal: Palette, glass: Glass, dy: i32) needs { Win } {
     let theme = u.theme
-    let c = accent_colours(u.accent)
+    let c = accent_colours(u.accent, u.mode)
     let left = px(l, setting_left(theme))
-    let heading_y = px(l, settings_heading_y()) - dy
     let heading_h = px(l, settings_heading_height())
-    paint_section_heading(dc, g, l, theme, c, "Theme", "", left, heading_y, heading_h, u.section == .Theme, glass)
-    for i in 0..2u64 {
+    let mode_y = px(l, settings_mode_y()) - dy
+    paint_section_heading(dc, g, l, theme, pal, c, "Mode", mode_name(u.mode), left, mode_y, heading_h, u.section == .Mode, glass)
+    paint_mode_segments(dc, g, l, theme, pal, c, u.accent, u.mode, glass, dy)
+    let heading_y = px(l, settings_heading_y()) - dy
+    paint_section_heading(dc, g, l, theme, pal, c, "Theme", "", left, heading_y, heading_h, u.section == .Theme, glass)
+    let solid = solid_palette(u.mode)
+    for i in 0..THEME_COUNT {
         let r = settings_option(theme, i)
-        let on = (i == 0 && theme == .Main) || (i == 1 && theme == .Compact)
+        let th = theme_at(i)
+        let on = th == theme
         let x = px(l, r.x)
         let y = px(l, r.y) - dy
         let w = px(l, r.w)
         let h = px(l, r.h)
-        let radius = if theme == .Main { px(l, 12) } else { px(l, 8) }
+        let radius = if th == .Compact { px(l, 8) } else { px(l, 12) }
         let bg = if glass != .Off {
-            if on { G_PANEL_SEL } else { G_PANEL_CARD }
+            if on { pal.panel_sel } else { pal.panel_card }
         } else if on {
-            if theme == .Main { C_ST_SEL_BG } else { C_ST_SEL_BG_COMPACT }
+            pal.st_sel_bg
         } else {
-            C_ST_OPT_BG
+            pal.st_opt_bg
         }
         if glass != .Off {
             round_box(g, bg, x, y, w, h, radius)
@@ -1782,10 +2190,10 @@ fn paint_settings_sections(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, dy: i3
                     round_outline(g, c.base, x, y, w, h, radius, px(l, 2))
                 }
             } else {
-                glass_outline(g, glass, x, y, w, h, radius, px(l, 2))
+                glass_outline(g, pal, glass, x, y, w, h, radius, px(l, 2))
             }
         } else {
-            let border = if on { c.base } else if theme == .Main { C_ST_BORDER } else { C_ST_BORDER_COMPACT }
+            let border = if on { c.base } else { pal.st_border }
             round_box(g, border, x, y, w, h, radius)
             let inset_border = px(l, 2)
             let inner = if radius > inset_border { radius - inset_border } else { 0 }
@@ -1795,28 +2203,24 @@ fn paint_settings_sections(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, dy: i3
         let thumb_h = (thumb_w * 500 + 360) / 720
         let thumb_x = x + px(l, 10)
         let thumb_y = y + px(l, 8)
-        let thumb_r = if theme == .Main { px(l, 8) } else { px(l, 5) }
-        round_box(g, if i == 0 { C_MAIN_BG } else { C_COMPACT_BG }, thumb_x, thumb_y, thumb_w, thumb_h, thumb_r)
-        if i == 0 {
-            paint_thumb_main(g, thumb_x, thumb_y, thumb_w, thumb_h, c)
-        } else {
-            paint_thumb_compact(g, thumb_x, thumb_y, thumb_w, thumb_h, c)
-        }
+        let thumb_r = if th == .Compact { px(l, 5) } else { px(l, 8) }
+        paint_thumb_base(g, th, thumb_x, thumb_y, thumb_w, thumb_h, thumb_r, solid)
+        paint_thumb_content(g, th, thumb_x, thumb_y, thumb_w, thumb_h, c, solid)
         let foot_top = thumb_y + thumb_h
         let foot_h = h - px(l, 16) - thumb_h
         let name_x = x + px(l, 16)
         let radio = px(l, 16)
         let radio_x = x + w - px(l, 16) - radio
         let radio_y = foot_top + (foot_h - radio) / 2
-        let name_font = if theme == .Main { l.opt_name } else if on { l.compact_name_sel } else { l.compact_opt }
+        let name_font = l.opt_name
         let name_col = if on {
-            if theme == .Main { C_ST_OPT_SEL_INK } else { C_ST_OPT_SEL_INK_COMPACT }
+            pal.st_opt_sel_ink
         } else if glass != .Off {
-            G_DIM
+            pal.g_dim
         } else {
-            if theme == .Main { C_ST_OPT_INK } else { C_ST_OPT_INK_COMPACT }
+            pal.st_opt_ink
         }
-        let label = if i == 0 { "Main" } else { "Compact" }
+        let label = theme_name(th)
         write(dc, name_font, name_col, label, name_x, foot_top, radio_x - px(l, 8), foot_top + foot_h, LEFT)
         let inset = px(l, 2)
         let inner_size = radio - inset * 2
@@ -1824,21 +2228,24 @@ fn paint_settings_sections(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, dy: i3
         let dot_x = radio_x + (radio - dot) / 2
         let dot_y = radio_y + (radio - dot) / 2
         if glass != .Off {
-            let ring_col = if on { c.base } else { G_RADIO_OFF }
+            let ring_col = if on { c.base } else { pal.radio_off }
             ring(g, ring_col, radio_x + radio / 2, radio_y + radio / 2, radio - inset, inset)
             if on { round_box(g, c.base, dot_x, dot_y, dot, dot, dot / 2) }
         } else {
-            let radio_col = if on { c.base } else { C_ST_RADIO }
+            let radio_col = if on { c.base } else { pal.st_radio }
             round_box(g, radio_col, radio_x, radio_y, radio, radio, radio / 2)
             round_box(g, bg, radio_x + inset, radio_y + inset, inner_size, inner_size, inner_size / 2)
             if on { round_box(g, c.base, dot_x, dot_y, dot, dot, dot / 2) }
         }
     }
+    let selector_y = px(l, settings_selector_y()) - dy
+    paint_section_heading(dc, g, l, theme, pal, c, "Selector", selector_name(u.selector), left, selector_y, heading_h, u.section == .Selector, glass)
+    paint_selector_segments(dc, g, l, theme, pal, c, u.accent, u.selector, glass, dy)
     let accent_y = px(l, settings_accent_y()) - dy
     let accent_text = accent_name(u.accent)
-    paint_section_heading(dc, g, l, theme, c, "Accent color", accent_text, left, accent_y, heading_h, u.section == .Accent, glass)
+    paint_section_heading(dc, g, l, theme, pal, c, "Accent color", accent_text, left, accent_y, heading_h, u.section == .Accent, glass)
     let selected = accent_index(u.accent)
-    let gap_bg = if theme == .Main { C_MAIN_BG } else { C_COMPACT_BG }
+    let gap_bg = pal.bg
     for i in 0..ACCENT_COUNT {
         let r = settings_swatch(theme, i)
         let x = px(l, r.x)
@@ -1852,32 +2259,32 @@ fn paint_settings_sections(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, dy: i3
             let cut = px(l, 32)
             if glass != .Off {
                 let thick = std.num.max(1, (outer - cut) / 2)
-                ring(g, C_ST_RING, cx, cy, outer - thick, thick)
+                ring(g, pal.st_ring, cx, cy, outer - thick, thick)
             } else {
-                round_box(g, C_ST_RING, cx - outer / 2, cy - outer / 2, outer, outer, outer / 2)
+                round_box(g, pal.st_ring, cx - outer / 2, cy - outer / 2, outer, outer, outer / 2)
                 round_box(g, gap_bg, cx - cut / 2, cy - cut / 2, cut, cut, cut / 2)
             }
         }
         let dot = px(l, 24)
-        round_box(g, accent_colours(accent_at(i)).base, cx - dot / 2, cy - dot / 2, dot, dot, dot / 2)
+        round_box(g, accent_colours(accent_at(i), u.mode).base, cx - dot / 2, cy - dot / 2, dot, dot, dot / 2)
     }
     let glass_y = px(l, settings_glass_y()) - dy
-    paint_section_heading(dc, g, l, theme, c, "Glass", "", left, glass_y, heading_h, u.section == .Glass, glass)
-    paint_glass_segments(dc, g, l, theme, c, u.glass, glass, dy)
+    paint_section_heading(dc, g, l, theme, pal, c, "Glass", "", left, glass_y, heading_h, u.section == .Glass, glass)
+    paint_glass_segments(dc, g, l, theme, pal, c, u.accent, u.glass, glass, dy)
     let secondary_y = px(l, settings_glass_secondary_y()) - dy
-    let secondary_col = if glass != .Off { G_DIM } else if theme == .Main { C_ST_LABEL } else { C_ST_LABEL_COMPACT }
-    write(dc, l.small, secondary_col, glass_description(u.glass), left + px(l, 12), secondary_y, px(l, 690), secondary_y + px(l, 16), LEFT)
+    let secondary_col = if glass != .Off { pal.g_dim } else { pal.st_label }
+    write(dc, l.small, secondary_col, glass_description(u.glass, u.mode), left + px(l, 12), secondary_y, px(l, 690), secondary_y + px(l, 16), LEFT)
     let shortcut_y = px(l, settings_shortcut_y()) - dy
-    paint_section_heading(dc, g, l, theme, c, "Shortcut", "", left, shortcut_y, heading_h, u.section == .Shortcut, glass)
-    paint_shortcut_box(dc, g, l, theme, c, u, glass, dy)
+    paint_section_heading(dc, g, l, theme, pal, c, "Shortcut", "", left, shortcut_y, heading_h, u.section == .Shortcut, glass)
+    paint_shortcut_box(dc, g, l, theme, pal, c, u, glass, dy)
     let shortcut_secondary_y = px(l, settings_shortcut_secondary_y()) - dy
     let shortcut_hint = if u.recording { "Esc to cancel" } else { "Space or click to change" }
     write(dc, l.small, secondary_col, shortcut_hint, left + px(l, 12), shortcut_secondary_y, px(l, 690), shortcut_secondary_y + px(l, 16), LEFT)
     let startup_y = px(l, settings_startup_y()) - dy
-    paint_section_heading(dc, g, l, theme, c, "Startup", "", left, startup_y, heading_h, u.section == .Startup, glass)
-    paint_startup_toggle(g, l, theme, c, u.startup, glass, dy)
+    paint_section_heading(dc, g, l, theme, pal, c, "Startup", "", left, startup_y, heading_h, u.section == .Startup, glass)
+    paint_startup_toggle(g, l, theme, pal, c, u.startup, glass, dy)
     let startup_secondary_y = px(l, settings_startup_secondary_y()) - dy
-    write(dc, l.small, secondary_col, "Open Aorta in the background when you sign in to Windows", left + px(l, 12), startup_secondary_y, px(l, 690), startup_secondary_y + px(l, 16), LEFT)
+    write(dc, l.small, secondary_col, "Open Flicklance in the background when you sign in to Windows", left + px(l, 12), startup_secondary_y, px(l, 690), startup_secondary_y + px(l, 16), LEFT)
 }
 
 fn fade_row(g: u64, argb: u32, x: i32, y: i32, w: i32) needs { Win } {
@@ -1890,15 +2297,83 @@ fn fade_row(g: u64, argb: u32, x: i32, y: i32, w: i32) needs { Win } {
     }
 }
 
+/// Render the settings body twice (over black and white) and encode it as a premultiplied
+/// RGBA overlay whose alpha is derived from the two backgrounds. The returned DIB stays owned
+/// by the caller; pass it to `AlphaBlend` or copy it into a cache layer.
+fn build_body_alpha(l: Look, u: Ui, pal: Palette, glass: Glass, w: i32, content_h: i32) -> (u64, u64, u64) needs { Win } {
+    ensure_gdiplus(u.window)
+    let black = thumb_temp_dib(w, content_h)
+    let white = thumb_temp_dib(w, content_h)
+    let out = thumb_temp_dib(w, content_h)
+    if black.0 == 0 || white.0 == 0 || out.0 == 0 {
+        thumb_temp_free(black.0, black.1, black.2)
+        thumb_temp_free(white.0, white.1, white.2)
+        thumb_temp_free(out.0, out.1, out.2)
+        return (0, 0, 0)
+    }
+    fill(black.0, 0xFF000000, 0, 0, w, content_h)
+    fill(white.0, 0xFFFFFFFF, 0, 0, w, content_h)
+    let _ = Win.back_mode(black.0, 1)
+    let _ = Win.back_mode(white.0, 1)
+    let gb: [u64; 1] = [0]
+    let gw: [u64; 1] = [0]
+    let _ = Win.plus_from_dc(black.0, mut gb)
+    let _ = Win.plus_from_dc(white.0, mut gw)
+    if gb[0] != 0 && gw[0] != 0 {
+        let _ = Win.plus_smooth(gb[0], 4)
+        let _ = Win.plus_smooth(gw[0], 4)
+        paint_settings_sections(black.0, gb[0], l, u, pal, glass, 0)
+        paint_settings_sections(white.0, gw[0], l, u, pal, glass, 0)
+    }
+    if gb[0] != 0 { let _ = Win.plus_delete(gb[0]) }
+    if gw[0] != 0 { let _ = Win.plus_delete(gw[0]) }
+    let total = (w * content_h).to_u64()
+    let pb = Vec.filled<u32>(total, 0)
+    let pw = Vec.filled<u32>(total, 0)
+    let _ = Win.read_u32(mut pb.items.slice_mut(0, total), black.3, total * 4)
+    let _ = Win.read_u32(mut pw.items.slice_mut(0, total), white.3, total * 4)
+    let pbv = pb.view_of()
+    let pwv = pw.view_of()
+    let out_px = Vec.filled<u32>(total, 0)
+    let dst = out_px.items.slice_mut(0, total)
+    for i in 0..total {
+        let b = pbv[i]
+        let wt = pwv[i]
+        let br = ((b >> 16) & 0xFF).to_i32()
+        let bg = ((b >> 8) & 0xFF).to_i32()
+        let bb = (b & 0xFF).to_i32()
+        let wr = ((wt >> 16) & 0xFF).to_i32()
+        let wg = ((wt >> 8) & 0xFF).to_i32()
+        let wb = (wt & 0xFF).to_i32()
+        let tr = std.num.clamp(wr - br, 0, 255)
+        let tg = std.num.clamp(wg - bg, 0, 255)
+        let tb = std.num.clamp(wb - bb, 0, 255)
+        let trans = (tr + tg + tb) / 3
+        let alpha = 255 - trans
+        if alpha <= 0 {
+            dst[i] = 0
+        } else {
+            let r = std.num.min(br, alpha)
+            let g = std.num.min(bg, alpha)
+            let bl = std.num.min(bb, alpha)
+            dst[i] = ((alpha & 0xFF).to_u32() << 24) | ((r & 0xFF).to_u32() << 16) | ((g & 0xFF).to_u32() << 8) | (bl & 0xFF).to_u32()
+        }
+    }
+    let _ = Win.copy_u32(out.3, out_px.view_of(), total * 4)
+    thumb_temp_free(black.0, black.1, black.2)
+    thumb_temp_free(white.0, white.1, white.2)
+    (out.0, out.1, out.2)
+}
+
 /// Soft edges in solid mode: rows blending to the theme background only where content continues.
-fn paint_settings_fades(g: u64, l: Look, theme: Theme, scroll: i32) needs { Win } {
+fn paint_settings_fades(g: u64, l: Look, theme: Theme, mode: Mode, scroll: i32) needs { Win } {
     let max = settings_max_scroll(theme, l.dpi)
     if max <= 0 { return }
     let vp = settings_viewport_px(theme, l.dpi)
     let fade = px(l, SCROLL_FADE)
     if fade <= 0 || vp.h <= 0 { return }
     let f = std.num.min(fade, vp.h)
-    let bg = theme_background(theme) & 0x00FFFFFF
+    let bg = theme_background(theme, mode) & 0x00FFFFFF
     if scroll > 0 {
         for i in 0..f {
             let a = (255 * (f - i)) / f
@@ -1915,7 +2390,7 @@ fn paint_settings_fades(g: u64, l: Look, theme: Theme, scroll: i32) needs { Win 
 }
 
 /// Overlay pill scrollbar in the right gutter: grows and brightens on hover, accent while dragging.
-fn paint_settings_scrollbar(g: u64, l: Look, u: Ui, c: AccentColours) needs { Win } {
+fn paint_settings_scrollbar(g: u64, l: Look, u: Ui, pal: Palette, c: AccentColours) needs { Win } {
     let theme = u.theme
     let max = settings_max_scroll(theme, l.dpi)
     if max <= 0 { return }
@@ -1931,12 +2406,12 @@ fn paint_settings_scrollbar(g: u64, l: Look, u: Ui, c: AccentColours) needs { Wi
         let track_h = vp.h - inset * 2
         let track_alpha = (15.0 * amount + 0.5).to_u32() & 0xFF
         if track_alpha > 0 && track_h > 0 {
-            let track = (track_alpha << 24) | 0xFFFFFF
+            let track = (track_alpha << 24) | pal.scroll_ink
             round_box(g, track, cx - base_w / 2, vp.y + inset, base_w, track_h, base_w / 2)
         }
         let w = base_w + ((hover_w - base_w).to_f64() * amount + 0.5).to_i32()
         let ww = if w < 1 { 1 } else { w }
-        let neutral = mix_argb(C_SCROLL_THUMB, C_SCROLL_THUMB_HOVER, hover)
+        let neutral = mix_argb(pal.scroll_thumb, pal.scroll_thumb_hover, hover)
         let col = mix_argb(neutral, c.base, drag)
         round_box(g, col, cx - ww / 2, thumb.y, ww, thumb.h, ww / 2)
     }
@@ -1947,18 +2422,25 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
     ensure_gdiplus(u.window)
     let l = u.look
     let w = px(l, WIDTH)
+    let pal = palette(u.mode, glass)
     let _ = Win.back_mode(dc, 1)
     let g: [u64; 1] = [0]
     let _ = Win.plus_from_dc(dc, mut g)
     let _ = Win.plus_smooth(g[0], 4)
+    let lc = look_code(u.theme, u.mode, u.selector, u.accent, glass).to_u64()
+    if pill_collapsed(u.theme, u.settings, u.query, u.pill_expanded) {
+        paint_pill_bar(dc, g[0], l, accent_colours(u.accent, u.mode), pal, u, glass)
+        let _ = Win.plus_delete(g[0])
+        return
+    }
     if u.settings {
-        let c = accent_colours(u.accent)
+        let c = accent_colours(u.accent, u.mode)
         let vp = settings_viewport_px(u.theme, l.dpi)
         let serial = glass_base_serial(u.glass_cache)
-        // Header strip: pure base plus header content, cached per theme/accent/glass/base.
+        // Header strip: pure base plus header content, cached per look/base.
         // One extra row: the rounded search box's anti-aliased bottom edge touches y = vp.y.
         let hh = vp.y + 3
-        let hk0 = theme_code(u.theme).to_u64() | (accent_index(u.accent) << 8) | (glass_index(glass) << 16)
+        let hk0 = lc
         let hk2 = l.dpi.to_u64() | (w.to_u64() << 32)
         let hl = layer_acquire(u.glass_cache, 0, w, hh, hk0, serial, hk2, hh.to_u64(), 1, 0)
         if hl.0 != 0 {
@@ -1969,30 +2451,73 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
                 let _ = Win.plus_from_dc(hl.0, mut hg)
                 if hg[0] != 0 {
                     let _ = Win.plus_smooth(hg[0], 4)
-                    paint_settings_header(hl.0, hg[0], l, u.theme, c, glass)
+                    paint_settings_header(hl.0, hg[0], l, u.theme, pal, c, glass)
                     let _ = Win.plus_delete(hg[0])
                 }
                 layer_commit(u.glass_cache, 0, hk0, serial, hk2, hh.to_u64(), 1, 0)
             }
             let _ = Win.blit(dc, 0, 0, w, hh, hl.0, 0, 0, 0x00CC0020);
         } else {
-            paint_settings_header(dc, g[0], l, u.theme, c, glass);
+            paint_settings_header(dc, g[0], l, u.theme, pal, c, glass);
         }
-        let saved = Win.save_dc(dc)
-        if saved != 0 { let _ = Win.intersect_clip(dc, vp.x, vp.y, vp.x + vp.w, vp.y + vp.h) }
-        let _ = Win.plus_set_clip_rect(g[0], vp.x.to_f32(), vp.y.to_f32(), vp.w.to_f32(), vp.h.to_f32(), 0)
-        paint_settings_sections(dc, g[0], l, u, glass, u.scroll)
-        let _ = Win.plus_reset_clip(g[0])
-        if saved != 0 { let _ = Win.restore_dc(dc, saved) }
-        if glass == .Off { paint_settings_fades(g[0], l, u.theme, u.scroll) }
-        paint_settings_scrollbar(g[0], l, u, c)
+        let body_done = false
+        let content_h = px(l, settings_content_bottom())
+        let src_y = vp.y + u.scroll
+        let src_ok = src_y >= 0 && vp.h > 0 && src_y + vp.h <= content_h
+        if u.glass_cache != 0 && src_ok {
+            let sec: u64 = match u.section { .Mode => 0, .Theme => 1, .Selector => 2, .Accent => 3, .Glass => 4, .Shortcut => 5, .Startup => 6 }
+            let bk0 = lc
+            let bk1 = serial
+            let bk2 = l.dpi.to_u64() | (w.to_u64() << 32)
+            let bk3 = sec | (if u.recording { 1u64 << 8 } else { 0u64 }) | (if u.startup { 1u64 << 9 } else { 0u64 })
+            let bk4 = u.shortcut.mods.to_u64() | (u.shortcut.key.to_u64() << 32)
+            let bk5 = content_h.to_u64()
+            let bl = layer_acquire(u.glass_cache, 2, w, content_h, bk0, bk1, bk2, bk3, bk4, bk5)
+            if bl.0 != 0 {
+                let ready = if !bl.1 {
+                    let spr = build_body_alpha(l, u, pal, glass, w, content_h)
+                    if spr.0 != 0 {
+                        let _ = Win.blit(bl.0, 0, 0, w, content_h, spr.0, 0, 0, 0x00CC0020)
+                        thumb_temp_free(spr.0, spr.1, spr.2)
+                        layer_commit(u.glass_cache, 2, bk0, bk1, bk2, bk3, bk4, bk5)
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+                if ready {
+                    let _ = Win.blend(dc, vp.x, vp.y, vp.w, vp.h, bl.0, vp.x, src_y, vp.w, vp.h, 0x01FF0000)
+                    body_done = true
+                }
+            }
+        }
+        if !body_done && src_ok {
+            let spr = build_body_alpha(l, u, pal, glass, w, content_h)
+            if spr.0 != 0 {
+                let _ = Win.blend(dc, vp.x, vp.y, vp.w, vp.h, spr.0, vp.x, src_y, vp.w, vp.h, 0x01FF0000)
+                thumb_temp_free(spr.0, spr.1, spr.2)
+                body_done = true
+            }
+        }
+        if !body_done {
+            let saved = Win.save_dc(dc)
+            if saved != 0 { let _ = Win.intersect_clip(dc, vp.x, vp.y, vp.x + vp.w, vp.y + vp.h) }
+            let _ = Win.plus_set_clip_rect(g[0], vp.x.to_f32(), vp.y.to_f32(), vp.w.to_f32(), vp.h.to_f32(), 0)
+            paint_settings_sections(dc, g[0], l, u, pal, glass, u.scroll)
+            let _ = Win.plus_reset_clip(g[0])
+            if saved != 0 { let _ = Win.restore_dc(dc, saved) }
+        }
+        if glass == .Off { paint_settings_fades(g[0], l, u.theme, u.mode, u.scroll) }
+        paint_settings_scrollbar(g[0], l, u, pal, c)
         // Footer strip without status text, cached like the header; status is written live.
         let ftop = px(l, footer_top(u.theme))
         let fh = px(l, footer_height(u.theme))
         let has_ent = has_enter(u)
         let folder = has_folder_hint(u)
         let copy_lbl = enter_is_copy(u)
-        let fk0 = theme_code(u.theme).to_u64() | (accent_index(u.accent) << 8) | (glass_index(glass) << 16) |
+        let fk0 = lc |
             (if copy_lbl { 1u64 << 24 } else { 0u64 }) | (if has_ent { 1u64 << 25 } else { 0u64 }) |
             (if folder { 1u64 << 26 } else { 0u64 })
         let fk2 = l.dpi.to_u64() | (w.to_u64() << 32)
@@ -2002,7 +2527,7 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
             if !fl.1 {
                 // Render at the absolute frame position (gradient outlines depend on y), then
                 // keep that exact strip as the reusable cache layer.
-                let sr = paint_footer_chrome_at(dc, g[0], l, u, glass, ftop, fh)
+                let sr = paint_footer_chrome_at(dc, g[0], l, u, pal, glass, ftop, fh)
                 let _ = Win.blit(fl.0, 0, 0, w, fh, dc, 0, ftop, 0x00CC0020)
                 layer_commit(u.glass_cache, 1, fk0, serial, fk2, fk3, 1, 0)
                 sr
@@ -2011,19 +2536,19 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
                 settings_status_right(dc, l, u.theme)
             }
         } else {
-            paint_footer_chrome_at(dc, g[0], l, u, glass, ftop, fh)
+            paint_footer_chrome_at(dc, g[0], l, u, pal, glass, ftop, fh)
         };
-        if u.theme == .Main {
-            write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 52), ftop, status_right, ftop + fh, LEFT)
+        if u.theme != .Compact {
+            write(dc, l.small, if glass != .Off { pal.g_dim } else { pal.footer }, u.status, px(l, 52), ftop, status_right, ftop + fh, LEFT)
         } else {
-            write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 32), ftop, status_right, ftop + fh, LEFT)
+            write(dc, l.small, if glass != .Off { pal.g_dim } else { pal.footer }, u.status, px(l, 32), ftop, status_right, ftop + fh, LEFT)
         }
     } else {
-        let c = accent_colours(u.accent)
+        let c = accent_colours(u.accent, u.mode)
         let serial = glass_base_serial(u.glass_cache)
         // Search header strip (pure base plus search box/logo), cached across paints.
-        let hh = px(l, settings_viewport_top(.Main)) + 3
-        let hk0 = theme_code(u.theme).to_u64() | (accent_index(u.accent) << 8) | (glass_index(glass) << 16)
+        let hh = px(l, settings_viewport_top(u.theme)) + 3
+        let hk0 = lc | (u.shortcut.mods.to_u64() << 27) | (u.shortcut.key.to_u64() << 36)
         let hk2 = l.dpi.to_u64() | (w.to_u64() << 32)
         let hl = layer_acquire(u.glass_cache, 0, w, hh, hk0, serial, hk2, hh.to_u64(), 2, 0)
         if hl.0 != 0 {
@@ -2034,38 +2559,58 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
                 let _ = Win.plus_from_dc(hl.0, mut hg)
                 if hg[0] != 0 {
                     let _ = Win.plus_smooth(hg[0], 4)
-                    if u.theme == .Main { paint_main_search(hg[0], l, c, glass) } else { paint_compact_search(hl.0, hg[0], l, glass) }
+                    if u.theme == .Pill {
+                        paint_pill_bar(hl.0, hg[0], l, c, pal, u, glass)
+                    } else if u.theme != .Compact {
+                        paint_main_search(hg[0], l, c, pal, glass, u.theme)
+                    } else {
+                        paint_compact_search(hl.0, hg[0], l, pal, glass)
+                    }
                     let _ = Win.plus_delete(hg[0])
                 }
                 layer_commit(u.glass_cache, 0, hk0, serial, hk2, hh.to_u64(), 2, 0)
             }
             let _ = Win.blit(dc, 0, 0, w, hh, hl.0, 0, 0, 0x00CC0020);
         } else {
-            if u.theme == .Main { paint_main_search(g[0], l, c, glass) } else { paint_compact_search(dc, g[0], l, glass) };
+            if u.theme == .Pill {
+                paint_pill_bar(dc, g[0], l, c, pal, u, glass)
+            } else if u.theme != .Compact {
+                paint_main_search(g[0], l, c, pal, glass, u.theme)
+            } else {
+                paint_compact_search(dc, g[0], l, pal, glass)
+            }
         }
+        let arr_ok = u.arr_theme == theme_code(u.theme) && u.arr_sig == arrangement_signature(u.hits, u.theme)
         if u.card is .Some(_) {
-            paint_page(dc, g[0], l, c, u, u.theme, glass)
+            if arr_ok {
+                paint_page(dc, g[0], l, c, u, u.theme, glass, u.arr)
+            } else {
+                let arr = arrange(u.hits, u.theme)
+                paint_page(dc, g[0], l, c, u, u.theme, glass, arr)
+            }
         } else {
-            let arr = arrange(u.hits, u.theme)
-            let placed = layout(u.theme, arr.head, u.top)
+            let arr_fresh: Arrangement = if arr_ok { Arrangement { order: [], head: [] } } else { arrange(u.hits, u.theme) }
+            let order: [u64] = if arr_ok { u.arr.order } else { arr_fresh.order }
+            let head: [u8] = if arr_ok { u.arr.head } else { arr_fresh.head }
+            let placed = layout(u.theme, head, u.top)
             let sel = hit_index(u)
             for p in placed {
-                let idx = arr.order[p.row]
+                let idx = order[p.row]
                 let hit = u.hits[idx]
                 let selected = idx == sel
-                if p.heading != 0 { paint_heading(dc, l, u.theme, p, glass) }
-                if u.theme == .Main {
-                    paint_main_row(dc, g[0], l, c, u, p, hit, selected, glass)
+                if p.heading != 0 { paint_heading(dc, l, u.theme, pal, p, glass) }
+                if u.theme != .Compact {
+                    paint_main_row(dc, g[0], l, c, pal, u, p, hit, selected, glass)
                 } else {
-                    paint_compact_row(dc, g[0], l, c, u, p, hit, selected, glass)
+                    paint_compact_row(dc, g[0], l, c, pal, u, p, hit, selected, glass)
                 }
             }
             if placed.is_empty() {
                 let empty = if u.ready { "No results" } else { "Indexing…" }
-                let top = px(l, LIST_TOP)
+                let top = px(l, list_top(u.theme))
                 let bottom = px(l, footer_top(u.theme))
-                let font = if u.theme == .Main { l.main_name } else { l.compact_name }
-                write(dc, font, if glass != .Off { G_DIM } else { C_EMPTY }, empty, 0, top, w, bottom, CENTRE)
+                let font = if u.theme != .Compact { l.main_name } else { l.compact_name }
+                write(dc, font, if glass != .Off { pal.g_dim } else { pal.empty }, empty, 0, top, w, bottom, CENTRE)
             }
         }
         // Footer strip without status text, cached like the header; status is written live.
@@ -2074,7 +2619,7 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
         let has_ent = has_enter(u)
         let folder = has_folder_hint(u)
         let copy_lbl = enter_is_copy(u)
-        let fk0 = theme_code(u.theme).to_u64() | (accent_index(u.accent) << 8) | (glass_index(glass) << 16) |
+        let fk0 = lc |
             (if copy_lbl { 1u64 << 24 } else { 0u64 }) | (if has_ent { 1u64 << 25 } else { 0u64 }) |
             (if folder { 1u64 << 26 } else { 0u64 })
         let fk2 = l.dpi.to_u64() | (w.to_u64() << 32)
@@ -2093,10 +2638,10 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
         } else {
             launcher_footer_chrome_at(dc, g[0], l, u, glass, ftop, fh)
         };
-        if u.theme == .Main {
-            write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 52), ftop, status_right, ftop + fh, LEFT)
+        if u.theme != .Compact {
+            write(dc, l.small, if glass != .Off { pal.g_dim } else { pal.footer }, u.status, px(l, 52), ftop, status_right, ftop + fh, LEFT)
         } else {
-            write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 32), ftop, status_right, ftop + fh, LEFT)
+            write(dc, l.small, if glass != .Off { pal.g_dim } else { pal.footer }, u.status, px(l, 32), ftop, status_right, ftop + fh, LEFT)
         }
     }
     let _ = Win.plus_delete(g[0])
@@ -2106,7 +2651,8 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
 pub fn paint(h: u64, u: Ui) needs { Win } {
     let l = u.look
     let w = px(l, WIDTH)
-    let t = px(l, HEIGHT)
+    let collapsed = pill_collapsed(u.theme, u.settings, u.query, u.pill_expanded)
+    let t = popup_height_px(collapsed, l.dpi)
     let screen = Win.screen_dc(h)
     let frame = glass_frame_buffer(u.glass_cache, w, t)
     let cached = frame.0 != 0
@@ -2115,7 +2661,7 @@ pub fn paint(h: u64, u: Ui) needs { Win } {
     let old = if cached { 0 } else { Win.select(dc, page) }
     let base = glass_blit_base(u.glass_cache, dc)
     let glass: Glass = if base is .Some(g) { g } else {
-        fill(dc, theme_background(u.theme), 0, 0, w, t)
+        fill(dc, theme_background(u.theme, u.mode), 0, 0, w, t)
         .Off
     }
     paint_content(dc, u, glass)

@@ -1,26 +1,35 @@
-# Aorta installer: downloads the latest GitHub release and installs Aorta.
+# Flicklance installer: downloads the latest GitHub release and installs Flicklance.
 #
 # PowerShell:
-#   irm https://raw.githubusercontent.com/0xmefju/aorta-app/main/installer/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/0xmefju/flicklance-app/main/installer/install.ps1 | iex
 # Command Prompt:
-#   powershell -NoProfile -Command "irm https://raw.githubusercontent.com/0xmefju/aorta-app/main/installer/install.ps1 | iex"
+#   powershell -NoProfile -Command "irm https://raw.githubusercontent.com/0xmefju/flicklance-app/main/installer/install.ps1 | iex"
 
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
 
     if ($PSVersionTable.PSVersion.Major -lt 6) {
-        $protocol = [int][Net.ServicePointManager]::SecurityProtocol
-        $tls12 = [int][Net.SecurityProtocolType]::Tls12
-        if (($protocol -band $tls12) -eq 0) {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]($protocol -bor $tls12)
+        $tls = [int][Net.SecurityProtocolType]::Tls12
+        $tls13 = 0
+        try { $tls13 = [int][Net.SecurityProtocolType]::Tls13 } catch { $tls13 = 0 }
+        $set = $false
+        if ($tls13 -gt 0) {
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]($tls -bor $tls13)
+                $set = $true
+            } catch { $set = $false }
+        }
+        if (-not $set) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]$tls
         }
     }
 
-    $releaseUrl = 'https://api.github.com/repos/0xmefju/aorta-app/releases/latest'
-    $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Aorta'
+    $releaseUrl = 'https://api.github.com/repos/0xmefju/flicklance-app/releases/latest'
+    $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Flicklance'
     $tempDir = $null
     $setupStarted = $false
+    $installed = $false
 
     $E = [string][char]27
     $G = @{
@@ -54,7 +63,7 @@
         Steps = @(0, 0, 0, 0)
         Values = @('', '', '', '')
         Kind = 'Install'
-        HeaderText = 'install aorta'
+        HeaderText = 'install flicklance'
         HeaderBold = $false
         FooterError = ''
         FooterSafe = $false
@@ -120,49 +129,55 @@
         return $s
     }
 
-    function PixelColor([int]$row) {
+    function LogoColor([string]$kind, [int]$row) {
         $t = $row / 9.0
-        $pr = [int][math]::Round(255 + (230 - 255) * $t)
-        $pg = [int][math]::Round(79 + (57 - 79) * $t)
-        $pb = [int][math]::Round(94 + (70 - 94) * $t)
-        return "$pr;$pg;$pb"
+        if ($kind -eq 'T') {
+            $pr = [int][math]::Round(31 + (18 - 31) * $t)
+            $pg = [int][math]::Round(31 + (18 - 31) * $t)
+            $pb = [int][math]::Round(40 + (23 - 40) * $t)
+            return "$pr;$pg;$pb"
+        }
+        if ($kind -eq 'B') {
+            return '248;248;252'
+        }
+        $fr = 255
+        $fg = [int][math]::Round(122 + (78 - 122) * $t)
+        $fb = [int][math]::Round(144 + (106 - 144) * $t)
+        return "$fr;$fg;$fb"
     }
 
     function BuildLogo {
+        # Twin // squircle: Infrared Carbon tile, cool silver back lance, Infrared Coral front lance.
         $art = @(
-            '.....###.....',
-            '....#####....',
-            '....##.##....',
-            '...###.###...',
-            '...##...##...',
-            '..###...###..',
-            '..##.....##..',
-            '.###.....###.',
-            '.............',
-            '....WWWWW....'
+            '.TTTTTTTTTTT.',
+            'TTTTTBBTTFFTT',
+            'TTTTBBTTFFTTT',
+            'TTTTBBTTFFTTT',
+            'TTTBBTTFFTTTT',
+            'TTTBBTTFFTTTT',
+            'TTBBTTFFTTTTT',
+            'TTBBTTFFTTTTT',
+            'TBBTTFFTTTTTT',
+            '.TTTTTTTTTTT.'
         )
         $rows = @()
         for ($k = 0; $k -lt 5; $k++) {
             $line = ''
+            $tr = $k * 2
+            $br = $k * 2 + 1
             for ($c = 0; $c -lt 13; $c++) {
-                $tc = [string]$art[$k * 2][$c]
-                $bc = [string]$art[$k * 2 + 1][$c]
+                $tc = [string]$art[$tr][$c]
+                $bc = [string]$art[$br][$c]
                 if ($tc -eq '.' -and $bc -eq '.') {
                     $line += ' '
                 } elseif ($tc -ne '.' -and $bc -eq '.') {
-                    if ($tc -eq 'W') { $line += $G.UPPER }
-                    else { $line += (Style ('38;2;' + (PixelColor ($k * 2))) $G.UPPER) }
+                    $line += (Style ('38;2;' + (LogoColor $tc $tr)) $G.UPPER)
                 } elseif ($tc -eq '.' -and $bc -ne '.') {
-                    if ($bc -eq 'W') { $line += $G.LOWER }
-                    else { $line += (Style ('38;2;' + (PixelColor ($k * 2 + 1))) $G.LOWER) }
-                } elseif ($tc -eq 'W' -and $bc -eq 'W') {
-                    $line += $G.FULL
-                } elseif ($tc -eq 'W' -and $bc -eq '#') {
-                    $line += (Style ('39;48;2;' + (PixelColor ($k * 2 + 1))) $G.UPPER)
-                } elseif ($tc -eq '#' -and $bc -eq 'W') {
-                    $line += (Style ('39;48;2;' + (PixelColor ($k * 2))) $G.LOWER)
+                    $line += (Style ('38;2;' + (LogoColor $bc $br)) $G.LOWER)
+                } elseif ($tc -eq $bc) {
+                    $line += (Style ('38;2;' + (LogoColor $tc $tr)) $G.FULL)
                 } else {
-                    $line += (Style ('38;2;' + (PixelColor ($k * 2 + 1)) + ';48;2;' + (PixelColor ($k * 2))) $G.LOWER)
+                    $line += (Style ('38;2;' + (LogoColor $tc $tr) + ';48;2;' + (LogoColor $bc $br)) $G.UPPER)
                 }
             }
             $rows += $line
@@ -261,7 +276,7 @@
         if ($c -eq 5) {
             return (' ' * 20)
         }
-        return (' ' * 6) + (Style $CLR.Bold 'Aorta') + (' ' * 9)
+        return (' ' * 4) + (Style $CLR.Bold 'Flicklance') + (' ' * 7)
     }
 
     function ContentStepRow([int]$i) {
@@ -495,10 +510,10 @@
     }
 
     function GetFolderDisplay([string]$dir) {
-        $defaultDir = Join-Path $env:LOCALAPPDATA 'Programs\Aorta'
+        $defaultDir = Join-Path $env:LOCALAPPDATA 'Programs\Flicklance'
         $d = $dir.TrimEnd([char[]]@('\', '/'))
         $def = $defaultDir.TrimEnd([char[]]@('\', '/'))
-        if ($d -ieq $def) { return 'Programs\Aorta' }
+        if ($d -ieq $def) { return 'Programs\Flicklance' }
         return $dir
     }
 
@@ -571,7 +586,7 @@
 
     function WriteCompactReady {
         $max = GetCompactWidth
-        $ready = 'aorta ' + [string]$st.Values[3] + ' is ready'
+        $ready = 'flicklance ' + [string]$st.Values[3] + ' is ready'
         if ((2 + $ready.Length) -gt $max) { $ready = Clip $ready ([math]::Max(0, $max - 2)) }
         $line = (Style $CLR.Red $G.GT) + ' ' + (Style $CLR.Bold $ready)
         $folder = ShortenPath ([string]$st.FolderText) ([math]::Max(1, $max))
@@ -673,7 +688,7 @@
     function Complete-Install([string]$displayNew, [string]$installDir, [bool]$startAdded, [bool]$desktopAdded) {
         $st.Steps[3] = 2
         $st.Values[3] = $displayNew
-        $st.HeaderText = 'aorta ' + $displayNew + ' is ready'
+        $st.HeaderText = 'flicklance ' + $displayNew + ' is ready'
         $st.HeaderBold = $true
         $st.FolderText = GetFolderDisplay $installDir
         $st.StartMissing = -not $startAdded
@@ -682,7 +697,7 @@
         if ($st.DesktopMissing) { $st.DesktopText = 'Desktop missing' } else { $st.DesktopText = 'Desktop' }
         if ($st.Mode -eq 'plain') {
             Write-Host ((StepLabel 3 2) + ' ' + $displayNew)
-            Write-Host ('aorta ' + $displayNew + ' is ready')
+            Write-Host ('flicklance ' + $displayNew + ' is ready')
             Write-Host ([string]$st.FolderText)
             Write-Host (GetPlainShortcuts $startAdded $desktopAdded)
             return
@@ -701,10 +716,10 @@
         WriteCompactReady
     }
 
-    function Show-Failure([int]$failedStep, [string]$message) {
-        $st.Steps[$failedStep] = 3
-        $st.HeaderText = 'installation failed'
-        $st.HeaderBold = $false
+    function Show-Failure([int]$failedStep, [string]$message, [string]$header = 'installation failed', [bool]$stepDone = $false) {
+        if ($stepDone) { $st.Steps[$failedStep] = 2 } else { $st.Steps[$failedStep] = 3 }
+        $st.HeaderText = $header
+        $st.HeaderBold = $stepDone
         $st.FooterError = $message
         if ($st.Mode -eq 'card') {
             if (TestResize) {
@@ -781,7 +796,7 @@
 
     try {
         if ($st.Mode -eq 'plain') {
-            Write-Host 'Aorta installer'
+            Write-Host 'Flicklance installer'
             Write-Host ''
         } elseif ($st.Mode -eq 'card') {
             DrawInitialCard
@@ -789,7 +804,7 @@
 
         Start-Step 0
         try {
-            $release = Invoke-RestMethod -Uri $releaseUrl -UseBasicParsing -UserAgent 'AortaInstaller'
+            $release = Invoke-RestMethod -Uri $releaseUrl -UseBasicParsing -UserAgent 'FlicklanceInstaller'
         } catch {
             $err = $_
             $status = 0
@@ -807,13 +822,13 @@
                 $ex = $ex.InnerException
             }
             if ($status -eq 404 -or $message -match '\b404\b') {
-                throw 'No Aorta release was found (GitHub returned 404).'
+                throw 'No Flicklance release was found (GitHub returned 404).'
             }
-            throw "Could not fetch the latest Aorta release: $message"
+            throw "Could not fetch the latest Flicklance release: $message"
         }
 
         if ($null -eq $release) {
-            throw 'No Aorta release was found.'
+            throw 'No Flicklance release was found.'
         }
         $version = [string]$release.tag_name
         if ([string]::IsNullOrWhiteSpace($version)) {
@@ -824,6 +839,7 @@
         }
 
         $existingDir = $null
+        $legacyInstall = $false
         try {
             $entry = Get-ItemProperty -LiteralPath $uninstallKey -Name 'InstallLocation' -ErrorAction Stop
             if ($null -ne $entry -and -not [string]::IsNullOrWhiteSpace([string]$entry.InstallLocation)) {
@@ -831,25 +847,55 @@
             }
         } catch { }
         if ([string]::IsNullOrWhiteSpace($existingDir)) {
-            $existingDir = Join-Path $env:LOCALAPPDATA 'Programs\Aorta'
-        }
-        $oldExe = Join-Path $existingDir 'aorta.exe'
-        $installedExeExisted = $false
-        $oldVersion = $null
-        try {
-            if (Test-Path -LiteralPath $oldExe) {
-                $installedExeExisted = $true
+            $legacyKeys = @(
+                'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Aorta',
+                'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{13a9c91d-d678-41d1-803b-082b7602a815}_is1'
+            )
+            foreach ($legacyKey in $legacyKeys) {
                 try {
-                    $oldItem = Get-Item -LiteralPath $oldExe -ErrorAction Stop
-                    if ($null -ne $oldItem -and $null -ne $oldItem.VersionInfo) {
-                        $oldVersion = [string]$oldItem.VersionInfo.FileVersion
-                        if ([string]::IsNullOrWhiteSpace($oldVersion)) {
-                            $oldVersion = [string]$oldItem.VersionInfo.ProductVersion
-                        }
+                    if (Test-Path -LiteralPath $legacyKey) {
+                        $legacyInstall = $true
+                        try {
+                            $entry = Get-ItemProperty -LiteralPath $legacyKey -Name 'InstallLocation' -ErrorAction Stop
+                            if ($null -ne $entry -and -not [string]::IsNullOrWhiteSpace([string]$entry.InstallLocation)) {
+                                $existingDir = [string]$entry.InstallLocation
+                                break
+                            }
+                        } catch { }
                     }
                 } catch { }
             }
-        } catch { }
+        }
+        if ([string]::IsNullOrWhiteSpace($existingDir)) {
+            if ($legacyInstall) {
+                $existingDir = Join-Path $env:LOCALAPPDATA 'Programs\Aorta'
+            } else {
+                $existingDir = Join-Path $env:LOCALAPPDATA 'Programs\Flicklance'
+            }
+        }
+        $installedExeExisted = $legacyInstall
+        $oldVersion = $null
+        $oldExeCandidates = @(
+            (Join-Path $existingDir 'flicklance.exe'),
+            (Join-Path $existingDir 'aorta.exe')
+        )
+        foreach ($oldExe in $oldExeCandidates) {
+            try {
+                if (Test-Path -LiteralPath $oldExe) {
+                    $installedExeExisted = $true
+                    try {
+                        $oldItem = Get-Item -LiteralPath $oldExe -ErrorAction Stop
+                        if ($null -ne $oldItem -and $null -ne $oldItem.VersionInfo) {
+                            $oldVersion = [string]$oldItem.VersionInfo.FileVersion
+                            if ([string]::IsNullOrWhiteSpace($oldVersion)) {
+                                $oldVersion = [string]$oldItem.VersionInfo.ProductVersion
+                            }
+                        }
+                    } catch { }
+                    if (-not [string]::IsNullOrWhiteSpace([string]$oldVersion)) { break }
+                }
+            } catch { }
+        }
 
         $oldVersionText = ''
         if ($null -ne $oldVersion) { $oldVersionText = $oldVersion.Trim() }
@@ -881,20 +927,35 @@
         Start-Step 1
         $asset = $null
         if ($null -ne $release.assets) {
-            $asset = @($release.assets | Where-Object { $_.name -eq 'aorta.exe' }) | Select-Object -First 1
+            $asset = @($release.assets | Where-Object { $_.name -eq 'flicklance.exe' }) | Select-Object -First 1
         }
         if ($null -eq $asset) {
-            throw "Aorta release $version does not contain aorta.exe."
+            throw "Flicklance release $version does not contain flicklance.exe."
         }
         if ([string]::IsNullOrWhiteSpace([string]$asset.browser_download_url)) {
-            throw "Aorta release $version has no download URL for aorta.exe."
+            throw "Flicklance release $version has no download URL for flicklance.exe."
         }
 
         $downloadUrl = [string]$asset.browser_download_url
-        $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('AortaInstall-' + [Guid]::NewGuid().ToString('N'))
+        $downloadUri = $null
+        try {
+            $downloadUri = [Uri]$downloadUrl
+        } catch {
+            throw 'The flicklance.exe download URL is not valid.'
+        }
+        if ($null -eq $downloadUri -or -not $downloadUri.IsAbsoluteUri -or $downloadUri.Scheme -ine 'https') {
+            throw 'The flicklance.exe download URL is not HTTPS; refusing to download it.'
+        }
+        $downloadHost = $downloadUri.Host.ToLowerInvariant()
+        $hostAllowed = ($downloadHost -eq 'github.com') -or $downloadHost.EndsWith('.github.com') -or $downloadHost.EndsWith('.githubusercontent.com')
+        if (-not $hostAllowed) {
+            throw "The flicklance.exe download URL is not hosted by GitHub ($downloadHost); refusing to download it."
+        }
+        $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('FlicklanceInstall-' + [Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tempDir | Out-Null
-        $downloadPath = Join-Path $tempDir 'aorta.exe'
+        $downloadPath = Join-Path $tempDir 'flicklance.exe'
 
+        $maxDownloadBytes = [long](64 * 1024 * 1024)
         $downloaded = [long]0
         $total = [long]-1
         $response = $null
@@ -903,10 +964,13 @@
         try {
             $request = [Net.HttpWebRequest]::Create($downloadUrl)
             $request.Method = 'GET'
-            $request.UserAgent = 'AortaInstaller'
+            $request.UserAgent = 'FlicklanceInstaller'
             $request.AllowAutoRedirect = $true
             $response = $request.GetResponse()
             $total = [long]$response.ContentLength
+            if ($total -gt $maxDownloadBytes) {
+                throw "The flicklance.exe download is larger than the 64 MB limit ($total bytes)."
+            }
             $stream = $response.GetResponseStream()
             $fileStream = [IO.File]::Create($downloadPath)
             $buffer = New-Object byte[] 65536
@@ -914,6 +978,9 @@
             $lastTenths = -1
             $lastPhase = -1
             while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                if (($downloaded + $read) -gt $maxDownloadBytes) {
+                    throw 'The flicklance.exe download exceeded the 64 MB limit.'
+                }
                 $fileStream.Write($buffer, 0, $read)
                 $downloaded += $read
                 if ($st.Mode -ne 'plain') {
@@ -939,7 +1006,7 @@
                 }
             }
             if ($total -ge 0 -and $downloaded -ne $total) {
-                throw "The aorta.exe download was incomplete (got $downloaded of $total bytes)."
+                throw "The flicklance.exe download was incomplete (got $downloaded of $total bytes)."
             }
         } catch {
             $err = $_
@@ -952,7 +1019,7 @@
                 $ex = $ex.InnerException
             }
             if (($null -ne $webError -or $null -ne $ioError) -and $total -ge 0 -and $downloaded -lt $total) {
-                throw "The aorta.exe download was incomplete (got $downloaded of $total bytes)."
+                throw "The flicklance.exe download was incomplete (got $downloaded of $total bytes)."
             }
             if ($null -ne $webError) {
                 $status = 0
@@ -967,12 +1034,12 @@
                     try { $errResponse.Close() } catch { }
                 }
                 if ($status -ne 0) {
-                    throw "Could not download aorta.exe (HTTP $status)."
+                    throw "Could not download flicklance.exe (HTTP $status)."
                 }
-                throw "Could not download aorta.exe: $($webError.Message)"
+                throw "Could not download flicklance.exe: $($webError.Message)"
             }
             if ($null -ne $ioError) {
-                throw "Could not download aorta.exe: $($ioError.Message)"
+                throw "Could not download flicklance.exe: $($ioError.Message)"
             }
             throw
         } finally {
@@ -986,13 +1053,13 @@
 
         Start-Step 2
         $digest = [string]$asset.digest
-        if ($digest -notmatch '^sha256:[0-9a-fA-F]{64}$') {
-            throw 'The aorta.exe release asset has no valid sha256 digest; refusing to run it.'
+        if ($digest -notmatch '^(?i:sha256):[0-9a-fA-F]{64}$') {
+            throw 'The flicklance.exe release asset has no valid sha256 digest; refusing to run it.'
         }
         $expected = $digest.Substring(7).ToLowerInvariant()
         $actual = (Get-FileHash -LiteralPath $downloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actual -ne $expected) {
-            throw "SHA-256 mismatch for aorta.exe (expected $expected, got $actual); refusing to run it."
+            throw "SHA-256 mismatch for flicklance.exe (expected $expected, got $actual); refusing to run it."
         }
         Complete-Step 2 'SHA-256'
 
@@ -1000,7 +1067,7 @@
         try {
             $installer = Start-Process -FilePath $downloadPath -ArgumentList '--install' -PassThru
         } catch {
-            throw "Could not start the Aorta installer: $($_.Exception.Message)"
+            throw "Could not start the Flicklance installer: $($_.Exception.Message)"
         }
         $setupStarted = $true
         if ($null -ne $installer) {
@@ -1020,7 +1087,7 @@
         if ($null -eq $installer -or $installer.ExitCode -ne 0) {
             $code = 'unknown'
             if ($null -ne $installer) { $code = $installer.ExitCode }
-            throw "Aorta installation failed (code $code)."
+            throw "Flicklance installation failed (code $code)."
         }
 
         $installDir = $null
@@ -1031,20 +1098,21 @@
             }
         } catch { }
         if ([string]::IsNullOrWhiteSpace($installDir)) {
-            throw 'Aorta installation finished but did not register an InstallLocation.'
+            throw 'Flicklance installation finished but did not register an InstallLocation.'
         }
-        $installedExe = Join-Path $installDir 'aorta.exe'
+        $installedExe = Join-Path $installDir 'flicklance.exe'
         if (-not (Test-Path -LiteralPath $installedExe)) {
-            throw "Aorta installation finished but $installedExe was not found."
+            throw "Flicklance installation finished but $installedExe was not found."
         }
         try {
             $installedHash = (Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash.ToLowerInvariant()
         } catch {
-            throw "Could not verify the installed aorta.exe: $($_.Exception.Message)"
+            throw "Could not verify the installed flicklance.exe: $($_.Exception.Message)"
         }
         if ($installedHash -ne $actual) {
-            throw 'The installed aorta.exe does not match the downloaded aorta.exe (SHA-256 mismatch).'
+            throw 'The installed flicklance.exe does not match the downloaded flicklance.exe (SHA-256 mismatch).'
         }
+        $installed = $true
 
         $startShortcut = $null
         try {
@@ -1052,7 +1120,7 @@
             if ([string]::IsNullOrWhiteSpace($programsDir)) {
                 $programsDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
             }
-            $startShortcut = Join-Path $programsDir 'Aorta.lnk'
+            $startShortcut = Join-Path $programsDir 'Flicklance.lnk'
         } catch {
             $startShortcut = $null
         }
@@ -1071,7 +1139,7 @@
             if ([string]::IsNullOrWhiteSpace($desktopDir)) {
                 $desktopDir = Join-Path $env:USERPROFILE 'Desktop'
             }
-            $desktopShortcut = Join-Path $desktopDir 'Aorta.lnk'
+            $desktopShortcut = Join-Path $desktopDir 'Flicklance.lnk'
         } catch {
             $desktopShortcut = $null
         }
@@ -1087,7 +1155,10 @@
         try {
             Start-Process -FilePath $installedExe
         } catch {
-            throw "Could not open Aorta: $($_.Exception.Message)"
+            if ($installed) {
+                throw "Flicklance installed successfully, but could not be opened automatically: $($_.Exception.Message)"
+            }
+            throw "Could not open Flicklance: $($_.Exception.Message)"
         }
         Complete-Install $displayNew $installDir $startShortcutAdded $desktopShortcutAdded
     } catch {
@@ -1097,7 +1168,14 @@
         $failureMessage = [string]$_.Exception.Message
         $st.FooterSafe = -not $setupStarted
         try {
-            Show-Failure ([int]$st.ActiveStep) $failureMessage
+            if ($installed) {
+                if ($failureMessage -notmatch 'installed successfully') {
+                    $failureMessage = "Flicklance installed successfully, but could not be opened automatically: $failureMessage"
+                }
+                Show-Failure ([int]$st.ActiveStep) $failureMessage 'flicklance installed' $true
+            } else {
+                Show-Failure ([int]$st.ActiveStep) $failureMessage
+            }
         } catch {
             try { Write-Host $failureMessage } catch { }
         }

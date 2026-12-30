@@ -5,23 +5,39 @@ namespace aorta
 const HTTP_CHUNK: u32 = 16384
 
 fn release_handle(handle: std.sync.Atomic<u64>, req: u64) needs { Win } {
-    let (_, won) = handle.compare_exchange(req, 0u64, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
-    if won { let _ = Win.http_close(req) }
+    let _ = handle.compare_exchange(req, 0u64, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+    let _ = Win.http_close(req)
+}
+
+fn cancelled(cancel: std.sync.Atomic<u64>) -> bool {
+    cancel.load(std.sync.Ordering.Acquire) != 0
 }
 
 pub fn fetch_https(host: str, port: u16, path: str, timeout_ms: i32, cancel: std.sync.Atomic<u64>, handle: std.sync.Atomic<u64>) -> Option<str> needs { Win } {
-    if cancel.load(std.sync.Ordering.Acquire) != 0 { return .None }
-    let session = Win.http_open(wide("Aorta/0.1"), 4, 0, 0, 0)
-    if session == 0 { session = Win.http_open(wide("Aorta/0.1"), 0, 0, 0, 0) }
+    if cancelled(cancel) { return .None }
+    let session = Win.http_open(wide("Flicklance/0.5"), 4, 0, 0, 0)
+    if session == 0 {
+        if cancelled(cancel) { return .None }
+        session = Win.http_open(wide("Flicklance/0.5"), 0, 0, 0, 0)
+    }
     if session == 0 { return .None }
+    if cancelled(cancel) {
+        let _ = Win.http_close(session)
+        return .None
+    }
     let _ = Win.http_timeouts(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms)
-    if cancel.load(std.sync.Ordering.Acquire) != 0 {
+    if cancelled(cancel) {
         let _ = Win.http_close(session)
         return .None
     }
     let host_w = wide(host)
     let conn = Win.http_connect(session, host_w, port, 0)
     if conn == 0 {
+        let _ = Win.http_close(session)
+        return .None
+    }
+    if cancelled(cancel) {
+        let _ = Win.http_close(conn)
         let _ = Win.http_close(session)
         return .None
     }
@@ -32,7 +48,7 @@ pub fn fetch_https(host: str, port: u16, path: str, timeout_ms: i32, cancel: std
         return .None
     }
     handle.store(req, std.sync.Ordering.Release)
-    if cancel.load(std.sync.Ordering.Acquire) != 0 {
+    if cancelled(cancel) {
         release_handle(handle, req)
         let _ = Win.http_close(conn)
         let _ = Win.http_close(session)
@@ -44,7 +60,19 @@ pub fn fetch_https(host: str, port: u16, path: str, timeout_ms: i32, cancel: std
         let _ = Win.http_close(session)
         return .None
     }
+    if cancelled(cancel) {
+        release_handle(handle, req)
+        let _ = Win.http_close(conn)
+        let _ = Win.http_close(session)
+        return .None
+    }
     if Win.http_receive(req, 0) == 0 {
+        release_handle(handle, req)
+        let _ = Win.http_close(conn)
+        let _ = Win.http_close(session)
+        return .None
+    }
+    if cancelled(cancel) {
         release_handle(handle, req)
         let _ = Win.http_close(conn)
         let _ = Win.http_close(session)
@@ -63,6 +91,10 @@ pub fn fetch_https(host: str, port: u16, path: str, timeout_ms: i32, cancel: std
     let buf: [u8; 16384] = [0; 16384]
     let ok = true
     while true {
+        if cancelled(cancel) {
+            ok = false
+            break
+        }
         let got: [u32; 1] = [0]
         if Win.http_read(req, mut buf, HTTP_CHUNK, mut got) == 0 {
             ok = false
@@ -79,7 +111,7 @@ pub fn fetch_https(host: str, port: u16, path: str, timeout_ms: i32, cancel: std
     release_handle(handle, req)
     let _ = Win.http_close(conn)
     let _ = Win.http_close(session)
-    if !ok || cancel.load(std.sync.Ordering.Acquire) != 0 { return .None }
+    if !ok || cancelled(cancel) { return .None }
     .Some(try { body.to_str()? } catch { std.Malformed { .. } => return .None })
 }
 

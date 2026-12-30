@@ -1,4 +1,4 @@
-/// The Windows functions Aorta calls. Handles and addresses are plain `u64`s.
+/// The Windows functions Flicklance calls. Handles and addresses are plain `u64`s.
 namespace aorta
 
 pub shareable extern service Win {
@@ -14,6 +14,10 @@ pub shareable extern service Win {
     fn store_caret_state(to: u64, @ptr from: [CaretState], n: u64) -> u64 = "memcpy";
     fn load_glass_cache(@ptr mut to: [GlassCache], from: u64, n: u64) -> u64 = "memcpy";
     fn store_glass_cache(to: u64, @ptr from: [GlassCache], n: u64) -> u64 = "memcpy";
+    fn load_glass_luts(@ptr mut to: [GlassLuts], from: u64, n: u64) -> u64 = "memcpy";
+    fn store_glass_luts(to: u64, @ptr from: [GlassLuts], n: u64) -> u64 = "memcpy";
+    fn load_glass_layers(@ptr mut to: [GlassLayers], from: u64, n: u64) -> u64 = "memcpy";
+    fn store_glass_layers(to: u64, @ptr from: [GlassLayers], n: u64) -> u64 = "memcpy";
 
     fn register_class(@ptr class: [u64]) -> u16 = "RegisterClassW";
     fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, module: u64, data: u64) -> u64 = "CreateWindowExW";
@@ -101,8 +105,12 @@ pub shareable extern service Win {
     fn read_u8(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
     fn copy_u32(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
     fn round_region(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> u64 = "CreateRoundRectRgn";
+    fn combine_rgn(dst: u64, src1: u64, src2: u64, mode: i32) -> i32 = "CombineRgn";
+    fn rect_rgn(left: i32, top: i32, right: i32, bottom: i32) -> u64 = "CreateRectRgn";
     fn set_window_region(h: u64, rgn: u64, redraw: i32) -> i32 = "SetWindowRgn";
     fn window_rect(h: u64, @ptr mut r: [i32]) -> i32 = "GetWindowRect";
+    fn pt_in_region(rgn: u64, x: i32, y: i32) -> i32 = "PtInRegion";
+    fn window_region(h: u64, rgn: u64) -> i32 = "GetWindowRgn";
     fn blend(to: u64, x: i32, y: i32, w: i32, h: i32, from: u64, fx: i32, fy: i32, fw: i32, fh: i32, how: u32) -> i32 = "AlphaBlend";
     fn font(h: i32, w: i32, escapement: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, family: u32, @ptr name: [u16]) -> u64 = "CreateFontW";
     /// Private to this process; the handle is released with RemoveFontMemResourceEx at exit.

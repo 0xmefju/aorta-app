@@ -1,4 +1,4 @@
-/// Installing, updating and uninstalling Aorta. Every folder and the registry base come from
+/// Installing, updating and uninstalling Flicklance. Every folder and the registry base come from
 /// `InstallEnv` so tests never touch the real installation.
 namespace aorta
 
@@ -8,6 +8,7 @@ const KEY_READ: u32 = 0x20019
 const KEY_SET_VALUE: u32 = 0x0002
 const KEY_WRITE: u32 = 0x20006
 const REG_SZ: u32 = 1
+const REG_EXPAND_SZ: u32 = 2
 const REG_DWORD: u32 = 4
 const ERROR_FILE_NOT_FOUND: u32 = 2
 const ERROR_PATH_NOT_FOUND: u32 = 3
@@ -15,10 +16,14 @@ const ERROR_PATH_NOT_FOUND: u32 = 3
 const PROGRAMS_FOLDER: [u64; 2] = [0x44c32e2ba77f5d77, 0x514a0501a6aba2a6]
 const DESKTOP_FOLDER: [u64; 2] = [0x424cdb2cb4bfcc3a, 0x41c6879ae97f29b0]
 
-pub const APP_EXE: str = "aorta.exe"
+pub const APP_EXE: str = "flicklance.exe"
 pub const OFL_FILE: str = "OFL.txt"
-pub const SHORTCUT_FILE: str = "Aorta.lnk"
-pub const RUN_VALUE: str = "Aorta"
+pub const SHORTCUT_FILE: str = "Flicklance.lnk"
+pub const RUN_VALUE: str = "Flicklance"
+pub const LEGACY_APP_EXE: str = "aorta.exe"
+pub const LEGACY_SHORTCUT_FILE: str = "Aorta.lnk"
+pub const LEGACY_RUN_VALUE: str = "Aorta"
+pub const LEGACY_CLASS_NAME: str = "AortaLauncher"
 
 pub struct InstallEnv {
     local_appdata: str
@@ -38,13 +43,23 @@ pub fn trim_dir(path: str) -> str {
     if n == path.len() { path.clone() } else { path[0..n].clone() }
 }
 
+fn path_long_form(path: str) -> str needs { Win } {
+    let t = trim_dir(path)
+    let buf: [u16; 4096] = [0; 4096]
+    let n = Win.long_path(wide(t), mut buf, 4096)
+    if n == 0 || n >= 4096 { return t }
+    let value = narrow(buf[0..n.to_u64()])
+    if value.is_empty() { t } else { value }
+}
+
+/// Compare two paths case-insensitively, resolving 8.3 short names when the files exist.
 pub fn same_path(a: str, b: str) -> bool needs { Win } {
-    let wa = wide(trim_dir(a))
-    let wb = wide(trim_dir(b))
+    let wa = wide(path_long_form(a))
+    let wb = wide(path_long_form(b))
     Win.compare_ordinal(wa, wa.len().to_i32(), wb, wb.len().to_i32(), 1) == 2
 }
 
-/// True when this process should install Aorta instead of running it.
+/// True when this process should install Flicklance instead of running it.
 pub fn setup_mode(args: Vec<str>) -> bool {
     if args.contains("--uninstall") || args.contains("--quit") || args.contains("--hidden") {
         return false
@@ -61,6 +76,10 @@ pub fn own_exe_path() -> str needs { Win } {
 }
 
 pub fn uninstall_key(env: InstallEnv) -> str {
+    "${env.registry_base}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Flicklance"
+}
+
+pub fn legacy_uninstall_key(env: InstallEnv) -> str {
     "${env.registry_base}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Aorta"
 }
 
@@ -81,6 +100,10 @@ fn startup_approved_key(base: str) -> str {
 }
 
 pub fn install_data_folder(env: InstallEnv) -> str {
+    trim_dir(join(env.local_appdata, "Flicklance"))
+}
+
+fn legacy_install_data_folder(env: InstallEnv) -> str {
     trim_dir(join(env.local_appdata, "Aorta"))
 }
 
@@ -107,8 +130,9 @@ pub fn reg_get_string(subkey: str, name: str) -> Option<str> needs { Win } {
     let nw = wide(name)
     let status = Win.reg_query(key, nw, 0, mut kind, mut buf, mut bytes)
     let _ = Win.reg_close(key)
-    if status != 0 { return .None }
-    .Some(narrow(buf))
+    if status != 0 || (kind[0] != REG_SZ && kind[0] != REG_EXPAND_SZ) { return .None }
+    let count = std.num.min(bytes[0].to_u64() / 2, 2048u64)
+    .Some(narrow(buf[0..count]))
 }
 
 priv fn reg_get_binary(subkey: str, name: str) -> Option<Vec<u8>> needs { Win } {
@@ -161,12 +185,13 @@ pub fn apply_startup(base: str, exe: str, on: bool) -> bool needs { Win } {
         if !reg_delete_value(startup_approved_key(base), RUN_VALUE) { return false }
         return true
     }
-    let value = reg_get_string(run, RUN_VALUE) ?? { return true }
-    let target = command_exe(value) ?? { return true }
+    let approved_ok = reg_delete_value(startup_approved_key(base), RUN_VALUE)
+    let value = reg_get_string(run, RUN_VALUE) ?? { return approved_ok }
+    let target = command_exe(value) ?? { return approved_ok }
     if same_path(target, exe) {
-        reg_delete_value(run, RUN_VALUE)
+        reg_delete_value(run, RUN_VALUE) && approved_ok
     } else {
-        true
+        approved_ok
     }
 }
 
@@ -218,7 +243,7 @@ pub fn install_folder(env: InstallEnv) -> str needs { Win } {
     if old is .Some(v) {
         if !v.is_empty() { return trim_dir(v) }
     }
-    trim_dir(join(env.local_appdata, "Programs\\Aorta"))
+    trim_dir(join(env.local_appdata, "Programs\\Flicklance"))
 }
 
 fn read_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
@@ -258,9 +283,24 @@ fn stale_ascii_lower(c: u8) -> u8 {
     if c >= 'A' && c <= 'Z' { c + 32 } else { c }
 }
 
-/// True only for the exact `AortaUninstall-<pid>-<time>.exe` shape of the temp uninstaller copy.
+fn starts_with_ascii_ci(text: str, prefix: str) -> bool {
+    if text.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if stale_ascii_lower(text.byte(i)) != stale_ascii_lower(prefix.byte(i)) { return false }
+    }
+    true
+}
+
+/// True only for the exact `FlicklanceUninstall-<pid>-<time>.exe` or legacy `AortaUninstall-...` shape of the temp uninstaller copy.
 fn stale_uninstaller_name(name: str) -> bool {
-    let prefix = "AortaUninstall-"
+    let prefix = if starts_with_ascii_ci(name, "FlicklanceUninstall-") {
+        "FlicklanceUninstall-"
+    } else if starts_with_ascii_ci(name, "AortaUninstall-") {
+        "AortaUninstall-"
+    } else {
+        ""
+    }
+    if prefix.is_empty() { return false }
     let suffix = ".exe"
     let n = name.len()
     if n <= prefix.len() + suffix.len() + 2 { return false }
@@ -299,9 +339,16 @@ fn stale_uninstaller_name(name: str) -> bool {
     stamp_digits > 0
 }
 
-/// True only for a leftover `aorta-<pid>.tmp` or `aorta-<pid>.bak` in the install folder.
+/// True only for a leftover `flicklance-<pid>.tmp/.bak` or legacy `aorta-<pid>.tmp/.bak` in the install folder.
 fn stale_install_leftover_name(name: str) -> bool {
-    let prefix = "aorta-"
+    let prefix = if starts_with_ascii_ci(name, "flicklance-") {
+        "flicklance-"
+    } else if starts_with_ascii_ci(name, "aorta-") {
+        "aorta-"
+    } else {
+        ""
+    }
+    if prefix.is_empty() { return false }
     let suffix = ".tmp"
     let n = name.len()
     if n <= prefix.len() + suffix.len() { return false }
@@ -338,23 +385,26 @@ fn cleanup_install_leftovers(folder: str) -> u64 needs { Win } {
     if folder.is_empty() { return 0 }
     let dir = trim_dir(folder)
     if dir.is_empty() { return 0 }
-    let data: [u16; 296] = [0; 296]
-    let pattern = join(dir, "aorta-*")
-    let h = Win.find_first(wide(pattern), 1, mut data, 0, 0, 2)
     let removed = 0u64
-    if h != INSTALL_NO_FILE {
-        loop {
-            let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
-            let regular = attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
-            if regular {
-                let name = narrow(data[22..282])
-                if stale_install_leftover_name(name) {
-                    if delete_file_if_exists(join(dir, name)) { removed += 1 }
+    let patterns: [str; 2] = ["flicklance-*", "aorta-*"]
+    for pat in patterns {
+        let data: [u16; 296] = [0; 296]
+        let pattern = join(dir, pat)
+        let h = Win.find_first(wide(pattern), 1, mut data, 0, 0, 2)
+        if h != INSTALL_NO_FILE {
+            loop {
+                let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
+                let regular = attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                if regular {
+                    let name = narrow(data[22..282])
+                    if stale_install_leftover_name(name) {
+                        if delete_file_if_exists(join(dir, name)) { removed += 1 }
+                    }
                 }
+                if Win.find_next(h, mut data) == 0 { break }
             }
-            if Win.find_next(h, mut data) == 0 { break }
+            let _ = Win.find_close(h)
         }
-        let _ = Win.find_close(h)
     }
     removed
 }
@@ -365,26 +415,29 @@ fn cleanup_stale_uninstallers(temp: str, running: str) -> u64 needs { Win } {
     if temp.is_empty() { return 0 }
     let dir = trim_dir(temp)
     if dir.is_empty() { return 0 }
-    let data: [u16; 296] = [0; 296]
-    let pattern = join(dir, "AortaUninstall-*.exe")
-    let h = Win.find_first(wide(pattern), 1, mut data, 0, 0, 2)
     let removed = 0u64
-    if h != INSTALL_NO_FILE {
-        loop {
-            let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
-            let regular = attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
-            if regular {
-                let name = narrow(data[22..282])
-                if stale_uninstaller_name(name) {
-                    let path = join(dir, name)
-                    if !(!running.is_empty() && same_path(path, running)) {
-                        if delete_file_if_exists(path) { removed += 1 }
+    let patterns: [str; 2] = ["FlicklanceUninstall-*.exe", "AortaUninstall-*.exe"]
+    for pat in patterns {
+        let data: [u16; 296] = [0; 296]
+        let pattern = join(dir, pat)
+        let h = Win.find_first(wide(pattern), 1, mut data, 0, 0, 2)
+        if h != INSTALL_NO_FILE {
+            loop {
+                let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
+                let regular = attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                if regular {
+                    let name = narrow(data[22..282])
+                    if stale_uninstaller_name(name) {
+                        let path = join(dir, name)
+                        if !(!running.is_empty() && same_path(path, running)) {
+                            if delete_file_if_exists(path) { removed += 1 }
+                        }
                     }
                 }
+                if Win.find_next(h, mut data) == 0 { break }
             }
-            if Win.find_next(h, mut data) == 0 { break }
+            let _ = Win.find_close(h)
         }
-        let _ = Win.find_close(h)
     }
     removed
 }
@@ -509,15 +562,14 @@ pub fn read_exe_version(path: str) -> Option<str> needs { Win } {
     if d == 0 { .Some("$a.$b.$c") } else { .Some("$a.$b.$c.$d") }
 }
 
-fn quit_installed(folder: str) -> bool needs { Win } {
-    let target = join(folder, APP_EXE)
-    let h = Win.find_window(wide(CLASS_NAME), 0)
+fn quit_window_class(class_name: str, target: str) -> bool needs { Win } {
+    let h = Win.find_window(wide(class_name), 0)
     if h == 0 { return true }
     let pid: [u32; 1] = [0]
     let _ = Win.window_process(h, mut pid)
     if pid[0] == 0 { return true }
     let process = Win.open_process(0x00101001, 0, pid[0])
-    if process == 0 { return true }
+    if process == 0 { return false }
     let name: [u16; 4096] = [0; 4096]
     let size: [u32; 1] = [4096]
     let verified = Win.process_image(process, 0, mut name, mut size) != 0 && same_path(narrow(name), target)
@@ -535,14 +587,134 @@ fn quit_installed(folder: str) -> bool needs { Win } {
     exited
 }
 
-fn update_run_entry(env: InstallEnv, exe: str, update: bool) -> bool needs { Win } {
-    if !update { return true }
+fn quit_installed(folder: str) -> bool needs { Win } {
+    quit_window_class(CLASS_NAME, join(folder, APP_EXE))
+}
+
+fn push_unique_path(mut out: Vec<str>, path: str) needs { Win } {
+    let i = 0u64
+    while i < out.len() {
+        if same_path(out[i], path) { return }
+        i += 1
+    }
+    out.push(path.clone())
+}
+
+/// True only for an absolute path whose file name is `aorta.exe` (case-insensitive).
+fn legacy_exe_target(path: str) -> bool {
+    let t = path.trim()
+    if t.is_empty() { return false }
+    let b: [u8] = t
+    let n = b.len()
+    let absolute = (n >= 3 && b[1] == 58 && (b[2] == 92 || b[2] == 47)) || (n >= 2 && b[0] == 92 && b[1] == 92)
+    if !absolute { return false }
+    let at = n
+    while at > 0 {
+        let c = b[at - 1]
+        if c == 92 || c == 47 { break }
+        at -= 1
+    }
+    if n - at != LEGACY_APP_EXE.len() { return false }
+    for i in 0..LEGACY_APP_EXE.len() {
+        if stale_ascii_lower(b[at + i]) != stale_ascii_lower(LEGACY_APP_EXE.byte(i)) { return false }
+    }
+    true
+}
+
+/// Every verified location of an older Aorta executable: uninstall registrations (current and
+/// Inno) plus legacy Run and shortcut targets that point at `aorta.exe`. Unverified folders are
+/// never guessed.
+fn legacy_targets(env: InstallEnv, extra_folder: str) -> Vec<str> needs { Win, Com } {
+    let _ = extra_folder
+    let out: Vec<str> = []
+    if reg_get_string(legacy_uninstall_key(env), "InstallLocation") is .Some(v) {
+        if !v.is_empty() { push_unique_path(mut out, join(trim_dir(v), LEGACY_APP_EXE)) }
+    }
+    if reg_get_string(inno_key(env), "InstallLocation") is .Some(v) {
+        if !v.is_empty() { push_unique_path(mut out, join(trim_dir(v), LEGACY_APP_EXE)) }
+    }
+    if reg_get_string(run_key(env), LEGACY_RUN_VALUE) is .Some(v) {
+        if command_exe(v) is .Some(c) && legacy_exe_target(c) {
+            push_unique_path(mut out, c)
+        }
+    }
+    let links: [str; 2] = [join(env.programs, LEGACY_SHORTCUT_FILE), join(env.desktop, LEGACY_SHORTCUT_FILE)]
+    for link in links {
+        if shortcut_target(link) is .Some(t) {
+            if legacy_exe_target(t) { push_unique_path(mut out, t) }
+        }
+    }
+    out
+}
+
+fn quit_legacy(env: InstallEnv, extra_folder: str) -> bool needs { Win, Com } {
+    let targets = legacy_targets(env, extra_folder)
+    for t in targets {
+        if !quit_window_class(LEGACY_CLASS_NAME, t) { return false }
+    }
+    true
+}
+
+fn legacy_run_migrates(env: InstallEnv, extra_folder: str) -> bool needs { Win, Com } {
+    let value = reg_get_string(run_key(env), LEGACY_RUN_VALUE) ?? { return false }
+    let target = command_exe(value) ?? { return false }
+    let targets = legacy_targets(env, extra_folder)
+    for t in targets {
+        if same_path(t, target) { return true }
+    }
+    false
+}
+
+fn update_run_entry(env: InstallEnv, exe: str, update: bool, legacy_run: bool) -> bool needs { Win } {
     let key = run_key(env)
-    if reg_get_string(key, RUN_VALUE).is_some() {
+    if legacy_run || (update && reg_get_string(key, RUN_VALUE).is_some()) {
         reg_set_string(key, RUN_VALUE, "\"$exe\" --hidden")
     } else {
         true
     }
+}
+
+fn matches_targets(path: str, targets: Vec<str>) -> bool needs { Win } {
+    let i = 0u64
+    while i < targets.len() {
+        if same_path(targets[i], path) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Remove the old Aorta executable, shortcuts, sign-in entry and uninstall registration once
+/// Flicklance has installed successfully. Only targets verified by legacy uninstall keys or
+/// legacy Run/shortcut targets are removed; foreign files, entries and unverified folders are
+/// left alone.
+fn cleanup_legacy(env: InstallEnv, folder: str) -> bool needs { Win, Com, std.sys.Fs } {
+    let targets = legacy_targets(env, folder)
+    let run = run_key(env)
+    if reg_get_string(run, LEGACY_RUN_VALUE) is .Some(v) {
+        if command_exe(v) is .Some(c) && matches_targets(c, targets) {
+            let _ = reg_delete_value(run, LEGACY_RUN_VALUE)
+            let _ = reg_delete_value(startup_approved_key(env.registry_base), LEGACY_RUN_VALUE)
+        }
+    }
+    let links: [str; 2] = [join(env.programs, LEGACY_SHORTCUT_FILE), join(env.desktop, LEGACY_SHORTCUT_FILE)]
+    for link in links {
+        if shortcut_target(link) is .Some(t) {
+            if matches_targets(t, targets) {
+                let _ = delete_file_if_exists(link)
+            }
+        }
+    }
+    let new_dir = trim_dir(folder)
+    for t in targets {
+        let _ = delete_file_if_exists(t)
+        let dir = trim_dir(std.path.parent_in(std.path.host_flavor(), t) ?? "")
+        if !dir.is_empty() && !same_path(dir, new_dir) {
+            let _ = delete_file_if_exists(join(dir, OFL_FILE))
+            let _ = Win.remove_dir(wide(dir))
+        }
+    }
+    let _ = reg_delete_tree(legacy_uninstall_key(env))
+    true
 }
 
 fn write_uninstall_entry(env: InstallEnv, folder: str, exe: str, version: str, size_kb: u32) -> bool needs { Win } {
@@ -550,9 +722,9 @@ fn write_uninstall_entry(env: InstallEnv, folder: str, exe: str, version: str, s
     let uninstall_cmd = "\"$exe\" --uninstall"
     let quiet_cmd = "\"$exe\" --uninstall --quiet"
     let ok = true
-    if !reg_set_string(key, "DisplayName", "Aorta") { ok = false }
+    if !reg_set_string(key, "DisplayName", "Flicklance") { ok = false }
     if !reg_set_string(key, "DisplayVersion", version) { ok = false }
-    if !reg_set_string(key, "Publisher", "Aorta") { ok = false }
+    if !reg_set_string(key, "Publisher", "Flicklance") { ok = false }
     if !reg_set_string(key, "DisplayIcon", exe) { ok = false }
     if !reg_set_string(key, "InstallLocation", folder) { ok = false }
     if !reg_set_string(key, "UninstallString", uninstall_cmd) { ok = false }
@@ -606,8 +778,10 @@ fn install_with(env: InstallEnv, source_exe: str, version: str, step: |str| -> b
     let update = reg_key_exists(uninstall_key(env)) || reg_key_exists(inno_key(env))
     let folder = install_folder(env)
     let target = join(folder, APP_EXE)
+    let legacy_run = legacy_run_migrates(env, folder)
     let _ = cleanup_install_leftovers(folder)
     if !quit_installed(folder) { return false }
+    if !quit_legacy(env, folder) { return false }
     let bytes = read_bytes(source_exe) ?? { return false }
     let exe_size = bytes.len()
     if !ensure_dir(folder) { return false }
@@ -619,16 +793,23 @@ fn install_with(env: InstallEnv, source_exe: str, version: str, step: |str| -> b
     let desktop_existed = path_exists(desktop_link)
     let key_existed = reg_key_exists(uninstall_key(env))
     let same_target = same_path(source_exe, target)
-    let tmp = join(folder, "aorta-${Win.current_pid()}.tmp")
-    let backup = join(folder, "aorta-${Win.current_pid()}.bak")
+    let tmp = join(folder, "flicklance-${Win.current_pid()}.tmp")
+    let backup = join(folder, "flicklance-${Win.current_pid()}.bak")
     let had_old = path_exists(target)
+    let run = run_key(env)
+    let run_before = reg_get_string(run, RUN_VALUE)
+    let run_needed = legacy_run || (update && run_before.is_some())
+    let run_written = false
     let replaced = false
     let backup_made = false
     let entry_started = false
     let ok = write_ofl(folder)
-    if ok { ok = create_shortcut(start_link, target, folder, "Aorta keyboard launcher") }
-    if ok { ok = create_shortcut(desktop_link, target, folder, "Aorta keyboard launcher") }
-    if ok { ok = update_run_entry(env, target, update) }
+    if ok { ok = create_shortcut(start_link, target, folder, "Flicklance keyboard launcher") }
+    if ok { ok = create_shortcut(desktop_link, target, folder, "Flicklance keyboard launcher") }
+    if ok && run_needed {
+        run_written = true
+        ok = update_run_entry(env, target, update, legacy_run)
+    }
     if ok && !same_target {
         let _ = delete_file_if_exists(tmp)
         ok = write_bytes(tmp, bytes)
@@ -665,12 +846,20 @@ fn install_with(env: InstallEnv, source_exe: str, version: str, step: |str| -> b
         } else if backup_made {
             let _ = delete_file_if_exists(backup)
         }
+        if run_written {
+            match run_before {
+                .Some(v) => { let _ = reg_set_string(run, RUN_VALUE, v) },
+                .None => { let _ = reg_delete_value(run, RUN_VALUE) },
+            }
+        }
         remove_created_install_files(ofl, ofl_existed, start_link, start_existed, desktop_link, desktop_existed)
         if entry_started && !key_existed { let _ = reg_delete_tree(uninstall_key(env)) }
         return false
     }
     if backup_made { let _ = delete_file_retry(backup) }
+    let _ = cleanup_legacy(env, folder)
     let _ = migrate_inno(env, folder)
+    let _ = migrate_legacy_data(legacy_install_data_folder(env), install_data_folder(env))
     true
 }
 
@@ -698,6 +887,7 @@ pub fn uninstall_files(env: InstallEnv, folder: str, delete_data: bool) -> bool 
             if !reg_delete_value(run, RUN_VALUE) { ok = false }
         }
     }
+    if !reg_delete_value(startup_approved_key(env.registry_base), RUN_VALUE) { ok = false }
     if !ok { return false }
     if delete_data {
         let data = install_data_folder(env)
@@ -800,7 +990,7 @@ pub fn run_uninstall(quiet: bool) -> u8 needs { Win, Com, std.sys.Fs, std.sys.En
     let registered = reg_get_string(uninstall_key(env), "InstallLocation") ?? ""
     if registered.is_empty() || !same_path(registered, folder) {
         if !quiet {
-            Win.message_box(0, wide("Aorta could not be uninstalled. It is not registered for this user."), wide("Uninstall Aorta"), 0x10)
+            Win.message_box(0, wide("Flicklance could not be uninstalled. It is not registered for this user."), wide("Uninstall Flicklance"), 0x10)
         }
         return 1
     }
@@ -808,8 +998,8 @@ pub fn run_uninstall(quiet: bool) -> u8 needs { Win, Com, std.sys.Fs, std.sys.En
         false
     } else {
         let data = install_data_folder(env)
-        let text = "Uninstall Aorta?\n\nChoose Yes to also delete Aorta settings and history in $data.\nChoose No to keep them.\nChoose Cancel to do nothing."
-        let answer = Win.message_box(0, wide(text), wide("Uninstall Aorta"), 0x123)
+        let text = "Uninstall Flicklance?\n\nChoose Yes to also delete Flicklance settings and history in $data.\nChoose No to keep them.\nChoose Cancel to do nothing."
+        let answer = Win.message_box(0, wide(text), wide("Uninstall Flicklance"), 0x123)
         if answer == 6 {
             true
         } else if answer == 7 {
@@ -820,23 +1010,23 @@ pub fn run_uninstall(quiet: bool) -> u8 needs { Win, Com, std.sys.Fs, std.sys.En
     }
     if !quit_installed(folder) {
         if !quiet {
-            Win.message_box(0, wide("Aorta could not be uninstalled. Close Aorta and try again."), wide("Uninstall Aorta"), 0x10)
+            Win.message_box(0, wide("Flicklance could not be uninstalled. Close Flicklance and try again."), wide("Uninstall Flicklance"), 0x10)
         }
         return 1
     }
     let source = own_exe_path()
     let pid = Win.current_pid()
-    let copy_path = unique_temp_path(env.temp, "AortaUninstall", pid)
+    let copy_path = unique_temp_path(env.temp, "FlicklanceUninstall", pid)
     if !ensure_dir(env.temp) {
         if !quiet {
-            Win.message_box(0, wide("Aorta could not be uninstalled. Try again."), wide("Uninstall Aorta"), 0x10)
+            Win.message_box(0, wide("Flicklance could not be uninstalled. Try again."), wide("Uninstall Flicklance"), 0x10)
         }
         return 1
     }
     let _ = delete_file_if_exists(copy_path)
     if !copy_file(source, copy_path) {
         if !quiet {
-            Win.message_box(0, wide("Aorta could not be uninstalled. Try again."), wide("Uninstall Aorta"), 0x10)
+            Win.message_box(0, wide("Flicklance could not be uninstalled. Try again."), wide("Uninstall Flicklance"), 0x10)
         }
         return 1
     }
@@ -846,7 +1036,7 @@ pub fn run_uninstall(quiet: bool) -> u8 needs { Win, Com, std.sys.Fs, std.sys.En
     if !launch(copy_path, args, env.temp, 0) {
         let _ = delete_file_if_exists(copy_path)
         if !quiet {
-            Win.message_box(0, wide("Aorta could not be uninstalled. Try again."), wide("Uninstall Aorta"), 0x10)
+            Win.message_box(0, wide("Flicklance could not be uninstalled. Try again."), wide("Uninstall Flicklance"), 0x10)
         }
         return 1
     }
@@ -885,7 +1075,7 @@ pub fn finish_uninstall_command(args: Vec<str>) -> u8 needs { Win, Com, std.sys.
     let ok = finish_uninstall(env, parsed.pid, parsed.delete_data, parsed.folder)
     if ok { return 0 }
     if !quiet {
-        Win.message_box(0, wide("Aorta could not be fully removed. Try again."), wide("Uninstall Aorta"), 0x10)
+        Win.message_box(0, wide("Flicklance could not be fully removed. Try again."), wide("Uninstall Flicklance"), 0x10)
     }
     1
 }

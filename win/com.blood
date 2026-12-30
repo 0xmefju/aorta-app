@@ -28,11 +28,13 @@ pub fn taken(at: u64) -> str needs { Win } {
     let units: Vec<u16> = []
     let one: [u16; 1] = [0]
     let p = at
-    loop {
+    let n = 0u64
+    while n < 32768 {
         let _ = Win.read_u16(mut one, p, 2)
         if one[0] == 0 { break }
         units.push(one[0])
         p += 2
+        n += 1
     }
     Win.com_free(at)
     std.utf16.utf16_to_utf8_lossy(units)

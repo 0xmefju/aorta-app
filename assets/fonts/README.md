@@ -1,6 +1,6 @@
 # Bundled font
 
-Cascadia Mono Regular is embedded in `aorta.exe` (compiled from `aorta_font.c` with `#embed`)
+Cascadia Mono Regular is embedded in `flicklance.exe` (compiled from `aorta_font.c` with `#embed`)
 and loaded privately for the process with `AddFontMemResourceEx`.
 
 - Version: Cascadia Code release `v2407.24` (font version `2407.024`)
@@ -47,16 +47,4 @@ The embedded font is a smaller subset of that file, `CascadiaMono-Regular.ttf.xh
   faster). XPRESS_HUFF adds ~0.7 ms to startup and no retained heap after the call.
   `.xh` SHA-256: `e4ac41a472cfd07fde176b114c2df45111186a0fe5f6ae19939809f12f2115c9`.
 
-Rebuild the embedded `.xh` after changing either the source font or the subset rules:
-
-```sh
-python assets/fonts/subset_font.py
-```
-
-The script needs Python 3 with fontTools 4.62.1 (and Windows ntdll for compression); a normal
-Aorta build needs only Blood and clang because `CascadiaMono-Regular.ttf.xh` is committed.
-
-```sh
-python -m fontTools.subset CascadiaMono-Regular.ttf --unicodes='*' \
-  --name-IDs='0,1,2,3,4,5,6,13,14' --output-file=CascadiaMono-Regular.subset.ttf
-```
+A normal Flicklance build needs only Blood and clang because `CascadiaMono-Regular.ttf.xh` is committed.

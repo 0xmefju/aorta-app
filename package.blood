@@ -1,10 +1,10 @@
-/// Aorta: a keyboard launcher for Windows.
+/// Flicklance: a keyboard launcher for Windows.
 Package {
-    name: "aorta"
-    version: "0.4.0"
+    name: "flicklance"
+    version: "0.5.0"
     entry: "aorta.main"
     unloaded: ["installer/build.blood"]
-    windows: Windows { icon: "assets/aorta.ico", product: "Aorta", description: "Aorta" }
+    windows: Windows { icon: "assets/flicklance.ico", product: "Flicklance", description: "Flicklance" }
     ffi: Ffi {
         symbols: [
             "@indirect", "aorta_window", "aorta_edit", "memcpy",
@@ -14,7 +14,7 @@ Package {
             "RegisterHotKey", "UnregisterHotKey", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "EndMenu", "Shell_NotifyIconW", "GetModuleHandleW", "GetCurrentProcess", "GetGuiResources", "GetLastError", "CreateMutexW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetPropW", "GetPropW", "RemovePropW",
             "GetDC", "ReleaseDC", "GetObjectW", "GetDIBits", "CreateCompatibleDC", "CreateCompatibleBitmap", "DeleteDC", "DeleteObject", "SelectObject", "BitBlt", "AlphaBlend", "CreateFontW", "SaveDC", "RestoreDC", "IntersectClipRect",
             "SetCapture", "ReleaseCapture", "GetCapture", "TrackMouseEvent",
-            "CreateDIBSection", "CreateRoundRectRgn", "SetWindowRgn", "GetWindowRect",
+            "CreateDIBSection", "CreateRoundRectRgn", "CombineRgn", "CreateRectRgn", "SetWindowRgn", "GetWindowRect", "PtInRegion", "GetWindowRgn",
             "AddFontMemResourceEx", "RemoveFontMemResourceEx", "aorta_font_data", "aorta_font_free", "aorta_font_size", "aorta_ofl_data", "aorta_ofl_size",
             "SetTextColor", "SetBkColor", "SetBkMode", "SetDCBrushColor", "GetStockObject", "FillRect", "DrawTextW", "GetTextMetricsW", "GetTextFaceW", "HideCaret",
             "GdiplusStartup", "GdipCreateFromHDC", "GdipDeleteGraphics", "GdipSetSmoothingMode", "GdipCreateSolidFill", "GdipDeleteBrush", "GdipCreatePath", "GdipAddPathArc", "GdipClosePathFigure", "GdipFillPath", "GdipFillRectangle", "GdipSetClipRect", "GdipResetClip", "GdipDeletePath",

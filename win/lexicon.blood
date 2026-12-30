@@ -221,7 +221,11 @@ fn strip_leading_number(s: str) -> str {
 fn unit_value_form(api: IcuApi, fmt: u64, value: str) -> str needs { Win } {
     let st: [i32; 1] = [0]
     let res = Win.icu_unumf_open_result(api.unumf_open_result, mut st)
-    if res == 0 || st[0] > 0 { return "" }
+    if res == 0 { return "" }
+    if st[0] > 0 {
+        Win.icu_unumf_close_result(api.unumf_close_result, res)
+        return ""
+    }
     let v = cstr_bytes(value)
     let st2: [i32; 1] = [0]
     Win.icu_unumf_format_decimal(api.unumf_format_decimal, fmt, v, value.len().to_i32(), res, mut st2)

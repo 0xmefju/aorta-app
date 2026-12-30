@@ -12,13 +12,14 @@ pub fn parse_apps(text: str) -> Vec<App> {
     while at < n {
         let start = at
         let end = std.bytes.next_line(b, mut at)
-        let tab = std.bytes.find_byte(b, start, end, 9)
-        if tab >= end || tab == start || tab + 1 == end { continue }
-        if std.bytes.find_byte(b, tab + 1, end, 9) < end { continue }
+        let stop = if end > start && b[end - 1] == 13 { end - 1 } else { end }
+        let tab = std.bytes.find_byte(b, start, stop, 9)
+        if tab >= stop || tab == start || tab + 1 == stop { continue }
+        if std.bytes.find_byte(b, tab + 1, stop, 9) < stop { continue }
         if std.bytes.find_byte(b, start, tab, 13) < tab { continue }
-        if std.bytes.find_byte(b, tab + 1, end, 13) < end { continue }
+        if std.bytes.find_byte(b, tab + 1, stop, 13) < stop { continue }
         let id: view str = text[start..tab]
-        let name: view str = text[tab + 1..end]
+        let name: view str = text[tab + 1..stop]
         if !seen.insert(id.to_owned()) { continue }
         let folded = fold(name)
         let sig = name_mask(folded)
@@ -261,13 +262,14 @@ pub fn parse_app_aliases(text: str) -> Vec<AppAlias> {
     while at < n {
         let start = at
         let end = std.bytes.next_line(b, mut at)
-        let tab = std.bytes.find_byte(b, start, end, 9)
-        if tab >= end || tab == start || tab + 1 == end { continue }
-        if std.bytes.find_byte(b, tab + 1, end, 9) < end { continue }
+        let stop = if end > start && b[end - 1] == 13 { end - 1 } else { end }
+        let tab = std.bytes.find_byte(b, start, stop, 9)
+        if tab >= stop || tab == start || tab + 1 == stop { continue }
+        if std.bytes.find_byte(b, tab + 1, stop, 9) < stop { continue }
         if std.bytes.find_byte(b, start, tab, 13) < tab { continue }
-        if std.bytes.find_byte(b, tab + 1, end, 13) < end { continue }
+        if std.bytes.find_byte(b, tab + 1, stop, 13) < stop { continue }
         let id: str = text[start..tab].clone()
-        let alias: str = text[tab + 1..end].clone()
+        let alias: str = text[tab + 1..stop].clone()
         out.push(AppAlias { id: id, alias: alias })
     }
     out

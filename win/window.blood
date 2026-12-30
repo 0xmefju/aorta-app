@@ -1,7 +1,7 @@
 /// The window, its messages, the hotkey and the notification area.
 namespace aorta
 
-pub const CLASS_NAME: str = "AortaLauncher"
+pub const CLASS_NAME: str = "FlicklanceLauncher"
 
 // What the window procedure leaves in the queue for the main loop.
 pub const APP_CHANGED: u32 = 0x8001
@@ -9,7 +9,7 @@ pub const APP_DEACTIVATED: u32 = 0x8002
 pub const APP_HIDE: u32 = 0x8003
 pub const APP_TRAY: u32 = 0x8004
 pub const APP_NEWS: u32 = 0x8005
-/// Another copy of Aorta was started: show this one.
+/// Another copy of Flicklance was started: show this one.
 pub const APP_SHOW: u32 = 0x8006
 pub const APP_TASKBAR: u32 = 0x8007
 /// `--quit` asks the running copy to leave through its own message loop.
@@ -59,16 +59,17 @@ pub fn take_pending(h: u64) -> u64 needs { Win } {
 const DC_BRUSH: i32 = 18
 const USER_DATA: i32 = -21
 /// Set on the window while place_window moves it, so its own WM_DPICHANGED does not hide it.
-const PLACING_PROP: str = "AortaPlacing"
+const PLACING_PROP: str = "FlicklancePlacing"
 
 /// Windows calls this directly, so it holds no state: it answers what needs an answer now and
 /// posts the rest to the queue.
 @c_fn("aorta_window")
 fn on_window_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
+    if m == 0x82 { glass_cache_drop(h) }
     if m == 0x14 { return 1 }
     if m == 0x133 {
         let code = window_look_code(h)
-        let colours = edit_colours(theme_from_code(code), glass_from_code(code))
+        let colours = edit_colours(theme_from_code(code), mode_from_code(code), glass_from_code(code))
         let _ = Win.text_colour(w, colours.0)
         let _ = Win.back_colour(w, colours.1)
         let _ = Win.brush_colour(w, colours.1)
@@ -126,17 +127,22 @@ fn app_icon(width: i32) -> u64 needs { Win } {
     Win.image(Win.module(0), 1, 1, Win.metric(width), Win.metric(width + 1), 0x8000)
 }
 
-pub fn create_window() -> u64 needs { Win } { let h = create_window_named(CLASS_NAME, "Aorta"); let _ = Win.text_warm_arm(); h }
+pub fn create_window() -> u64 needs { Win } { let h = create_window_named(CLASS_NAME, "Flicklance"); let _ = Win.text_warm_arm(); h }
 
-/// Remember the theme, accent and glass mode on the window itself; the window procedures stay stateless.
-pub fn set_theme_data(h: u64, theme: Theme, accent: Accent, glass: Glass) needs { Win } {
-    let _ = Win.set_window_long(h, USER_DATA, look_code(theme, accent, glass))
+/// Remember the look on the window itself; the window procedures stay stateless. Updates DWM's
+/// dark-mode flag and title-bar border colour to match the active mode.
+pub fn set_theme_data(h: u64, theme: Theme, mode: Mode, selector: Selector, accent: Accent, glass: Glass) needs { Win } {
+    let _ = Win.set_window_long(h, USER_DATA, look_code(theme, mode, selector, accent, glass))
+    let dark: u32 = if mode == .Dark { 1u32 } else { 0u32 }
+    let border: u32 = if mode == .Dark { 0x3D3030u32 } else { 0xCCD4D4u32 }
+    let _ = Win.dwm_set(h, 20, [dark], 4)
+    let _ = Win.dwm_set(h, 34, [border], 4)
 }
 
 /// The look code last stored on `h` by set_theme_data.
 pub fn window_look_code(h: u64) -> i64 needs { Win } { Win.window_long(h, USER_DATA) }
 
-/// A separate class keeps a normal Aorta from finding this window.
+/// A separate class keeps a normal Flicklance from finding this window.
 pub fn create_window_named(class_name: str, title: str) -> u64 needs { Win } {
     let name = wide(class_name)
     defer keep(name)
@@ -160,7 +166,9 @@ pub fn create_edit(parent: u64) -> u64 needs { Win } {
     let h = Win.create(0, wide("EDIT"), wide(""), 0x50000080, 0, 0, 10, 10, parent, 1, Win.module(0), 0)
     let _ = Win.send(h, 0xC5, QUERY_LIMIT, 0)
     let old = Win.set_window_long(h, -4, Win.edit_proc().raw().to_i64()).to_u64()
-    create_caret_state(h, old)
+    if !create_caret_state(h, old) {
+        let _ = Win.set_window_long(h, -4, old.to_i64())
+    }
     h
 }
 
@@ -259,6 +267,7 @@ pub fn edit_history_can_redo(edit: u64) -> bool needs { Win } {
 
 /// Restore one history snapshot without recording it as a new step.
 fn apply_edit_snapshot(edit: u64, snap: EditSnapshot) needs { Win } {
+    edit_ghost_clear(edit)
     let units = wide(snap.text)
     let _ = Win.send(edit, 0x000B, 0, 0)
     edit_set_history_off(edit, true)
@@ -275,6 +284,7 @@ fn apply_edit_snapshot(edit: u64, snap: EditSnapshot) needs { Win } {
 
 /// Step the edit back through the launcher history, never the native toggle.
 pub fn edit_history_undo(edit: u64) -> bool needs { Win } {
+    edit_ghost_clear(edit)
     let raw = edit_history_handle(edit)
     if raw == 0 { return false }
     let step: Option<Option<EditSnapshot>> = std.hot.try_with_box_mut<EditHistory, Option<EditSnapshot>>(raw, { mut h => history_undo(mut h) })
@@ -288,6 +298,7 @@ pub fn edit_history_undo(edit: u64) -> bool needs { Win } {
 }
 
 pub fn edit_history_redo(edit: u64) -> bool needs { Win } {
+    edit_ghost_clear(edit)
     let raw = edit_history_handle(edit)
     if raw == 0 { return false }
     let step: Option<Option<EditSnapshot>> = std.hot.try_with_box_mut<EditHistory, Option<EditSnapshot>>(raw, { mut h => history_redo(mut h) })
@@ -302,6 +313,7 @@ pub fn edit_history_redo(edit: u64) -> bool needs { Win } {
 
 /// Clear the query as one history step and put the caret at the start without gliding from its old place.
 pub fn clear_edit(edit: u64) needs { Win } {
+    edit_ghost_clear(edit)
     let before = edit_history_pause(edit)
     snap_caret(edit)
     let _ = Win.send(edit, 0xB1, 0, 0)
@@ -314,6 +326,7 @@ pub fn clear_edit(edit: u64) needs { Win } {
 /// undo entry, then put the caret at the end with nothing selected. Redraw stays off so
 /// select-all never flashes, and the edit's direct repaint runs once with the final text and caret.
 pub fn replace_edit_text(edit: u64, text: str) needs { Win } {
+    edit_ghost_clear(edit)
     let before = edit_history_pause(edit)
     let units = wide(text)
     let _ = Win.send(edit, 0x000B, 0, 0)
@@ -382,7 +395,8 @@ fn edit_visual_same(h: u64) -> bool needs { Win } {
     let focused = Win.focus_window() == h
     let p: [i32; 2] = [0, 0]
     let caret_x = if focused && Win.caret_position(mut p) != 0 { p[0] } else { 0 }
-    caret_msg_same(h, w, hh, code, dpi, font, len, hash, start, end, origin, focused, caret_x)
+    let ghost_sig = edit_ghost_signature(h)
+    caret_msg_same(h, w, hh, code, dpi, font, len, hash, ghost_sig, start, end, origin, focused, caret_x)
 }
 
 /// The edit repaints straight to its client DC so native drawing never stays on screen.
@@ -417,6 +431,7 @@ fn edit_history_message(m: u32, w: u64) -> bool {
 fn edit_history_change(h: u64, move before: EditSnapshot, m: u32, w: u64) needs { Win } {
     let after = edit_snapshot(h)
     if before.text != after.text {
+        edit_ghost_clear(h)
         // Right-click context menu commands run nested inside this message and are already
         // recorded through their own messages; recording the outer snapshot again would add a
         // duplicate step and destroy the redo stack after a menu Undo.
@@ -473,6 +488,11 @@ fn finish_edit_message(h: u64, m: u32, w: u64, r: i64) -> i64 needs { Win } {
 fn on_edit_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
     let st = edit_proc_state(h)
     let old = st.0
+    if m == 0x82 {
+        let r = if old != 0 { Win.call_window_proc(old, h, m, w, l) } else { Win.default(h, m, w, l) }
+        drop_caret_state(h)
+        return r
+    }
     if m == 0x0F {
         if st.1 {
             let r = Win.call_window_proc(old, h, m, w, l)
@@ -603,7 +623,7 @@ pub const MENU_SETTINGS: i32 = 4
 /// Show the menu of the notification area and return the choice, or zero.
 pub fn tray_menu(h: u64) -> i32 needs { Win } {
     let m = Win.menu()
-    let _ = Win.menu_item(m, 0, 1, wide("Open Aorta"))
+    let _ = Win.menu_item(m, 0, 1, wide("Open Flicklance"))
     let _ = Win.menu_item(m, 0, 4, wide("Settings"))
     let _ = Win.menu_item(m, 0, 2, wide("Refresh index"))
     let _ = Win.menu_item(m, 0x800, 0, wide(""))
@@ -617,20 +637,70 @@ pub fn tray_menu(h: u64) -> i32 needs { Win } {
     choice
 }
 
-/// Put the window on the screen that has the pointer, centred horizontally one third down the
-/// work area. Returns its effective DPI (scale * 96), not the raw monitor DPI.
-pub fn place_window(h: u64) -> i32 needs { Win } {
+/// Build the window region for the current layout shape; caller owns the returned HRGN.
+/// SplitDeck combines its top 0..64 slab and bottom 74..500 slab so the 10px gap stays absent.
+pub fn build_window_region(theme: Theme, collapsed: bool, dpi: i32) -> u64 needs { Win } {
+    let w = scaled_px(WIDTH, dpi)
+    if collapsed {
+        let h = popup_height_px(true, dpi)
+        let r = h / 2
+        return Win.round_region(-1, -1, w + 2, h + 1, (r + 1) * 2, (r + 1) * 2)
+    }
+    let r = corner_radius(dpi)
+    if theme == .SplitDeck {
+        let top_h = scaled_px(SPLIT_TOP_HEIGHT, dpi)
+        let bot_top = scaled_px(SPLIT_BOTTOM_TOP, dpi)
+        let full_h = scaled_px(HEIGHT, dpi)
+        let rgn_top = Win.round_region(-1, -1, w + 2, top_h + 1, (r + 1) * 2, (r + 1) * 2)
+        let rgn_bot = Win.round_region(-1, bot_top, w + 2, full_h + 1, (r + 1) * 2, (r + 1) * 2)
+        if rgn_top == 0 {
+            if rgn_bot != 0 { return rgn_bot }
+            return 0
+        }
+        if rgn_bot == 0 { return rgn_top }
+        let _ = Win.combine_rgn(rgn_top, rgn_top, rgn_bot, 2)
+        let _ = Win.delete_object(rgn_bot)
+        return rgn_top
+    }
+    let h = scaled_px(HEIGHT, dpi)
+    Win.round_region(-1, -1, w + 2, h + 1, (r + 1) * 2, (r + 1) * 2)
+}
+
+/// Apply the region for a layout shape to the window.
+pub fn apply_window_region(h: u64, theme: Theme, collapsed: bool, dpi: i32) needs { Win } {
+    if h == 0 { return }
+    let rgn = build_window_region(theme, collapsed, dpi)
+    if rgn != 0 {
+        if Win.set_window_region(h, rgn, 1) == 0 { let _ = Win.delete_object(rgn) }
+    }
+}
+
+/// Place a hidden popup on the monitor with the pointer. The anchor is always computed from the
+/// full 720x500 popup so a collapsed Pill expands downward without moving its top-left corner.
+pub fn place_window_state(h: u64, theme: Theme, collapsed: bool) -> i32 needs { Win } {
     let p: [i32; 2] = [0, 0]
     let _ = Win.cursor_position(mut p)
     let point = p[0].to_u32().to_u64() | (p[1].to_u32().to_u64() << 32)
     let info: [i32; 10] = [40, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    let _ = Win.monitor_info(Win.monitor_at(point, 2), mut info)
+    let have_info = Win.monitor_info(Win.monitor_at(point, 2), mut info) != 0
+    if !have_info {
+        let sw = Win.metric(0)
+        let sh = Win.metric(1)
+        info[1] = 0
+        info[2] = 0
+        info[3] = if sw > 0 { sw } else { 1280 }
+        info[4] = if sh > 0 { sh } else { 720 }
+        info[5] = 0
+        info[6] = 0
+        info[7] = info[3]
+        info[8] = info[4]
+    }
     let wr: [i32; 4] = [0, 0, 0, 0]
     let have_rect = Win.window_rect(h, mut wr) != 0
     let cx = (wr[0] + wr[2]) / 2
     let cy = (wr[1] + wr[3]) / 2
-    let on_monitor = have_rect && cx >= info[1] && cx < info[3] && cy >= info[2] && cy < info[4]
-    let raw_dpi = if on_monitor { Win.dpi(h).to_i32() } else { 0 }
+    let on_monitor = have_info && have_rect && cx >= info[1] && cx < info[3] && cy >= info[2] && cy < info[4]
+    let raw_dpi = if !have_info { 96 } else if on_monitor { Win.dpi(h).to_i32() } else { 0 }
     let moved_to_monitor = raw_dpi <= 0
     // Crossing monitors with different scaling sends WM_DPICHANGED; mark our own moves so the
     // window procedure does not hide a visible popup.
@@ -640,26 +710,45 @@ pub fn place_window(h: u64) -> i32 needs { Win } {
         let _ = Win.place(h, 0, info[5], info[6], 10, 10, 0x14)
     }
     let dpi = if moved_to_monitor { Win.dpi(h).to_i32() } else { raw_dpi }
-    let size = popup_size(dpi, info[7] - info[5], info[8] - info[6])
-    let x = info[5] + (info[7] - info[5] - size.w) / 2
-    let y = info[6] + (info[8] - info[6] - size.h) / 3
-    let same_size = have_rect && wr[2] - wr[0] == size.w && wr[3] - wr[1] == size.h
+    let work_w = info[7] - info[5]
+    let work_h = info[8] - info[6]
+    let size = popup_size(dpi, work_w, work_h)
+    let eff = size.dpi
+    let x = info[5] + (work_w - size.w) / 2
+    let y = info[6] + (work_h - size.h) / 3
+    let out_h = popup_height_px(collapsed, eff)
+    let same_size = have_rect && wr[2] - wr[0] == size.w && wr[3] - wr[1] == out_h
     let same_pos = have_rect && wr[0] == x && wr[1] == y
     if moved_to_monitor || !same_size || !same_pos {
         if !moved_to_monitor { let _ = Win.set_prop(h, wide(PLACING_PROP), 1) }
-        let _ = Win.place(h, 0, x, y, size.w, size.h, 0x14)
+        let _ = Win.place(h, 0, x, y, size.w, out_h, 0x14)
         let _ = Win.remove_prop(h, wide(PLACING_PROP))
     }
-    if !same_size {
-        // A region one pixel larger than the painted shape lets anti-aliased corner pixels stay
-        // inside the window; pixels outside the rounded shape are painted with the captured backdrop.
-        let r = corner_radius(size.dpi)
-        let rgn = Win.round_region(-1, -1, size.w + 2, size.h + 2, (r + 1) * 2, (r + 1) * 2)
-        if rgn != 0 {
-            if Win.set_window_region(h, rgn, 1) == 0 { let _ = Win.delete_object(rgn) }
-        }
+    apply_window_region(h, theme, collapsed, eff)
+    eff
+}
+
+/// Put the window on the screen that has the pointer, centred horizontally one third down the
+/// work area. Returns its effective DPI (scale * 96), not the raw monitor DPI.
+pub fn place_window(h: u64) -> i32 needs { Win } {
+    let theme = theme_from_code(window_look_code(h))
+    place_window_state(h, theme, false)
+}
+
+/// Resize a visible popup to the requested layout shape, keeping its top-left corner anchored.
+pub fn apply_window_layout(h: u64, theme: Theme, collapsed: bool, dpi: i32) needs { Win } {
+    if h == 0 { return }
+    let w = scaled_px(WIDTH, dpi)
+    let hh = popup_height_px(collapsed, dpi)
+    let wr: [i32; 4] = [0, 0, 0, 0]
+    let have = Win.window_rect(h, mut wr) != 0
+    if !have { return }
+    if wr[2] - wr[0] != w || wr[3] - wr[1] != hh {
+        let x = wr[0]
+        let y = wr[1]
+        let _ = Win.place(h, 0, x, y, w, hh, 0x14)
     }
-    size.dpi
+    apply_window_region(h, theme, collapsed, dpi)
 }
 
 /// `--quit`: ask the running copy to exit cleanly and wait briefly; no copy means success.

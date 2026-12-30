@@ -477,7 +477,7 @@ fn item_name(item: u64, kind: u32) -> str needs { Win, Com } {
 /// The icon of an app, a file or a folder as a bitmap of `size` pixels, or zero.
 pub fn load_icon(target: str, size: u32) -> u64 needs { Win, Com } {
     let factory: [u64; 1] = [0]
-    if Win.shell_item(wide(target), 0, IMAGE_FACTORY, mut factory) < 0 { return 0 }
+    if Win.shell_item(wide(target), 0, IMAGE_FACTORY, mut factory) < 0 || factory[0] == 0 { return 0 }
     defer release(factory[0])
     let bitmap: [u64; 1] = [0]
     let square = size.to_u64() | (size.to_u64() << 32)

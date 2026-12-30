@@ -312,7 +312,48 @@ fn scalar_count(b: [u8]) -> u64 {
     n
 }
 
+/// Next index >= `start` whose byte equals `b`, or hay.len() when absent. Scans eight bytes
+/// at a time with SWAR so short query lookups stay fast across 200k-name indexes.
+@inline(always)
+fn find_byte_swar(hay: [u8], start: u64, b: u8) -> u64 {
+    let n = hay.len()
+    if start >= n { return n }
+    let bcast = b.to_u64() * 0x0101010101010101u64
+    let low7 = 0x7F7F7F7F7F7F7F7Fu64
+    let highs = 0x8080808080808080u64
+    let pos = start
+    if n >= 8 {
+        while n - pos >= 8 {
+            let v = std.bytes.load_u64_le(hay, pos) ^ bcast
+            let z = (((((v & low7) + low7) | v) ^ 0xFFFFFFFFFFFFFFFFu64)) & highs
+            if z != 0 {
+                let bit = std.u64.trailing_zeros(z)
+                return pos + (bit >> 3)
+            }
+            pos += 8
+        }
+        if pos < n {
+            let last = n - 8
+            let v = std.bytes.load_u64_le(hay, last) ^ bcast
+            let z = (((((v & low7) + low7) | v) ^ 0xFFFFFFFFFFFFFFFFu64)) & highs
+            let skip = pos - last
+            let z2 = z & (0xFFFFFFFFFFFFFFFFu64 << (skip * 8))
+            if z2 != 0 {
+                let bit = std.u64.trailing_zeros(z2)
+                return last + (bit >> 3)
+            }
+        }
+        return n
+    }
+    while pos < n {
+        if hay[pos] == b { return pos }
+        pos += 1
+    }
+    n
+}
+
 /// How well `needle` sits in `hay`: 3 at the start, 2 at the start of a word, 1 inside, 0 nowhere.
+@inline
 fn place_of(hay: [u8], needle: [u8]) -> u32 {
     let hn = hay.len()
     let nn = needle.len()
@@ -322,11 +363,18 @@ fn place_of(hay: [u8], needle: [u8]) -> u32 {
     let best: u32 = 0
     let pos: u64 = 0
     while pos <= last {
-        let i = std.bytes.find_byte(hay, pos, last + 1, first)
+        let i = find_byte_swar(hay, pos, first)
         if i > last { break }
-        let n: u64 = 1
-        while n < nn && hay[i + n] == needle[n] { n += 1 }
-        if n == nn {
+        let matched = if nn == 2 {
+            hay[i + 1] == needle[1]
+        } else if nn == 3 {
+            hay[i + 1] == needle[1] && hay[i + 2] == needle[2]
+        } else {
+            let n: u64 = 1
+            while n < nn && hay[i + n] == needle[n] { n += 1 }
+            n == nn
+        }
+        if matched {
             if i == 0 { return 3 }
             if !is_word(hay[i - 1]) { return 2 }
             best = 1
@@ -405,6 +453,7 @@ fn score_prepared(q: [u8], words: [u64], name: [u8], loose: bool) -> u32 {
         k += 3
     }
     if all && count > 1 { return 400 + 100 * sum / count + shorter }
+    if !loose { return 0 }
     if loose {
         let qchars = scalar_count(q)
         if qchars > 1 {
@@ -752,6 +801,7 @@ fn ranks_before(a: Ranked, b: Ranked) -> bool {
     a.at < b.at
 }
 
+@inline(always)
 fn Best.floor(b: Best) -> u32 {
     if b.items.len() < b.limit { 0 } else { b.items[0].score }
 }
@@ -1099,7 +1149,7 @@ pub fn search_empty(apps: Vec<App>, usage: Map<str, Use>, suggestions: Suggestio
         let h = suggestions.hits[k]
         hits.push(Hit { kind: h.kind, name: h.name.clone(), detail: h.detail.clone(), target: h.target.clone(), score: h.score, suggested: true })
     }
-    let best = Best { items: [], limit: APP_LIMIT }
+    let best = Best { items: Vec.with_capacity<Ranked>(APP_LIMIT), limit: APP_LIMIT }
     for i in 0..apps.len() {
         let a = apps[i]
         if app_suggested(suggestions, a) { continue }
@@ -1163,8 +1213,8 @@ pub fn search_with_path(query: str, apps: Vec<App>, files: FileIndex, locations:
             }
         }
     }
-    let hits: Vec<Hit> = []
-    let best = Best { items: [], limit: APP_LIMIT }
+    let hits: Vec<Hit> = Vec.with_capacity(FILE_LIMIT + APP_LIMIT + 8u64)
+    let best = Best { items: Vec.with_capacity<Ranked>(APP_LIMIT), limit: APP_LIMIT }
     for i in 0..apps.len() {
         let a = apps[i]
         if a.sig != 0 && (a.sig & qmask) != qmask { continue }
@@ -1255,27 +1305,74 @@ pub fn search_with_path(query: str, apps: Vec<App>, files: FileIndex, locations:
     if qchars < 2 { sort_hits(mut hits); return hits }
     if files.offsets.len() != files.entries.len() + 1 { sort_hits(mut hits); return hits }
     let need = qmask | query_bloom(q)
-    let use_sigs = files.sigs.len() == files.entries.len()
+    let sigs = files.sigs.view_of()
+    let offsets = files.offsets.view_of()
+    let entries = files.entries.view_of()
+    let use_sigs = sigs.len() == entries.len()
+    let filter_sigs = use_sigs && need != 0
     let packed_bytes: [u8] = files.packed
     let name_bytes: [u8] = files.names
     let single_words = all_single_byte_words(qb, words)
-    let found = Best { items: [], limit: FILE_LIMIT }
-    for i in 0..files.entries.len() {
-        if use_sigs && need != 0 && (files.sigs[i] & need) != need { continue }
-        let start = files.offsets[i].to_u64()
-        let end = files.offsets[i + 1].to_u64()
+    let found = Best { items: Vec.with_capacity<Ranked>(FILE_LIMIT), limit: FILE_LIMIT }
+    let total_entries = entries.len()
+    let i = 0u64
+    if filter_sigs {
+        while i + 4 <= total_entries {
+            let s0 = sigs[i]
+            let s1 = sigs[i + 1]
+            let s2 = sigs[i + 2]
+            let s3 = sigs[i + 3]
+            if (s0 & need) != need && (s1 & need) != need && (s2 & need) != need && (s3 & need) != need {
+                i += 4
+                continue
+            }
+            let vals: [u64; 4] = [s0, s1, s2, s3]
+            let k = 0u64
+            while k < 4 {
+                if (vals[k] & need) == need {
+                    let idx = i + k
+                    let start = offsets[idx].to_u64()
+                    let end = offsets[idx + 1].to_u64()
+                    let flen = end - start
+                    let floor = found.floor()
+                    if floor == 0 || {
+                        let top = if flen == qlen { 1100u32 } else { 900u32 + 99u32 - std.num.min(flen, 99).to_u32() }
+                        top > floor
+                    } {
+                        let base = if single_words {
+                            score_prepared_single(qb, words, packed_bytes[start..end], false)
+                        } else {
+                            score_prepared(qb, words, packed_bytes[start..end], false)
+                        }
+                        if base > 0 { found.add(idx, base, true) }
+                    }
+                }
+                k += 1
+            }
+            i += 4
+        }
+    }
+    while i < total_entries {
+        if filter_sigs && (sigs[i] & need) != need {
+            i += 1
+            continue
+        }
+        let start = offsets[i].to_u64()
+        let end = offsets[i + 1].to_u64()
         let flen = end - start
         let floor = found.floor()
-        if floor != 0 {
-            let top = if flen == qlen { 1100u32 } else { 900 + 99 - std.num.min(flen, 99).to_u32() }
-            if top <= floor { continue }
+        if floor == 0 || {
+            let top = if flen == qlen { 1100u32 } else { 900u32 + 99u32 - std.num.min(flen, 99).to_u32() }
+            top > floor
+        } {
+            let base = if single_words {
+                score_prepared_single(qb, words, packed_bytes[start..end], false)
+            } else {
+                score_prepared(qb, words, packed_bytes[start..end], false)
+            }
+            if base > 0 { found.add(i, base, true) }
         }
-        let base = if single_words {
-            score_prepared_single(qb, words, packed_bytes[start..end], false)
-        } else {
-            score_prepared(qb, words, packed_bytes[start..end], false)
-        }
-        if base > 0 { found.add(i, base, true) }
+        i += 1
     }
     found.settle()
     let shortcuts: Set<str> = Set.new()

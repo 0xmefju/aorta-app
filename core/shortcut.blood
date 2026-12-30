@@ -11,10 +11,10 @@ pub const MOD_NOREPEAT: u32 = 0x4000
 @derive(Copy, Eq, Show)
 pub struct Shortcut { mods: u32, key: u32 }
 
-/// Alt+Space, the shortcut Aorta has always used.
+/// Alt+Space, the shortcut Flicklance has always used.
 pub fn default_shortcut() -> Shortcut { Shortcut { mods: MOD_ALT, key: 0x20 } }
 
-/// Display name of a supported virtual key, or none when Aorta does not accept the key.
+/// Display name of a supported virtual key, or none when Flicklance does not accept the key.
 pub fn key_name(key: u32) -> Option<str> {
     if key >= 0x41 && key <= 0x5A {
         let out: str = ""
@@ -82,7 +82,7 @@ pub fn key_from_name(name: str) -> Option<u32> {
     .None
 }
 
-/// True when `s` is a key Aorta supports with modifiers it accepts: Ctrl, Alt or Win (or
+/// True when `s` is a key Flicklance supports with modifiers it accepts: Ctrl, Alt or Win (or
 /// Shift plus one of those), or a lone F1-F24, optionally with Shift.
 pub fn valid_shortcut(s: Shortcut) -> bool {
     if (s.mods & 0xFFFFFFF0) != 0 { return false }

@@ -10,15 +10,17 @@ pub fn parse_usage(text: str) -> Map<str, Use> {
     while at < n {
         let start = at
         let end = std.bytes.next_line(b, mut at)
-        let first = std.bytes.find_byte(b, start, end, 9)
-        if first >= end { continue }
-        let second = std.bytes.find_byte(b, first + 1, end, 9)
-        if second >= end { continue }
-        if std.bytes.find_byte(b, second + 1, end, 9) < end { continue }
+        let stop = if end > start && b[end - 1] == 13 { end - 1 } else { end }
+        let first = std.bytes.find_byte(b, start, stop, 9)
+        if first >= stop { continue }
+        let second = std.bytes.find_byte(b, first + 1, stop, 9)
+        if second >= stop { continue }
+        if std.bytes.find_byte(b, second + 1, stop, 9) < stop { continue }
         let count = std.num.parse_u64(text[start..first]) ?? 0
         let last = std.num.parse_u64(text[first + 1..second]) ?? 0
         if count > 0 {
-            let target: view str = text[second + 1..end]
+            let target: view str = text[second + 1..stop]
+            if target.is_empty() { continue }
             out.insert(target.to_owned(), Use { count, last })
         }
     }
@@ -51,12 +53,22 @@ pub fn note_use(mut usage: Map<str, Use>, target: str, now: u64) {
 @derive(Copy, Eq, Show)
 pub enum FileRead { Loaded, Missing, Damaged, Unreadable }
 
-/// Move a non-UTF-8 file aside as `<path>.bak` once; it is safe to write a fresh file only when
-/// its old bytes are kept there.
-fn set_aside_damaged(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let backup = "$path.bak"
-    if std.sys.Fs.exists(backup) ?? false { return }
-    std.sys.Fs.rename(path, backup)?
+/// Move a non-UTF-8 file aside as `<path>.bak`, then `.bak.2` through `.bak.99`; it is safe to
+/// write a fresh file only when its old bytes are kept in one of those slots.
+fn set_aside_damaged(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let first = "$path.bak"
+    if !(std.sys.Fs.exists(first) ?? true) {
+        std.sys.Fs.rename(path, first)?
+        return true
+    }
+    for i in 2..100u64 {
+        let backup = "$path.bak.$i"
+        if !(std.sys.Fs.exists(backup) ?? true) {
+            std.sys.Fs.rename(path, backup)?
+            return true
+        }
+    }
+    false
 }
 
 /// A missing file is empty, a non-UTF-8 file is set aside as `.bak` and empty, and any other
@@ -64,7 +76,7 @@ fn set_aside_damaged(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 fn read_state_text(path: str) -> (str, FileRead) needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.Malformed { .. } => {
-            let kept = try { set_aside_damaged(path)?; true } catch { std.sys.IoError { .. } => false }
+            let kept = try { set_aside_damaged(path)? } catch { std.sys.IoError { .. } => false }
             if kept { return ("", .Damaged) }
             return ("", .Unreadable)
         },
@@ -81,7 +93,9 @@ fn existing_text(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.
         .Some(std.sys.Fs.read_text(path)?)
     } catch {
         std.Malformed { .. } => {
-            set_aside_damaged(path)?
+            if !set_aside_damaged(path)? {
+                fail std.sys.IoError { kind: .Exists, path: path.clone() }
+            }
             .None
         },
         std.sys.IoError { kind: .NotFound, .. } => .None,
@@ -130,6 +144,7 @@ fn merge_usage_disk(mut usage: Map<str, Use>, disk: Map<str, Use>) {
 
 pub const RECENT_WINDOW: u64 = 7 * 86400
 pub const RECENT_FUTURE_TOLERANCE: u64 = 300
+pub const RECENT_MAX_ENTRIES: u64 = 4096
 
 pub struct Open { at: u64, target: str }
 
@@ -163,15 +178,43 @@ pub fn parse_recent(text: str, now: u64) -> Vec<Open> {
     out
 }
 
-pub fn format_recent(opens: Vec<Open>, now: u64) -> str {
-    let out = std.text.with_capacity(opens.len() * 24u64)
-    for o in opens {
-        if open_in_window(o.at, now) {
-            std.text.push_u64(mut out, o.at)
-            out.push_byte('\t')
-            out.push(o.target)
-            out.push_byte('\n')
+fn cap_recent(move kept: Vec<Open>) -> Vec<Open> {
+    if kept.len() <= RECENT_MAX_ENTRIES { return kept }
+    let times: Vec<u64> = Vec.with_capacity(kept.len())
+    for i in 0..kept.len() { times.push(kept[i].at) }
+    times.sort_by { a, b => a.cmp(b) }
+    let threshold = times[times.len() - RECENT_MAX_ENTRIES]
+    let above = 0u64
+    let at_threshold = 0u64
+    for i in 0..times.len() {
+        if times[i] > threshold { above += 1 } else if times[i] == threshold { at_threshold += 1 }
+    }
+    let skip_ties = at_threshold - (RECENT_MAX_ENTRIES - above)
+    let out: Vec<Open> = Vec.with_capacity(RECENT_MAX_ENTRIES)
+    for i in 0..kept.len() {
+        let o = kept[i]
+        if o.at > threshold {
+            out.push(Open { at: o.at, target: o.target.clone() })
+        } else if o.at == threshold {
+            if skip_ties > 0 {
+                skip_ties -= 1
+            } else {
+                out.push(Open { at: o.at, target: o.target.clone() })
+            }
         }
+    }
+    out
+}
+
+pub fn format_recent(opens: Vec<Open>, now: u64) -> str {
+    let kept = prune_recent(opens, now)
+    let out = std.text.with_capacity(kept.len() * 24u64)
+    for i in 0..kept.len() {
+        let o = kept[i]
+        std.text.push_u64(mut out, o.at)
+        out.push_byte('\t')
+        out.push(o.target)
+        out.push_byte('\n')
     }
     out
 }
@@ -181,7 +224,7 @@ pub fn prune_recent(opens: Vec<Open>, now: u64) -> Vec<Open> {
     for o in opens {
         if open_in_window(o.at, now) { out.push(Open { at: o.at, target: o.target.clone() }) }
     }
-    out
+    cap_recent(move out)
 }
 
 pub fn note_recent(mut opens: Vec<Open>, target: str, now: u64) {
@@ -247,12 +290,55 @@ pub fn save_recent(folder: str, opens: Vec<Open>, now: u64) needs { std.sys.Fs }
         .None => format_recent(opens, now),
     }
     std.sys.Fs.make_dir_all(folder)?
-    std.sys.Fs.write(path, std.bytes.of_str(text))?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
 }
 
 pub fn data_folder() -> str needs { std.sys.Env } {
     let base = std.sys.Env.var("LOCALAPPDATA") ?? "."
+    "$base\\Flicklance"
+}
+
+/// The data folder used by older Aorta releases, before the rebrand.
+pub fn legacy_data_folder() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("LOCALAPPDATA") ?? "."
     "$base\\Aorta"
+}
+
+const LEGACY_STATE_FILES: [str; 6] = ["settings.tsv", "usage.tsv", "recent.tsv", "apps.tsv", "apps.state", "rates.tsv"]
+const LEGACY_USER_FILES: [str; 5] = ["settings.tsv", "usage.tsv", "recent.tsv", "apps.tsv", "app-aliases.tsv"]
+
+fn has_legacy_state(legacy_dir: str) -> bool needs { std.sys.Fs } {
+    for name in LEGACY_STATE_FILES {
+        if std.sys.Fs.exists("$legacy_dir\\$name") ?? false { return true }
+    }
+    false
+}
+
+/// Move a legacy Aorta data folder to `new_dir` once after upgrading. Only folders holding a
+/// known Aorta state/cache file are touched. When `new_dir` already exists or the move fails,
+/// copy missing user files into it without overwriting anything; never remove unrelated folders.
+pub fn migrate_legacy_data(legacy_dir: str, new_dir: str) -> bool needs { Win, std.sys.Fs } {
+    if legacy_dir.is_empty() || new_dir.is_empty() { return false }
+    let wl = wide(legacy_dir)
+    let wn = wide(new_dir)
+    if Win.compare_ordinal(wl, wl.len().to_i32(), wn, wn.len().to_i32(), 1) == 2 { return false }
+    if !(std.sys.Fs.exists(legacy_dir) ?? false) { return false }
+    if !has_legacy_state(legacy_dir) { return false }
+    if !(std.sys.Fs.exists(new_dir) ?? false) {
+        if Win.move_file_ex(wl, wn, 0) != 0 { return true }
+    }
+    let made = try { std.sys.Fs.make_dir_all(new_dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !made { return false }
+    let copied = false
+    for name in LEGACY_USER_FILES {
+        let src = "$legacy_dir\\$name"
+        if !(std.sys.Fs.exists(src) ?? false) { continue }
+        let dst = "$new_dir\\$name"
+        if std.sys.Fs.exists(dst) ?? true { continue }
+        let ok = try { std.sys.Fs.copy_file(src, dst)?; true } catch { std.sys.IoError { .. } => false }
+        if ok { copied = true }
+    }
+    copied
 }
 
 /// A missing file is a first run, a non-UTF-8 file is set aside as `.bak` and read as empty,
@@ -278,5 +364,5 @@ pub fn save_usage(folder: str, usage: Map<str, Use>) needs { std.sys.Fs } fails 
         .None => {}
     }
     std.sys.Fs.make_dir_all(folder)?
-    std.sys.Fs.write(path, std.bytes.of_str(format_usage(merged)))?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(format_usage(merged)))?
 }

@@ -24,6 +24,12 @@ fn is_noise(folder: str) -> bool {
     folder.starts_with(".") || folder.starts_with("$$") || folder == "node_modules" || folder == "target" || folder == "__pycache__" || folder == "venv"
 }
 
+fn same_root(a: str, b: str) -> bool needs { Win } {
+    let wa = wide(a)
+    let wb = wide(b)
+    Win.compare_ordinal(wa, wa.len().to_i32(), wb, wb.len().to_i32(), 1) == 2
+}
+
 fn root_folders() -> Vec<str> needs { Win } {
     let out: Vec<str> = []
     for id in ROOTS {
@@ -36,7 +42,12 @@ fn root_folders() -> Vec<str> needs { Win } {
             if status >= 0 && !p.is_empty() { .Some(p) } else { .None }
         }
         if path is .Some(p) {
-            if !p.is_empty() && !out.contains(p.clone()) { out.push(p) }
+            if p.is_empty() { continue }
+            let seen = false
+            for old in out {
+                if same_root(old, p) { seen = true; break }
+            }
+            if !seen { out.push(p) }
         }
     }
     out

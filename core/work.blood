@@ -15,7 +15,7 @@ pub enum News {
     Locations { locations: Vec<Location> }
     Lexicon { lexicon: Lexicon }
     Zones { cache: TzCache }
-    Icon { target: str, bitmap: u64, size: u32 }
+    Icon { target: str, bitmap: u64, size: u32, epoch: u64 }
     IconFresh { target: str, bitmap: u64, size: u32, epoch: u64 }
     Rates { rates: Option<Rates> }
 }
@@ -119,7 +119,7 @@ pub fn serve_icons(jobs: std.sync.Channel<IconJob>, news: std.sync.Channel<News>
         let cached = icon_cache_read(job.folder, job.target.clone(), job.size)
         if cached is .Some(c) {
             // Show the cached bitmap at once, then refresh it in the background when stale.
-            tell(news, window, .Icon { target: job.target.clone(), bitmap: c.bitmap, size: job.size })
+            tell(news, window, .Icon { target: job.target.clone(), bitmap: c.bitmap, size: job.size, epoch: job.epoch })
             let stamp = icon_target_stamp(job.target.clone(), apps_stamp)
             let recheck_at = icon_recheck_at(job.folder)
             if stamp == c.stamp && icon_entry_fresh(c.made, now, recheck_at) { continue }
@@ -145,7 +145,7 @@ pub fn serve_icons(jobs: std.sync.Channel<IconJob>, news: std.sync.Channel<News>
             let stamp = icon_target_stamp(job.target.clone(), apps_stamp)
             let _ = icon_cache_store(job.folder.clone(), job.target.clone(), job.size, stamp, bitmap)
         }
-        tell(news, window, .Icon { target: job.target.clone(), bitmap: bitmap, size: job.size })
+        tell(news, window, .Icon { target: job.target.clone(), bitmap: bitmap, size: job.size, epoch: job.epoch })
     }
     if com { Win.com_end() }
 }

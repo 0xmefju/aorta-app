@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0 - 2026-12-31
+
+### Added
+
+- Rebranded Aorta to **Flicklance**, with the new Twin // icon, app identity and automatic migration of existing Aorta settings, history, shortcuts and startup preference on upgrade.
+- Dark and Light appearance modes: Dark (Infrared Carbon) and Light (Alabaster Ink), with adaptive Frosted and Liquid Glass backdrops for both modes.
+- Six dual-mode accent colours (Infrared, Ember, Nordic, Ultraviolet, Sakura and Mercury), with legacy accent preferences mapped automatically.
+- Four layouts: Standard, Compact, Split Deck (detached search bar slab above a separate results slab) and Pill (compact 64 px bar that expands when typing, pressing Down or opening Settings).
+- Three row selector styles (Left Pill, Comet Fade and Hollow Frame) with an inline Enter keycap badge on the selected result.
+- Inline ghost autocomplete in the search box: pressing Tab or Right Arrow at the end of the query accepts the suggested completion, and Ctrl+Z undoes it.
+
+### Changed
+
+- Updated the PowerShell install command and GitHub repository URLs to `0xmefju/flicklance-app` and `flicklance.exe`.
+- Faster Settings scrolling (over 2× faster per frame via a cached body sprite), faster search and arrangement, faster Frosted and Liquid Glass blur, and smaller internal glass cache memory footprint.
+
+### Fixed
+
+- Hardened high-DPI monitor placement, multi-layout window regions, narrow Frosted Glass edges, Pill Escape collapse and IME composition handling.
+- Fixed stale ghost suggestions on scroll or edits, surrogate-pair word deletion with Ctrl+Backspace, and keeping the launcher open if launching a result fails.
+- Hardened data migration, atomic settings/usage/recent saves, startup registry rollback, WinHTTP request cancellation and installer download verification.
+
 ## 0.4.0 - 2026-12-30
 
 ### Added

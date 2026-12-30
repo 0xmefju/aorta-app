@@ -1,7 +1,7 @@
 /// Win32 capture and cached bitmap storage for the liquid-glass backdrop.
 namespace aorta
 
-const GLASS_CACHE_PROP: str = "AortaGlassCache"
+const GLASS_CACHE_PROP: str = "FlicklanceGlassCache"
 
 @repr(C)
 @derive(Copy)
@@ -31,6 +31,33 @@ fn empty_layer() -> PaintLayer {
 
 @repr(C)
 @derive(Copy)
+struct GlassLayers {
+    header: PaintLayer,
+    footer: PaintLayer,
+    body: PaintLayer,
+}
+
+fn empty_layers() -> GlassLayers {
+    GlassLayers {
+        header: empty_layer(), footer: empty_layer(), body: empty_layer(),
+    }
+}
+
+fn layers_load(raw: u64) -> GlassLayers needs { Win } {
+    if raw == 0 { return empty_layers() }
+    let slot: [GlassLayers; 1] = [empty_layers()]
+    let _ = Win.load_glass_layers(mut slot, raw, std.mem.size_of<GlassLayers>())
+    slot[0]
+}
+
+fn layers_store(raw: u64, l: GlassLayers) needs { Win } {
+    if raw == 0 { return }
+    let slot: [GlassLayers; 1] = [l]
+    let _ = Win.store_glass_layers(raw, slot, std.mem.size_of<GlassLayers>())
+}
+
+@repr(C)
+@derive(Copy)
 pub struct GlassCache {
     src_dib: u64,
     src_bits: u64,
@@ -48,21 +75,26 @@ pub struct GlassCache {
     base_w: i32,
     base_h: i32,
     base_valid: bool,
-    base_glass: u64,
-    base_theme: i64,
+    base_collapsed: bool,
+    base_glass: u32,
+    base_theme: i32,
+    base_mode: u32,
+    base_accent: u32,
     edit_main: EditBox,
     edit_compact: EditBox,
-    luts: GlassLuts,
-    luts_valid: bool,
+    edit_split: EditBox,
+    edit_pill: EditBox,
+    luts: u64,
+    prep: u64,
     frame_dc: u64,
     frame_bmp: u64,
     frame_old: u64,
     frame_w: i32,
     frame_h: i32,
     edit: u64,
-    header_layer: PaintLayer,
-    footer_layer: PaintLayer,
+    layers: u64,
     base_serial: u64,
+    capture_serial: u64,
 }
 
 fn empty_box() -> EditBox { EditBox { x: 0, y: 0, w: 0, h: 0 } }
@@ -72,11 +104,11 @@ fn empty_cache() -> GlassCache {
         src_dib: 0, src_bits: 0, src_w: 0, src_h: 0, has_src: false,
         w: 0, h: 0, dpi: 0, off_x: 0, off_y: 0,
         base_dc: 0, base_bmp: 0, base_old: 0, base_w: 0, base_h: 0,
-        base_valid: false, base_glass: 0, base_theme: 0,
-        edit_main: empty_box(), edit_compact: empty_box(),
-        luts: glass_luts_zero(), luts_valid: false,
+        base_valid: false, base_collapsed: false, base_glass: 0, base_theme: 0, base_mode: 0, base_accent: 0,
+        edit_main: empty_box(), edit_compact: empty_box(), edit_split: empty_box(), edit_pill: empty_box(),
+        luts: 0, prep: 0,
         frame_dc: 0, frame_bmp: 0, frame_old: 0, frame_w: 0, frame_h: 0, edit: 0,
-        header_layer: empty_layer(), footer_layer: empty_layer(), base_serial: 0,
+        layers: 0, base_serial: 0, capture_serial: 0,
     }
 }
 
@@ -135,30 +167,33 @@ fn capture_window(h: u64, w: i32, hgt: i32, dpi: i32) -> Option<Capture> needs {
     if w <= 0 || hgt <= 0 { return .None }
     let rect: [i32; 4] = [0, 0, 0, 0]
     if Win.window_rect(h, mut rect) == 0 { return .None }
-    if rect[2] - rect[0] != w || rect[3] - rect[1] != hgt { return .None }
+    // Capture the full 720x500 design area even when the window is currently the collapsed
+    // Pill: expanding later reuses this same desktop capture with no re-capture flash.
+    let origin_x = rect[0]
+    let origin_y = rect[1]
     let margin = capture_margin(dpi)
     let vx0 = Win.metric(76)
     let vy0 = Win.metric(77)
     let vw = Win.metric(78)
     let vh = Win.metric(79)
-    let mut_x0 = rect[0] - margin
-    let mut_y0 = rect[1] - margin
-    let mut_x1 = rect[2] + margin
-    let mut_y1 = rect[3] + margin
+    let mut_x0 = origin_x - margin
+    let mut_y0 = origin_y - margin
+    let mut_x1 = origin_x + w + margin
+    let mut_y1 = origin_y + hgt + margin
     if vw > 0 && vh > 0 {
         mut_x0 = std.num.max(mut_x0, vx0)
         mut_y0 = std.num.max(mut_y0, vy0)
         mut_x1 = std.num.min(mut_x1, vx0 + vw)
         mut_y1 = std.num.min(mut_y1, vy0 + vh)
     }
-    mut_x0 = std.num.min(mut_x0, rect[0])
-    mut_y0 = std.num.min(mut_y0, rect[1])
-    mut_x1 = std.num.max(mut_x1, rect[2])
-    mut_y1 = std.num.max(mut_y1, rect[3])
+    mut_x0 = std.num.min(mut_x0, origin_x)
+    mut_y0 = std.num.min(mut_y0, origin_y)
+    mut_x1 = std.num.max(mut_x1, origin_x + w)
+    mut_y1 = std.num.max(mut_y1, origin_y + hgt)
     let cw = mut_x1 - mut_x0
     let ch = mut_y1 - mut_y0
-    let off_x = rect[0] - mut_x0
-    let off_y = rect[1] - mut_y0
+    let off_x = origin_x - mut_x0
+    let off_y = origin_y - mut_y0
     let header = dib_header(cw, ch)
     let bits: [u64; 1] = [0]
     let dib = Win.dib_section(0, header, 0, mut bits, 0, 0)
@@ -190,6 +225,123 @@ fn capture_window(h: u64, w: i32, hgt: i32, dpi: i32) -> Option<Capture> needs {
     .Some(Capture { dib, bits: bits[0], w: cw, h: ch, off_x, off_y })
 }
 
+/// Cached full capture pixels and per-mode prepared (downscaled, saturated, blurred) images.
+struct GlassSource {
+    serial: u64,
+    dpi: i32,
+    src_w: i32,
+    src_h: i32,
+    src: Bitmap,
+    liq_ready: bool,
+    liq: Bitmap,
+    frost_ready: bool,
+    frost: Bitmap,
+}
+
+fn empty_source() -> GlassSource {
+    GlassSource {
+        serial: 0, dpi: 0, src_w: 0, src_h: 0, src: bitmap_flat(0, 0, 0),
+        liq_ready: false, liq: bitmap_flat(0, 0, 0),
+        frost_ready: false, frost: bitmap_flat(0, 0, 0),
+    }
+}
+
+fn release_prep(mut c: GlassCache) {
+    if c.prep != 0 {
+        std.hot.box_drop<GlassSource>(c.prep)
+        c.prep = 0
+    }
+}
+
+fn load_glass_luts(c: GlassCache) -> GlassLuts needs { Win } {
+    if c.luts == 0 { return glass_luts() }
+    let slot: [GlassLuts; 1] = [glass_luts_zero()]
+    let _ = Win.load_glass_luts(mut slot, c.luts, std.mem.size_of<GlassLuts>())
+    slot[0]
+}
+
+fn ensure_glass_luts(mut c: GlassCache) -> GlassLuts needs { Win } {
+    if c.luts == 0 {
+        let l = glass_luts()
+        let raw = Win.global_alloc(0, std.mem.size_of<GlassLuts>())
+        if raw != 0 {
+            let slot: [GlassLuts; 1] = [l]
+            let _ = Win.store_glass_luts(raw, slot, std.mem.size_of<GlassLuts>())
+            c.luts = raw
+        }
+        return l
+    }
+    load_glass_luts(c)
+}
+
+fn compose_cached_glass(mut c: GlassCache, luts: GlassLuts, theme: Theme, mode: Mode, accent: Accent, glass: Glass, out_w: i32, out_h: i32, radius: i32, collapsed: bool) -> Option<Bitmap> needs { Win, std.tasks.Tasks } {
+    if c.prep == 0 {
+        match std.hot.try_box_new<GlassSource>(empty_source()) {
+            .Ok(h) => { c.prep = h }
+            .Err(_) => { return .None }
+        }
+    }
+    let handle = c.prep
+    let serial = c.capture_serial
+    let sw = c.src_w
+    let sh = c.src_h
+    let dpi = c.dpi
+    let src_bits = c.src_bits
+    let g = glass
+    let split = theme == .SplitDeck && !collapsed
+    let rr = radius
+    let sliced = std.hot.try_with_box_mut<GlassSource, Bitmap>(handle, { mut p => {
+        if p.serial != serial || p.src_w != sw || p.src_h != sh {
+            let n = if sw > 0 && sh > 0 { (sw * sh).to_u64() } else { 0u64 }
+            let px = Vec.filled<u32>(n, 0)
+            if n > 0 {
+                let dst = px.items.slice_mut(0, n)
+                let _ = Win.read_u32(mut dst, src_bits, n * 4u64)
+            }
+            p.src = Bitmap { w: sw, h: sh, px }
+            p.serial = serial
+            p.src_w = sw
+            p.src_h = sh
+            p.liq_ready = false
+            p.frost_ready = false
+        }
+        if p.dpi != dpi {
+            p.dpi = dpi
+            p.liq_ready = false
+            p.frost_ready = false
+        }
+        if g == .Frosted {
+            if !p.frost_ready {
+                p.frost = prepare_blurred(p.src, dpi, .Frosted)
+                p.frost_ready = true
+            }
+            if split {
+                compose_frosted_split_blurred(p.src, p.frost, out_w, out_h, c.off_x, c.off_y, dpi, luts, mode)
+            } else {
+                let img = compose_frosted_blurred(p.src, p.frost, out_w, out_h, c.off_x, c.off_y, dpi, luts, mode)
+                finish_frosted_mode(mut img, p.src, c.off_x, c.off_y, rr, dpi, mode)
+                img
+            }
+        } else {
+            if !p.liq_ready {
+                p.liq = prepare_blurred(p.src, dpi, .Liquid)
+                p.liq_ready = true
+            }
+            if split {
+                compose_glass_split_blurred(p.src, p.liq, out_w, out_h, c.off_x, c.off_y, dpi, luts, mode, accent)
+            } else {
+                let img = compose_glass_blurred(p.src, p.liq, out_w, out_h, c.off_x, c.off_y, dpi, rr, luts, mode, accent)
+                finish_glass(mut img, p.src, c.off_x, c.off_y, rr)
+                img
+            }
+        }
+    } })
+    match sliced {
+        .Some(b) => .Some(b),
+        .None => .None,
+    }
+}
+
 fn release_base(mut c: GlassCache) needs { Win } {
     if c.edit != 0 { invalidate_edit_cache(c.edit) }
     if c.base_dc != 0 {
@@ -217,6 +369,7 @@ fn release_frame(mut c: GlassCache) needs { Win } {
 }
 
 fn release_src(mut c: GlassCache) needs { Win } {
+    release_prep(mut c)
     if c.src_dib != 0 { let _ = Win.delete_object(c.src_dib) }
     c.src_dib = 0
     c.src_bits = 0
@@ -238,8 +391,12 @@ fn release_layer(mut l: PaintLayer) needs { Win } {
 }
 
 fn release_layers(mut c: GlassCache) needs { Win } {
-    release_layer(mut c.header_layer)
-    release_layer(mut c.footer_layer)
+    if c.layers == 0 { return }
+    let gl = layers_load(c.layers)
+    release_layer(mut gl.header)
+    release_layer(mut gl.footer)
+    release_layer(mut gl.body)
+    layers_store(c.layers, gl)
 }
 
 fn release_all(mut c: GlassCache) needs { Win } {
@@ -249,18 +406,23 @@ fn release_all(mut c: GlassCache) needs { Win } {
     release_src(mut c)
     c.edit_main = empty_box()
     c.edit_compact = empty_box()
+    c.edit_split = empty_box()
+    c.edit_pill = empty_box()
     c.w = 0
     c.h = 0
     c.dpi = 0
     c.off_x = 0
     c.off_y = 0
     c.base_glass = 0
+    c.base_collapsed = false
     c.base_theme = 0
+    c.base_mode = 0
+    c.base_accent = 0
     c.edit = 0
 }
 
 /// Fill an opaque base directly in a DIB: flat theme background, 1px border and corner patches.
-fn build_opaque_dib(bg: u32, src_bits: u64, src_w: i32, src_h: i32, off_x: i32, off_y: i32, has_bg: bool, w: i32, h: i32, radius: i32) -> (u64, u64, u64) needs { Win } {
+fn build_opaque_dib(bg: u32, src_bits: u64, src_w: i32, src_h: i32, off_x: i32, off_y: i32, has_bg: bool, w: i32, h: i32, radius: i32, mode: Mode) -> (u64, u64, u64) needs { Win } {
     if w < 2 || h < 2 { return (0, 0, 0) }
     let header = dib_header(w, h)
     let bits: [u64; 1] = [0]
@@ -277,12 +439,13 @@ fn build_opaque_dib(bg: u32, src_bits: u64, src_w: i32, src_h: i32, off_x: i32, 
         return (0, 0, 0)
     }
     let old = Win.select(dc, dib)
+    let border = frame_border(mode)
     fill(dc, bg, 0, 0, w, h)
     let r = std.num.max(1, std.num.min(radius, std.num.min(w, h) / 2))
-    fill(dc, FRAME_BORDER, 0, r, 1, h - r)
-    fill(dc, FRAME_BORDER, w - 1, r, w, h - r)
-    fill(dc, FRAME_BORDER, r, 0, w - r, 1)
-    fill(dc, FRAME_BORDER, r, h - 1, w - r, h)
+    fill(dc, border, 0, r, 1, h - r)
+    fill(dc, border, w - 1, r, w, h - r)
+    fill(dc, border, r, 0, w - r, 1)
+    fill(dc, border, r, h - 1, w - r, h)
     let r0 = std.num.max(1, std.num.min(radius, std.num.min(w, h) / 2))
     for ci in 0..4u64 {
         let bx = if ci == 1 || ci == 3 { w - r0 } else { 0 }
@@ -296,7 +459,7 @@ fn build_opaque_dib(bg: u32, src_bits: u64, src_w: i32, src_h: i32, off_x: i32, 
                 let _ = Win.read_u32(mut dst, from, (r0 * 4).to_u64())
             }
         }
-        let patch = corner_patch_block(block.view_of(), has_bg, bg, w, h, radius, ci)
+        let patch = corner_patch_block_mode(block.view_of(), has_bg, bg, w, h, radius, ci, mode)
         if patch.w <= 0 { continue }
         let ox = if ci == 1 || ci == 3 { w - patch.w } else { 0 }
         let oy = if ci == 2 || ci == 3 { h - patch.h } else { 0 }
@@ -311,66 +474,124 @@ fn build_opaque_dib(bg: u32, src_bits: u64, src_w: i32, src_h: i32, off_x: i32, 
     (dc, dib, old)
 }
 
-/// Build the base bitmap for the current theme and glass mode, plus both edit backdrops.
-fn build_base(mut c: GlassCache, edit: u64, l: Look, theme: Theme, glass: Glass) -> bool needs { Win, std.tasks.Tasks } {
+/// Opaque SplitDeck: build both slabs with their own borders/corners and compose them so the
+/// 10px gap between y=64 and y=74 stays clipped away by the window region.
+fn build_opaque_split_dib(bg: u32, src_bits: u64, src_w: i32, src_h: i32, off_x: i32, off_y: i32, has_bg: bool, w: i32, h: i32, dpi: i32, mode: Mode) -> (u64, u64, u64) needs { Win } {
+    let top_h = scaled_px(SPLIT_TOP_HEIGHT, dpi)
+    let bot_top = scaled_px(SPLIT_BOTTOM_TOP, dpi)
+    let bot_h = h - bot_top
+    let r = corner_radius(dpi)
+    let top = build_opaque_dib(bg, src_bits, src_w, src_h, off_x, off_y, has_bg, w, top_h, r, mode)
+    let bot = build_opaque_dib(bg, src_bits, src_w, src_h, off_x, off_y + bot_top, has_bg, w, bot_h, r, mode)
+    if top.0 == 0 || bot.0 == 0 {
+        if top.0 != 0 {
+            let _ = Win.select(top.0, top.2)
+            let _ = Win.delete_object(top.1)
+            let _ = Win.delete_dc(top.0)
+        }
+        if bot.0 != 0 {
+            let _ = Win.select(bot.0, bot.2)
+            let _ = Win.delete_object(bot.1)
+            let _ = Win.delete_dc(bot.0)
+        }
+        return (0, 0, 0)
+    }
+    let header = dib_header(w, h)
+    let bits: [u64; 1] = [0]
+    let dib = Win.dib_section(0, header, 0, mut bits, 0, 0)
+    let screen = Win.screen_dc(0)
+    let dc = Win.memory_dc(screen)
+    let _ = Win.release_dc(0, screen)
+    if dib == 0 || bits[0] == 0 || dc == 0 {
+        if dib != 0 { let _ = Win.delete_object(dib) }
+        if dc != 0 { let _ = Win.delete_dc(dc) }
+        let _ = Win.select(top.0, top.2)
+        let _ = Win.delete_object(top.1)
+        let _ = Win.delete_dc(top.0)
+        let _ = Win.select(bot.0, bot.2)
+        let _ = Win.delete_object(bot.1)
+        let _ = Win.delete_dc(bot.0)
+        return (0, 0, 0)
+    }
+    let old = Win.select(dc, dib)
+    fill(dc, bg, 0, 0, w, h)
+    let _ = Win.blit(dc, 0, 0, w, top_h, top.0, 0, 0, 0x00CC0020)
+    let _ = Win.blit(dc, 0, bot_top, w, bot_h, bot.0, 0, 0, 0x00CC0020)
+    let _ = Win.select(top.0, top.2)
+    let _ = Win.delete_object(top.1)
+    let _ = Win.delete_dc(top.0)
+    let _ = Win.select(bot.0, bot.2)
+    let _ = Win.delete_object(bot.1)
+    let _ = Win.delete_dc(bot.0)
+    (dc, dib, old)
+}
+
+/// Build the base bitmap for the current theme, mode, accent, glass and collapsed shape, plus
+/// the edit backdrop boxes for every layout.
+fn build_base(mut c: GlassCache, edit: u64, l: Look, theme: Theme, mode: Mode, accent: Accent, glass: Glass, collapsed: bool) -> bool needs { Win, std.tasks.Tasks } {
     if edit != 0 { c.edit = edit }
     release_base(mut c)
     c.edit_main = empty_box()
     c.edit_compact = empty_box()
+    c.edit_split = empty_box()
+    c.edit_pill = empty_box()
     if c.w <= 0 || c.h <= 0 { return false }
-    let radius = corner_radius(c.dpi)
+    let out_w = c.w
+    let out_h = if collapsed { scaled_px(PILL_COLLAPSED_HEIGHT, c.dpi) } else { c.h }
+    let radius = if collapsed { out_h / 2 } else { corner_radius(c.dpi) }
     let have_src = c.has_src && c.off_x >= 0 && c.off_y >= 0 && c.off_x + c.w <= c.src_w && c.off_y + c.h <= c.src_h
     let glass_on = glass != .Off && have_src
     if glass_on {
-        if !c.luts_valid {
-            c.luts = glass_luts()
-            c.luts_valid = true
-        }
-        let luts = c.luts
-        let n = (c.src_w.to_u64()) * (c.src_h.to_u64())
-        let px = Vec.filled<u32>(n, 0)
-        let dst = px.items.slice_mut(0, n)
-        let _ = Win.read_u32(mut dst, c.src_bits, n * 4)
-        let src = Bitmap { w: c.src_w, h: c.src_h, px }
-        let framed = if glass == .Frosted {
-            let img = compose_frosted_luts(src, c.w, c.h, c.off_x, c.off_y, c.dpi, luts)
-            finish_frosted(mut img, src, c.off_x, c.off_y, radius, c.dpi)
-            img
-        } else {
-            let img = compose_glass_luts(src, c.w, c.h, c.off_x, c.off_y, c.dpi, luts)
-            finish_glass(mut img, src, c.off_x, c.off_y, radius)
-            img
+        let luts = ensure_glass_luts(mut c)
+        let framed_opt = compose_cached_glass(mut c, luts, theme, mode, accent, glass, out_w, out_h, radius, collapsed)
+        let framed = match framed_opt {
+            .Some(b) => b,
+            .None => { return false }
         }
         let up = upload_bitmap(framed)
         if up.0 == 0 { return false }
         c.base_dc = up.0
         c.base_bmp = up.1
         c.base_old = up.2
-        c.base_w = c.w
-        c.base_h = c.h
+        c.base_w = out_w
+        c.base_h = out_h
         c.base_valid = true
-        c.base_glass = glass_index(glass)
-        c.base_theme = 0
+        c.base_collapsed = collapsed
+        c.base_glass = glass_index(glass).to_u32()
+        c.base_theme = theme_code(theme).to_i32()
+        c.base_mode = mode_index(mode).to_u32()
+        c.base_accent = accent_index(accent).to_u32()
         c.base_serial += 1
         if edit != 0 {
-            let bm = edit_box(edit, l, .Main)
+            let bm = edit_box(edit, l, .Standard)
             let bc = edit_box(edit, l, .Compact)
+            let bs = edit_box(edit, l, .SplitDeck)
+            let bp = edit_box(edit, l, .Pill)
             c.edit_main = EditBox { x: bm.0, y: bm.1, w: bm.2, h: bm.3 }
             c.edit_compact = EditBox { x: bc.0, y: bc.1, w: bc.2, h: bc.3 }
+            c.edit_split = EditBox { x: bs.0, y: bs.1, w: bs.2, h: bs.3 }
+            c.edit_pill = EditBox { x: bp.0, y: bp.1, w: bp.2, h: bp.3 }
         }
         return true
     }
-    let bg = if theme == .Main { C_MAIN_BG } else { C_COMPACT_BG }
-    let up = build_opaque_dib(bg, c.src_bits, c.src_w, c.src_h, c.off_x, c.off_y, have_src, c.w, c.h, radius)
+    let bg = theme_background(theme, mode)
+    let up = if theme == .SplitDeck && !collapsed {
+        build_opaque_split_dib(bg, c.src_bits, c.src_w, c.src_h, c.off_x, c.off_y, have_src, out_w, out_h, c.dpi, mode)
+    } else {
+        build_opaque_dib(bg, c.src_bits, c.src_w, c.src_h, c.off_x, c.off_y, have_src, out_w, out_h, radius, mode)
+    }
     if up.0 == 0 { return false }
     c.base_dc = up.0
     c.base_bmp = up.1
     c.base_old = up.2
-    c.base_w = c.w
-    c.base_h = c.h
+    c.base_w = out_w
+    c.base_h = out_h
     c.base_valid = true
+    c.base_collapsed = collapsed
     c.base_glass = 0
-    c.base_theme = theme_code(theme)
+    c.base_theme = theme_code(theme).to_i32()
+    c.base_mode = mode_index(mode).to_u32()
+    c.base_accent = accent_index(accent).to_u32()
     c.base_serial += 1
     true
 }
@@ -378,8 +599,19 @@ fn build_base(mut c: GlassCache, edit: u64, l: Look, theme: Theme, glass: Glass)
 pub fn glass_cache_create(window: u64) -> u64 needs { Win } {
     let raw = Win.global_alloc(0, std.mem.size_of<GlassCache>())
     if raw == 0 { return 0 }
-    cache_store(raw, empty_cache())
-    let _ = Win.set_prop(window, wide(GLASS_CACHE_PROP), raw)
+    let layers = Win.global_alloc(0, std.mem.size_of<GlassLayers>())
+    if layers != 0 {
+        let slot: [GlassLayers; 1] = [empty_layers()]
+        let _ = Win.store_glass_layers(layers, slot, std.mem.size_of<GlassLayers>())
+    }
+    let c = empty_cache()
+    c.layers = layers
+    cache_store(raw, c)
+    if Win.set_prop(window, wide(GLASS_CACHE_PROP), raw) == 0 {
+        if layers != 0 { let _ = Win.global_free(layers) }
+        let _ = Win.global_free(raw)
+        return 0
+    }
     raw
 }
 
@@ -388,6 +620,14 @@ pub fn glass_cache_drop(window: u64) needs { Win } {
     if raw == 0 { return }
     let c = cache_load(raw)
     release_all(mut c)
+    if c.luts != 0 {
+        let _ = Win.global_free(c.luts)
+        c.luts = 0
+    }
+    if c.layers != 0 {
+        let _ = Win.global_free(c.layers)
+        c.layers = 0
+    }
     let _ = Win.global_free(raw)
 }
 
@@ -401,7 +641,7 @@ pub fn glass_cache_release(raw: u64) needs { Win } {
 }
 
 /// Feed a captured backdrop through the production build path (used by tests and offscreen render).
-priv fn glass_cache_install(raw: u64, src: Bitmap, off_x: i32, off_y: i32, has_src: bool, edit: u64, l: Look, theme: Theme, glass: Glass) needs { Win, std.tasks.Tasks } {
+priv fn glass_cache_install_layout(raw: u64, src: Bitmap, off_x: i32, off_y: i32, has_src: bool, edit: u64, l: Look, theme: Theme, mode: Mode, glass: Glass, accent: Accent, collapsed: bool) needs { Win, std.tasks.Tasks } {
     if raw == 0 { return }
     let _ = with_cache_mut<bool>(raw) { mut c => {
         c.edit = edit
@@ -428,13 +668,18 @@ priv fn glass_cache_install(raw: u64, src: Bitmap, off_x: i32, off_y: i32, has_s
                 let _ = Win.delete_object(dib)
             }
         }
-        build_base(mut c, edit, l, theme, glass)
+        if c.has_src { c.capture_serial += 1 }
+        build_base(mut c, edit, l, theme, mode, accent, glass, collapsed)
         true
     } }
 }
 
-/// Capture the hidden window's area, then build the base and edit backdrops.
-pub fn glass_cache_open(raw: u64, window: u64, edit: u64, l: Look, theme: Theme, glass: Glass) needs { Win, std.tasks.Tasks } {
+priv fn glass_cache_install(raw: u64, src: Bitmap, off_x: i32, off_y: i32, has_src: bool, edit: u64, l: Look, theme: Theme, mode: Mode, glass: Glass, accent: Accent) needs { Win, std.tasks.Tasks } {
+    glass_cache_install_layout(raw, src, off_x, off_y, has_src, edit, l, theme, mode, glass, accent, false)
+}
+
+/// Capture the hidden window's full 720x500 area, then build the base and edit backdrops.
+pub fn glass_cache_open_layout(raw: u64, window: u64, edit: u64, l: Look, theme: Theme, mode: Mode, glass: Glass, accent: Accent, collapsed: bool) needs { Win, std.tasks.Tasks } {
     if raw == 0 { return }
     let w = px(l, WIDTH)
     let h = px(l, HEIGHT)
@@ -457,16 +702,22 @@ pub fn glass_cache_open(raw: u64, window: u64, edit: u64, l: Look, theme: Theme,
                 c.off_x = cap.off_x
                 c.off_y = cap.off_y
                 c.has_src = true
+                c.capture_serial += 1
             },
             .None => {}
         }
-        build_base(mut c, edit, l, theme, glass)
+        build_base(mut c, edit, l, theme, mode, accent, glass, collapsed)
         true
     } }
 }
 
-/// Rebuild the base for a theme or glass change while reusing the stored capture.
-pub fn glass_cache_sync(raw: u64, edit: u64, l: Look, theme: Theme, glass: Glass) needs { Win, std.tasks.Tasks } {
+pub fn glass_cache_open(raw: u64, window: u64, edit: u64, l: Look, theme: Theme, mode: Mode, glass: Glass, accent: Accent) needs { Win, std.tasks.Tasks } {
+    glass_cache_open_layout(raw, window, edit, l, theme, mode, glass, accent, false)
+}
+
+/// Rebuild the base for a theme, mode, accent, glass or collapsed-shape change while reusing
+/// the stored full-size desktop capture (no re-capture flash on Pill expand/collapse).
+pub fn glass_cache_sync_layout(raw: u64, edit: u64, l: Look, theme: Theme, mode: Mode, glass: Glass, accent: Accent, collapsed: bool) needs { Win, std.tasks.Tasks } {
     if raw == 0 { return }
     let _ = with_cache_mut<bool>(raw) { mut c => {
         c.edit = edit
@@ -481,16 +732,22 @@ pub fn glass_cache_sync(raw: u64, edit: u64, l: Look, theme: Theme, glass: Glass
             c.off_x = 0
             c.off_y = 0
             c.base_glass = 0
+            c.base_collapsed = false
+            c.base_theme = 0
+            c.base_mode = 0
+            c.base_accent = 0
         }
-        if c.base_valid && glass != .Off && c.base_glass == glass_index(glass) {
+        if c.base_valid && c.base_collapsed == collapsed && c.base_glass == glass_index(glass).to_u32() && c.base_theme == theme_code(theme).to_i32() &&
+            c.base_mode == mode_index(mode).to_u32() && c.base_accent == accent_index(accent).to_u32() {
             return true
         }
-        if c.base_valid && glass == .Off && c.base_glass == 0 && c.base_theme == theme_code(theme) {
-            return true
-        }
-        build_base(mut c, edit, l, theme, glass)
+        build_base(mut c, edit, l, theme, mode, accent, glass, collapsed)
         true
     } }
+}
+
+pub fn glass_cache_sync(raw: u64, edit: u64, l: Look, theme: Theme, mode: Mode, glass: Glass, accent: Accent) needs { Win, std.tasks.Tasks } {
+    glass_cache_sync_layout(raw, edit, l, theme, mode, glass, accent, false)
 }
 
 /// Current base bitmap generation: changes whenever the theme/glass base is rebuilt.
@@ -499,56 +756,72 @@ pub fn glass_base_serial(raw: u64) -> u64 needs { Win } {
     with_cache_mut<u64>(raw) { c => c.base_serial }
 }
 
+/// Number of full desktop captures installed so far; shape/theme sync reuses the same one.
+pub fn glass_capture_serial(raw: u64) -> u64 needs { Win } {
+    if raw == 0 { return 0 }
+    with_cache_mut<u64>(raw) { c => c.capture_serial }
+}
+
+/// Current base bitmap size in device pixels.
+pub fn glass_base_size(raw: u64) -> (i32, i32) needs { Win } {
+    if raw == 0 { return (0, 0) }
+    with_cache_mut<(i32, i32)>(raw) { c => (c.base_w, c.base_h) }
+}
+
 fn layer_acquire(raw: u64, which: u64, w: i32, h: i32, k0: u64, k1: u64, k2: u64, k3: u64, k4: u64, k5: u64) -> (u64, bool) needs { Win } {
     if raw == 0 || w <= 0 || h <= 0 { return (0, false) }
-    with_cache_mut<(u64, bool)>(raw) { mut c => {
-        // Select the layer's fields; both are plain values inside the cache block.
-        let cur = if which == 0 { c.header_layer } else { c.footer_layer }
-        if cur.valid && cur.dc != 0 && cur.w == w && cur.h == h &&
-            cur.k0 == k0 && cur.k1 == k1 && cur.k2 == k2 && cur.k3 == k3 && cur.k4 == k4 && cur.k5 == k5 {
-            return (cur.dc, true)
-        }
-        let l = cur
-        if l.dc == 0 || l.w != w || l.h != h {
-            release_layer(mut l)
-            let header = dib_header(w, h)
-            let bits: [u64; 1] = [0]
-            let dc = Win.memory_dc(0)
-            let dib = Win.dib_section(0, header, 0, mut bits, 0, 0)
-            if dc == 0 || dib == 0 || bits[0] == 0 {
-                if dib != 0 { let _ = Win.delete_object(dib) }
-                if dc != 0 { let _ = Win.delete_dc(dc) }
-                l.valid = false
-                if which == 0 { c.header_layer = l } else { c.footer_layer = l }
-                return (0, false)
-            }
+    let c = cache_load(raw)
+    if c.layers == 0 { return (0, false) }
+    let gl = layers_load(c.layers)
+    let cur = if which == 0 { gl.header } else if which == 1 { gl.footer } else { gl.body }
+    if cur.valid && cur.dc != 0 && cur.w == w && cur.h == h &&
+        cur.k0 == k0 && cur.k1 == k1 && cur.k2 == k2 && cur.k3 == k3 && cur.k4 == k4 && cur.k5 == k5 {
+        return (cur.dc, true)
+    }
+    let l = cur
+    if l.dc == 0 || l.w != w || l.h != h {
+        release_layer(mut l)
+        let header = dib_header(w, h)
+        let bits: [u64; 1] = [0]
+        let dc = Win.memory_dc(0)
+        let dib = Win.dib_section(0, header, 0, mut bits, 0, 0)
+        if dc == 0 || dib == 0 || bits[0] == 0 {
+            if dib != 0 { let _ = Win.delete_object(dib) }
+            if dc != 0 { let _ = Win.delete_dc(dc) }
+            l.valid = false
+        } else {
             let old = Win.select(dc, dib)
             l.dc = dc
             l.bmp = dib
             l.old = old
             l.w = w
             l.h = h
+            l.valid = false
         }
+    } else {
         l.valid = false
-        if which == 0 { c.header_layer = l } else { c.footer_layer = l }
-        (l.dc, false)
-    } }
+    }
+    if which == 0 { gl.header = l } else if which == 1 { gl.footer = l } else { gl.body = l }
+    layers_store(c.layers, gl)
+    if l.dc == 0 { return (0, false) }
+    (l.dc, false)
 }
 
 fn layer_commit(raw: u64, which: u64, k0: u64, k1: u64, k2: u64, k3: u64, k4: u64, k5: u64) needs { Win } {
     if raw == 0 { return }
-    let _ = with_cache_mut<bool>(raw) { mut c => {
-        let l = if which == 0 { c.header_layer } else { c.footer_layer }
-        l.valid = true
-        l.k0 = k0
-        l.k1 = k1
-        l.k2 = k2
-        l.k3 = k3
-        l.k4 = k4
-        l.k5 = k5
-        if which == 0 { c.header_layer = l } else { c.footer_layer = l }
-        true
-    } }
+    let c = cache_load(raw)
+    if c.layers == 0 { return }
+    let gl = layers_load(c.layers)
+    let l = if which == 0 { gl.header } else if which == 1 { gl.footer } else { gl.body }
+    l.valid = true
+    l.k0 = k0
+    l.k1 = k1
+    l.k2 = k2
+    l.k3 = k3
+    l.k4 = k4
+    l.k5 = k5
+    if which == 0 { gl.header = l } else if which == 1 { gl.footer = l } else { gl.body = l }
+    layers_store(c.layers, gl)
 }
 
 /// Blit the cached base into a memory DC. Returns which glass mode it was drawn with.
@@ -557,7 +830,7 @@ pub fn glass_blit_base(raw: u64, dc: u64) -> Option<Glass> needs { Win } {
     with_cache_mut<Option<Glass>>(raw) { c => {
         if !c.base_valid || c.base_dc == 0 || c.base_w <= 0 || c.base_h <= 0 { return .None }
         let _ = Win.blit(dc, 0, 0, c.base_w, c.base_h, c.base_dc, 0, 0, 0x00CC0020)
-        .Some(glass_at(c.base_glass))
+        .Some(glass_at(c.base_glass.to_u64()))
     } }
 }
 
@@ -567,10 +840,16 @@ pub fn glass_edit_backdrop(window: u64, theme: Theme, w: i32, h: i32, dc: u64) -
     if raw == 0 { return .None }
     with_cache_mut<Option<Glass>>(raw) { c => {
         if !c.base_valid || c.base_glass == 0 || c.base_dc == 0 { return .None }
-        let b = if theme == .Main { c.edit_main } else { c.edit_compact }
+        let b = match theme {
+            .Compact => c.edit_compact,
+            .SplitDeck => c.edit_split,
+            .Pill => c.edit_pill,
+            _ => c.edit_main,
+        }
         if b.w != w || b.h != h || b.w <= 0 { return .None }
+        if b.x < 0 || b.y < 0 || b.x + w > c.base_w || b.y + h > c.base_h { return .None }
         let _ = Win.blit(dc, 0, 0, w, h, c.base_dc, b.x, b.y, 0x00CC0020)
-        .Some(glass_at(c.base_glass))
+        .Some(glass_at(c.base_glass.to_u64()))
     } }
 }
 

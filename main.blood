@@ -2,7 +2,7 @@ namespace aorta
 
 /// `--hidden` starts in the notification area without showing the window.
 /// `--quit` asks a running copy to exit cleanly, waiting briefly for it.
-/// `--install` installs or updates Aorta silently and exits.
+/// `--install` installs or updates Flicklance silently and exits.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Win } {
         // Methods of COM objects are called by address.

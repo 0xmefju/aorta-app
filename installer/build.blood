@@ -1,7 +1,7 @@
-// Builds the release executable dist/aorta.exe.
+// Builds the release executable dist/flicklance.exe.
 //
 // The version comes from package.blood and is compiled into the executable's version resource.
-// Older releases had a separate AortaSetup.exe; a stale copy is removed so dist holds only aorta.exe.
+// Older releases had separate Aorta executables; stale copies are removed so dist holds only flicklance.exe.
 //
 // Blood needs clang on PATH or BLOOD_CC set before the script runs, for example in PowerShell:
 //   $env:BLOOD_CC = "$env:LOCALAPPDATA\Programs\LLVM\bin\clang.exe"
@@ -82,7 +82,7 @@ priv fn run_build() -> u8
     fails { std.sys.IoError, std.Malformed }
 {
     let root = find_root() ?? {
-        std.sys.Stdio.eprintln("build: run from inside the Aorta repository")
+        std.sys.Stdio.eprintln("build: run from inside the Flicklance repository")
         return 1
     }
     let package_path = join_path(root, "package.blood")
@@ -90,6 +90,16 @@ priv fn run_build() -> u8
     let version = read_version(package_text) ?? {
         std.sys.Stdio.eprintln("version not found in package.blood")
         return 1
+    }
+
+    let dist = join_path(root, "dist")
+    try {
+        std.sys.Fs.make_dir_all(dist)?
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("preparing dist failed: ${std.sys.IoKind.message(kind)}: $path")
+            return 1
+        },
     }
 
     let blood_cmd = std.sys.command("blood")
@@ -103,7 +113,7 @@ priv fn run_build() -> u8
     // Drop crash source locations from the release only (smaller exe, same code).
     std.sys.arg(mut blood_cmd, "--strip-blame")
     std.sys.arg(mut blood_cmd, "-o")
-    std.sys.arg(mut blood_cmd, "dist/aorta.exe")
+    std.sys.arg(mut blood_cmd, "dist/flicklance.exe")
     std.sys.in_dir(mut blood_cmd, root)
     let build_status = try {
         run_command(mut blood_cmd)?
@@ -122,11 +132,11 @@ priv fn run_build() -> u8
         return 1
     }
 
-    let dist = join_path(root, "dist")
+    let stale_exe = join_path(dist, "aorta.exe")
     let stale_setup = join_path(dist, "AortaSetup.exe")
     let stale_ofl = join_path(dist, "OFL.txt")
     let _ = try {
-        std.sys.Fs.make_dir_all(dist)?
+        if std.sys.Fs.exists(stale_exe) ?? false { std.sys.Fs.remove(stale_exe)? }
         if std.sys.Fs.exists(stale_setup) ?? false { std.sys.Fs.remove(stale_setup)? }
         if std.sys.Fs.exists(stale_ofl) ?? false { std.sys.Fs.remove(stale_ofl)? }
         true
@@ -137,7 +147,7 @@ priv fn run_build() -> u8
         },
     }
 
-    std.sys.Stdio.write_out("Built dist\\aorta.exe ($version)\n")?
+    std.sys.Stdio.write_out("Built dist\\flicklance.exe ($version)\n")?
     0
 }
 

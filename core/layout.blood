@@ -5,9 +5,16 @@ namespace aorta
 pub const WIDTH: i32 = 720
 pub const HEIGHT: i32 = 500
 
-/// The list content starts at the same height in both themes: Main's first heading or Compact's
-/// first row after its 13px list padding.
+/// The list content starts at the same height in Main and Compact: Main's first heading or
+/// Compact's first row after its 13px list padding. SplitDeck starts below its top slab and gap.
 pub const LIST_TOP: i32 = 77
+/// SplitDeck: top search slab 0..64, transparent gap 64..74, bottom slab 74..500.
+pub const SPLIT_TOP_HEIGHT: i32 = 64
+pub const SPLIT_GAP: i32 = 10
+pub const SPLIT_BOTTOM_TOP: i32 = 74
+pub const SPLIT_LIST_TOP: i32 = 84
+/// Collapsed Pill height; the full popup stays 720x500.
+pub const PILL_COLLAPSED_HEIGHT: i32 = 64
 
 /// A length designed at 96 DPI in pixels at `dpi`, rounded to nearest.
 pub fn scaled_px(v: i32, dpi: i32) -> i32 { (v * dpi + 48) / 96 }
@@ -22,9 +29,11 @@ fn dpi_for(v: i32, limit: i32) -> i32 {
 /// Effective DPI of the popup: the Windows scaling of the monitor, capped so the popup stays
 /// within 90% of the work area both ways.
 pub fn popup_dpi(monitor_dpi: i32, work_w: i32, work_h: i32) -> i32 {
+    if monitor_dpi <= 0 || work_w <= 0 || work_h <= 0 { return 96 }
     let max_w = work_w * 9 / 10
     let max_h = work_h * 9 / 10
-    std.num.min(monitor_dpi, std.num.min(dpi_for(WIDTH, max_w), dpi_for(HEIGHT, max_h)))
+    let d = std.num.min(monitor_dpi, std.num.min(dpi_for(WIDTH, max_w), dpi_for(HEIGHT, max_h)))
+    if d < 48 { 48 } else { d }
 }
 
 @derive(Copy)
@@ -36,24 +45,78 @@ pub fn popup_size(monitor_dpi: i32, work_w: i32, work_h: i32) -> PopupSize {
     PopupSize { dpi, w: scaled_px(WIDTH, dpi), h: scaled_px(HEIGHT, dpi) }
 }
 
+/// Only Compact uses the dense single-column layout; SplitDeck and Pill use the main rows.
+pub fn compact_layout(theme: Theme) -> bool {
+    match theme {
+        .Compact => true,
+        _ => false,
+    }
+}
+
+/// Whether the Pill popup is collapsed to its slim 64px search bar.
+pub fn pill_collapsed(theme: Theme, settings: bool, query: str, pill_expanded: bool) -> bool {
+    theme == .Pill && !settings && query.is_empty() && !pill_expanded
+}
+
+/// Design height of the popup at 96 DPI for the current layout state.
+pub fn popup_design_height(collapsed: bool) -> i32 {
+    if collapsed { PILL_COLLAPSED_HEIGHT } else { HEIGHT }
+}
+
+pub fn popup_height_px(collapsed: bool, dpi: i32) -> i32 {
+    scaled_px(popup_design_height(collapsed), dpi)
+}
+
+/// Corner radius of the window shape at 96 DPI: full pill for a collapsed Pill, 14 otherwise.
+pub fn window_corner_radius(theme: Theme, collapsed: bool, dpi: i32) -> i32 {
+    let _ = theme
+    if collapsed {
+        popup_height_px(true, dpi) / 2
+    } else {
+        scaled_px(14, dpi)
+    }
+}
+
+/// First list row top at 96 DPI.
+pub fn list_top(theme: Theme) -> i32 {
+    match theme {
+        .SplitDeck => SPLIT_LIST_TOP,
+        _ => LIST_TOP,
+    }
+}
+
+/// Vertical centre of the search box at 96 DPI: SplitDeck and Pill use the 0..64 top bar.
+pub fn search_field_top(theme: Theme) -> i32 {
+    match theme {
+        .SplitDeck | .Pill => 5,
+        _ => 12,
+    }
+}
+
+pub fn search_field_height() -> i32 { 54 }
+
+/// SplitDeck slabs at 96 DPI: the top search slab and the bottom results/settings slab.
+pub fn splitdeck_top_rect() -> Rect { Rect { x: 0, y: 0, w: WIDTH, h: SPLIT_TOP_HEIGHT } }
+pub fn splitdeck_bottom_rect() -> Rect { Rect { x: 0, y: SPLIT_BOTTOM_TOP, w: WIDTH, h: HEIGHT - SPLIT_BOTTOM_TOP } }
+
 pub fn row_height(theme: Theme) -> i32 {
     match theme {
-        .Main => 36,
         .Compact => 28,
+        _ => 36,
     }
 }
 
 pub fn footer_top(theme: Theme) -> i32 {
     match theme {
-        .Main => 455,
-        .Compact => 460,
+        .Compact | .SplitDeck => 460,
+        _ => 455,
     }
 }
 
 pub fn footer_height(theme: Theme) -> i32 {
     match theme {
-        .Main => 36,
-        .Compact => 34,
+        .Compact | .SplitDeck => 34,
+        _ => 36,
     }
 }
 
@@ -61,8 +124,8 @@ fn heading_text_height() -> i32 { 17 }
 fn heading_block() -> i32 { heading_text_height() + 2 }
 fn heading_gap(theme: Theme) -> i32 {
     match theme {
-        .Main => 8,
         .Compact => 6,
+        _ => 8,
     }
 }
 
@@ -89,7 +152,7 @@ fn hit_code(hit: Hit) -> u8 {
 pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
     let order: Vec<u64> = []
     let head: Vec<u8> = []
-    if theme == .Compact {
+    if compact_layout(theme) {
         let seen_suggested = false
         let apps_headed = false
         for i in 0..hits.len() {
@@ -212,7 +275,26 @@ pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
     Arrangement { order: move order, head: move head }
 }
 
-pub fn position_of(order: Vec<u64>, hit: u64) -> u64 {
+/// Layout-relevant fingerprint of the hit list and theme; arrangement depends only on these.
+@overflow(wrap)
+pub fn arrangement_signature(hits: Vec<Hit>, theme: Theme) -> u64 {
+    let h: u64 = 1469598103934665603u64 ^ (hits.len() * 0x9E3779B97F4A7C15u64) ^ theme_code(theme).to_u64().wrapping_mul(0xBF58476D1CE4E5B9u64)
+    for i in 0..hits.len() {
+        let x = hits[i]
+        let k: u64 = match x.kind {
+            .App => 1,
+            .File => 2,
+            .Folder => 3,
+            .Web => 4,
+        }
+        let flags: u64 = (if x.suggested { 1u64 } else { 0u64 }) | (if x.path_row { 2u64 } else { 0u64 })
+        let bits = (x.score.to_u64() << 8) | (k << 5) | flags
+        h = (h ^ bits) * 1099511628211u64
+    }
+    h
+}
+
+pub fn position_of(order: [u64], hit: u64) -> u64 {
     for i in 0..order.len() {
         if order[i] == hit { return i }
     }
@@ -231,11 +313,11 @@ pub struct Placed {
 }
 
 /// The complete rows that fit from `top` down to the footer. No row is cut off.
-pub fn layout(theme: Theme, head: Vec<u8>, top: u64) -> Vec<Placed> {
+pub fn layout(theme: Theme, head: [u8], top: u64) -> Vec<Placed> {
     let out: Vec<Placed> = []
     if top >= head.len() { return out }
     let bottom = footer_top(theme)
-    let y = LIST_TOP
+    let y = list_top(theme)
     let first = true
     let i = top
     while i < head.len() {
@@ -261,7 +343,7 @@ pub fn layout(theme: Theme, head: Vec<u8>, top: u64) -> Vec<Placed> {
 
 /// The nearest scroll position that shows `pos`: its own row when above, or the smallest scroll
 /// that brings it in at the bottom when below.
-pub fn ensure_top(theme: Theme, head: Vec<u8>, top: u64, pos: u64) -> u64 {
+pub fn ensure_top(theme: Theme, head: [u8], top: u64, pos: u64) -> u64 {
     if head.is_empty() { return 0 }
     let at = std.num.min(top, head.len() - 1)
     if placed_has(layout(theme, head, at), pos) { return at }
@@ -293,9 +375,13 @@ pub fn row_at(theme: Theme, head: Vec<u8>, top: u64, dpi: i32, y: i32) -> Option
 /// Where selection and scroll land after the results change. With `keep`, a selected target is
 /// followed when it is still in the new results; otherwise the row number stays.
 pub fn follow(hits: Vec<Hit>, target: str, selected: u64, top: u64, keep: bool, theme: Theme) -> (u64, u64) {
+    let arr = arrange(hits, theme)
+    follow_arr(hits, arr, target, selected, top, keep, theme)
+}
+
+pub fn follow_arr(hits: Vec<Hit>, arr: Arrangement, target: str, selected: u64, top: u64, keep: bool, theme: Theme) -> (u64, u64) {
     if !keep { return (0, 0) }
     if selected == 0 && top == 0 { return (0, 0) }
-    let arr = arrange(hits, theme)
     if !target.is_empty() {
         for i in 0..hits.len() {
             if hits[i].target == target {
@@ -348,10 +434,9 @@ priv fn footer_hints(right: i32, settings_w: i32, open_w: i32, folder_w: i32, ha
 
 /// Settings geometry at 96 DPI. Both themes share one vertical rhythm so the cards, accent row,
 /// glass row, shortcut row and footer keep even gaps at every scale.
-pub fn settings_heading_y() -> i32 { 84 }
 pub fn settings_heading_height() -> i32 { 17 }
 fn settings_heading_gap() -> i32 { 10 }
-fn settings_section_gap() -> i32 { 24 }
+fn settings_section_gap() -> i32 { 19 }
 fn settings_swatch_gap() -> i32 { 10 }
 pub const SETTINGS_BOTTOM_PAD: i32 = 20
 pub const STARTUP_TOGGLE_WIDTH: i32 = 40
@@ -370,14 +455,23 @@ pub const SCROLL_SETTLE_PX: f64 = 0.5
 pub const SCROLL_VISUAL_TAU_MS: f64 = 26.0
 pub const SCROLL_VISUAL_SETTLE: f64 = 0.008
 
-/// The theme cards are 168x140, keeping the 240:200 proportions and the 720:500 thumbnail
-/// ratio, and leaving room for the glass and shortcut rows above the footer.
-const OPTION_WIDTH: i32 = 168
-const OPTION_HEIGHT: i32 = 140
-const OPTION_GAP: i32 = 16
+/// The theme cards are 156x130: four fit in one row inside the settings column while keeping
+/// the 240:200 proportion and the 720:500 thumbnail ratio.
+const OPTION_WIDTH: i32 = 156
+const OPTION_HEIGHT: i32 = 130
+const OPTION_GAP: i32 = 11
 const SWATCH_HIT: i32 = 40
 const SWATCH_GAP: i32 = 10
 const SWATCH_INDENT: i32 = 12
+const MODE_SEG_HEIGHT: i32 = 22
+const MODE_SEG_DARK: i32 = 52
+const MODE_SEG_LIGHT: i32 = 52
+const MODE_SEG_TOTAL: i32 = MODE_SEG_DARK + MODE_SEG_LIGHT
+const SELECTOR_SEG_HEIGHT: i32 = 22
+const SELECTOR_SEG_LEFT: i32 = 64
+const SELECTOR_SEG_COMET: i32 = 78
+const SELECTOR_SEG_HOLLOW: i32 = 86
+const SELECTOR_SEG_TOTAL: i32 = SELECTOR_SEG_LEFT + SELECTOR_SEG_COMET + SELECTOR_SEG_HOLLOW
 const GLASS_SEG_HEIGHT: i32 = 22
 const GLASS_SEG_OFF: i32 = 46
 const GLASS_SEG_FROSTED: i32 = 70
@@ -390,14 +484,82 @@ const SHORTCUT_BOX_HEIGHT: i32 = 22
 
 fn setting_left(theme: Theme) -> i32 {
     match theme {
-        .Main => 30,
         .Compact => 32,
+        _ => 30,
     }
+}
+
+/// Mode sits at the top of the scrollable settings column, followed by Theme.
+pub fn settings_mode_y() -> i32 { 84 }
+
+fn mode_seg_offset() -> i32 {
+    (settings_heading_height() - MODE_SEG_HEIGHT) / 2
+}
+
+fn mode_segment_width(index: u64) -> i32 {
+    if index == 1 { MODE_SEG_LIGHT } else { MODE_SEG_DARK }
+}
+
+/// One segment of the right-aligned Dark | Light control.
+pub fn settings_mode_segment(theme: Theme, index: u64) -> Rect {
+    let x = 690 - MODE_SEG_TOTAL
+    if index == 1 { x += MODE_SEG_DARK }
+    Rect { x, y: settings_mode_y() + mode_seg_offset(), w: mode_segment_width(index), h: MODE_SEG_HEIGHT }
+}
+
+/// Hit rectangle of the whole Mode row, segmented control included.
+pub fn settings_mode_row(theme: Theme) -> Rect {
+    let left = setting_left(theme)
+    let y = settings_mode_y() + mode_seg_offset()
+    Rect { x: left, y, w: 690 - left, h: MODE_SEG_HEIGHT }
+}
+
+pub fn settings_heading_y() -> i32 { settings_mode_y() + settings_heading_height() + settings_section_gap() }
+
+/// Hit rectangle of the Theme heading row, above the four theme cards.
+pub fn settings_theme_heading(theme: Theme) -> Rect {
+    let left = setting_left(theme)
+    Rect { x: left, y: settings_heading_y(), w: 690 - left, h: settings_heading_height() }
+}
+
+/// Selector sits between the Theme cards and the Accent swatches.
+pub fn settings_selector_y() -> i32 { option_top() + OPTION_HEIGHT + settings_section_gap() }
+
+fn selector_seg_offset() -> i32 {
+    (settings_heading_height() - SELECTOR_SEG_HEIGHT) / 2
+}
+
+fn selector_segment_width(index: u64) -> i32 {
+    match index {
+        0 => SELECTOR_SEG_LEFT,
+        1 => SELECTOR_SEG_COMET,
+        _ => SELECTOR_SEG_HOLLOW,
+    }
+}
+
+/// One segment of the right-aligned Left Pill | Comet Fade | Hollow Frame control.
+pub fn settings_selector_segment(theme: Theme, index: u64) -> Rect {
+    let x = 690 - SELECTOR_SEG_TOTAL
+    for i in 0..index { x += selector_segment_width(i) }
+    Rect { x, y: settings_selector_y() + selector_seg_offset(), w: selector_segment_width(index), h: SELECTOR_SEG_HEIGHT }
+}
+
+/// Hit rectangle of the whole Selector row, segmented control included.
+pub fn settings_selector_row(theme: Theme) -> Rect {
+    let left = setting_left(theme)
+    let y = settings_selector_y() + selector_seg_offset()
+    Rect { x: left, y, w: 690 - left, h: SELECTOR_SEG_HEIGHT }
 }
 
 fn option_top() -> i32 { settings_heading_y() + settings_heading_height() + settings_heading_gap() }
 
-pub fn settings_accent_y() -> i32 { option_top() + OPTION_HEIGHT + settings_section_gap() }
+pub fn settings_accent_y() -> i32 { settings_selector_y() + settings_heading_height() + settings_section_gap() }
+
+/// Hit rectangle of the Accent color heading row, above the swatches.
+pub fn settings_accent_heading(theme: Theme) -> Rect {
+    let left = setting_left(theme)
+    Rect { x: left, y: settings_accent_y(), w: 690 - left, h: settings_heading_height() }
+}
 
 fn swatch_row_y() -> i32 { settings_accent_y() + settings_heading_height() + settings_swatch_gap() }
 
@@ -496,8 +658,9 @@ pub fn settings_shortcut_row(theme: Theme) -> Rect {
 
 pub fn settings_back(theme: Theme) -> Rect {
     match theme {
-        .Main => Rect { x: 20, y: 12, w: 48, h: 54 },
         .Compact => Rect { x: 20, y: 0, w: 56, h: 58 },
+        .SplitDeck | .Pill => Rect { x: 20, y: 5, w: 48, h: 54 },
+        _ => Rect { x: 20, y: 12, w: 48, h: 54 },
     }
 }
 
@@ -545,8 +708,9 @@ pub fn settings_content_bottom() -> i32 {
 /// The vertical band sections scroll in: below the fixed header, above the fixed footer.
 pub fn settings_viewport_top(theme: Theme) -> i32 {
     match theme {
-        .Main => 66,
         .Compact => 58,
+        .SplitDeck => SPLIT_BOTTOM_TOP,
+        _ => 66,
     }
 }
 
@@ -653,9 +817,17 @@ pub fn settings_section_rect(section: SettingsSection, theme: Theme) -> Rect {
     let y: i32 = 0
     let bottom: i32 = 0
     match section {
+        .Mode => {
+            y = settings_mode_y()
+            bottom = settings_mode_y() + settings_heading_height()
+        }
         .Theme => {
             y = settings_heading_y()
             bottom = option_top() + OPTION_HEIGHT
+        }
+        .Selector => {
+            y = settings_selector_y()
+            bottom = settings_selector_y() + settings_heading_height()
         }
         .Accent => {
             y = settings_accent_y()
@@ -722,11 +894,13 @@ pub fn wheel_scroll(accum: i32, delta: i32, dpi: i32) -> (i32, i32) {
     ((after - before).to_i32(), next)
 }
 
-/// Up and Down step through the five settings sections and stop at the ends.
+/// Up and Down step through the seven settings sections and stop at the ends.
 pub fn section_prev(s: SettingsSection) -> SettingsSection {
     match s {
-        .Theme => .Theme,
-        .Accent => .Theme,
+        .Mode => .Mode,
+        .Theme => .Mode,
+        .Selector => .Theme,
+        .Accent => .Selector,
         .Glass => .Accent,
         .Shortcut => .Glass,
         .Startup => .Shortcut,
@@ -735,7 +909,9 @@ pub fn section_prev(s: SettingsSection) -> SettingsSection {
 
 pub fn section_next(s: SettingsSection) -> SettingsSection {
     match s {
-        .Theme => .Accent,
+        .Mode => .Theme,
+        .Theme => .Selector,
+        .Selector => .Accent,
         .Accent => .Glass,
         .Glass => .Shortcut,
         .Shortcut => .Startup,
@@ -745,6 +921,68 @@ pub fn section_next(s: SettingsSection) -> SettingsSection {
 
 pub fn inside(r: Rect, x: i32, y: i32) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// Maximum number of characters shown as the inline ghost completion suffix.
+pub const GHOST_LIMIT_CHARS: u64 = 120
+
+/// Case-insensitive, Unicode-safe prefix match. Returns the byte offset in `text` just past the
+/// matched prefix, preserving the original text's casing and character boundaries.
+fn ci_prefix_end(text: str, prefix: str) -> Option<u64> {
+    let at: u64 = 0
+    for pc in prefix.chars() {
+        if at >= text.len() { return .None }
+        let d = std.text.decode_char(text, at)
+        let tc = std.text.Char(d.c)
+        if std.text.lower_char(tc) != std.text.lower_char(pc) { return .None }
+        at += d.len
+    }
+    .Some(at)
+}
+
+fn cap_ghost_chars(s: str) -> str {
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < s.len() && n < GHOST_LIMIT_CHARS {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        n += 1
+    }
+    if at >= s.len() { s.clone() } else { s[0..at].clone() }
+}
+
+/// Inline ghost completion for the selected row. Returns the unpainted tail of the selected
+/// item's name (or Tab-completed path) when the query is a case-insensitive prefix of it.
+pub fn ghost_suffix(query: str, hits: Vec<Hit>, arrangement: Arrangement, pick: Pick, card: Option<Card>, typed_paths: TypedPathCache) -> str {
+    let _ = arrangement
+    let _ = typed_paths
+    if query.is_empty() { return "" }
+    if card is .Some(_) { return "" }
+    let idx = match pick {
+        .Hit(i) => i,
+        _ => return "",
+    }
+    if idx >= hits.len() { return "" }
+    let hit = hits[idx]
+    if hit.path_row {
+        if tab_completion(query.clone(), hit) is .Some(done) {
+            if done.len() > query.len() {
+                if ci_prefix_end(done.clone(), query) is .Some(end) {
+                    if end > 0 && end < done.len() {
+                        return cap_ghost_chars(done[end..done.len()].clone())
+                    }
+                }
+            }
+        }
+        return ""
+    }
+    if hit.kind == .Web { return "" }
+    if ci_prefix_end(hit.name.clone(), query) is .Some(end) {
+        if end < hit.name.len() {
+            return cap_ghost_chars(hit.name[end..hit.name.len()].clone())
+        }
+    }
+    ""
 }
 
 // Card, other currencies and ordinary rows share one scrollable page.
@@ -787,8 +1025,9 @@ struct FlowItem { kind: SlotKind, gap: i32, h: i32, heading_h: i32 }
 
 pub fn card_top(theme: Theme) -> i32 {
     match theme {
-        .Main => 78,
         .Compact => 68,
+        .SplitDeck => SPLIT_LIST_TOP,
+        _ => 78,
     }
 }
 
@@ -797,11 +1036,11 @@ fn build_flow(theme: Theme, card: Option<CardLayout>, arr: Arrangement) -> Vec<F
     if card is .Some(c) {
         flow.push(FlowItem { kind: .Card, gap: 0, h: 128, heading_h: 0 })
         if c.rate {
-            let gap = if theme == .Main { 4 } else { 6 }
+            let gap = if compact_layout(theme) { 6 } else { 4 }
             flow.push(FlowItem { kind: .Rate, gap, h: 17, heading_h: 0 })
         }
         if c.others > 0 {
-            if theme == .Main {
+            if !compact_layout(theme) {
                 flow.push(FlowItem { kind: .OtherHead, gap: 5, h: 19, heading_h: 0 })
                 for i in 0..c.others {
                     flow.push(FlowItem { kind: .Other { index: i }, gap: 0, h: 36, heading_h: 0 })
@@ -845,7 +1084,7 @@ pub fn layout_page(theme: Theme, card: Option<CardLayout>, arr: Arrangement, top
     let out: Vec<PageSlot> = []
     let flow = build_flow(theme, card, arr)
     if top >= flow.len() { return out }
-    let anchor = if card is .Some(_) && top == 0 { card_top(theme) } else { LIST_TOP }
+    let anchor = if card is .Some(_) && top == 0 { card_top(theme) } else { list_top(theme) }
     let y = anchor
     let bottom = footer_top(theme)
     for i in top..flow.len() {
