@@ -116,6 +116,23 @@ fn edit_repaints(m: u32, w: u64) -> bool {
     }
 }
 
+/// Layout and appearance messages whose native handling only requests a redraw; WM_PAINT
+/// paints the edit, so an unchanged tracked state can skip them.
+fn edit_state_only(m: u32) -> bool {
+    m == 0x0005 || m == 0x0030 || m == 0x00D3
+}
+
+/// Whether the edit procedure must repaint after message `m`. `same` says the text, selection
+/// and caret we track match the last paint. The native procedure paints its selection and
+/// caret straight to the client DC while handling input messages, even when `same` is true:
+/// select-all on an empty box or with everything already selected, Shift+Home/End/arrows,
+/// clicks, double-clicks and drags. So an input message always repaints; only layout and
+/// appearance messages may skip on `same`.
+fn edit_repaint_needed(m: u32, w: u64, same: bool) -> bool {
+    if !edit_repaints(m, w) { return false }
+    !edit_state_only(m) || !same
+}
+
 /// True when nothing that affects the edit's pixels changed since the last paint.
 fn edit_visual_same(h: u64) -> bool needs { Win } {
     let client: [i32; 4] = [0, 0, 0, 0]
@@ -145,10 +162,9 @@ fn edit_visual_same(h: u64) -> bool needs { Win } {
 }
 
 /// The edit repaints straight to its client DC so native drawing never stays on screen.
-fn repaint_edit(h: u64, force: bool) needs { Win } {
+fn repaint_edit(h: u64) needs { Win } {
     let owner = Win.parent(h)
     if owner == 0 || Win.is_visible(owner) == 0 { return }
-    if !force && edit_visual_same(h) { return }
     let dc = Win.screen_dc(h)
     if dc != 0 {
         let client: [i32; 4] = [0, 0, 0, 0]
@@ -208,7 +224,7 @@ fn on_edit_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
         let r = Win.call_window_proc(old, h, m, w, l)
         edit_set_composing(h, false)
         let _ = Win.hide_caret(h)
-        repaint_edit(h, true)
+        repaint_edit(h)
         return r
     }
     let r = Win.call_window_proc(old, h, m, w, l)
@@ -218,8 +234,8 @@ fn on_edit_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
     }
     if m == 0x07 { for _ in 0..8u64 { let _ = Win.hide_caret(h) } } else { let _ = Win.hide_caret(h) }
     if edit_repaints(m, w) {
-        let force = m == 0x07 || m == 0x08
-        repaint_edit(h, force)
+        let same = if edit_state_only(m) { edit_visual_same(h) } else { false }
+        if edit_repaint_needed(m, w, same) { repaint_edit(h) }
     }
     r
 }

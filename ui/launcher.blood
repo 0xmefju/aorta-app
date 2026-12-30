@@ -1142,6 +1142,12 @@ fn on_settings_key(mut u: Ui, key: u64) -> bool needs { Win, std.sys.Fs, std.tas
     true
 }
 
+/// The EM_SETSEL end for Ctrl+A, or .None when the edit is empty: an empty box has nothing
+/// to select and must never show a selection.
+fn select_all_ends(len: u64) -> Option<i64> {
+    if len == 0 { .None } else { .Some(-1) }
+}
+
 /// Keys the launcher takes before the edit control sees them.
 fn on_key(mut u: Ui, key: u64, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) -> bool needs { Win, Com, std.sys.Fs, std.tasks.Tasks } {
     let ctrl = Win.key_state(0x11) < 0
@@ -1152,7 +1158,8 @@ fn on_key(mut u: Ui, key: u64, jobs: std.sync.Channel<Job>, rates_jobs: std.sync
     // A single-line edit control has no Ctrl+A of its own. Alt is excluded so AltGr+A still
     // types its character on layouts that use it.
     if ctrl && Win.key_state(0x12) >= 0 && key == 0x41 {
-        let _ = Win.send(u.edit, 0xB1, 0, -1)
+        let len = Win.send(u.edit, 0x0E, 0, 0).to_u64()
+        if select_all_ends(len) is .Some(end) { let _ = Win.send(u.edit, 0xB1, 0, end) }
         return true
     }
     match key {

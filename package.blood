@@ -1,7 +1,7 @@
 /// Aorta: a keyboard launcher for Windows.
 Package {
     name: "aorta"
-    version: "0.3.1"
+    version: "0.3.2"
     entry: "aorta.main"
     unloaded: ["installer/build.blood"]
     windows: Windows { icon: "assets/aorta.ico", product: "Aorta", description: "Aorta" }
