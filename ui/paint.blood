@@ -74,7 +74,6 @@ pub const G_PLACEHOLDER: u32 = 0xFFE4E0E4
 const LEFT: u32 = 0x8824
 const CENTRE: u32 = 0x8825
 const TOP_LEFT: u32 = 0x8820
-const PATH_LEFT: u32 = 0x4824
 const PATH_RIGHT: u32 = 0x4826
 const MEASURE: u32 = 0xC20
 const SEGMENT: u32 = 0x824
@@ -213,7 +212,7 @@ fn mono_family(dpi: i32) -> str needs { Win } {
 
 pub fn new_look(dpi: i32) -> Look needs { Win } {
     let mono = mono_family(dpi)
-    Look {
+    let look = Look {
         dpi,
         input_main: make_font(dpi, 230, 400, "Bahnschrift"),
         input_compact: make_font(dpi, 280, 400, "Bahnschrift"),
@@ -236,9 +235,27 @@ pub fn new_look(dpi: i32) -> Look needs { Win } {
         card_label: make_font(dpi, 130, 400, "Segoe UI"),
         card_arrow: make_font(dpi, 200, 400, "Segoe UI"),
     }
+    // Warm GDI's per-process font realization on a worker thread while startup continues:
+    // the first DrawTextW otherwise costs ~20 ms on the first frame. Hidden starts are disarmed
+    // and only arm when the first open needs the fonts.
+    warm_text(look)
+    look
+}
+
+/// Start the background GDI text warm-up with this look's fonts, if armed and not started.
+pub fn warm_text(l: Look) needs { Win } {
+    let fonts: [u64; 20] = [
+        l.input_main, l.input_compact, l.main_name, l.main_name_sel, l.main_path,
+        l.main_heading, l.compact_name, l.compact_name_sel, l.compact_opt, l.compact_meta,
+        l.compact_label, l.small, l.key, l.key_compact, l.opt_name, l.two_value,
+        l.two_value_s, l.two_value_xs, l.card_label, l.card_arrow,
+    ]
+    let _ = Win.text_warm_start(fonts, 20)
 }
 
 pub fn drop_look(l: Look) needs { Win } {
+    // The warm-up worker may still be drawing with these fonts; never delete handles under it.
+    let _ = Win.text_warm_wait()
     for f in [
         l.input_main, l.input_compact, l.main_name, l.main_name_sel, l.main_path, l.main_heading,
         l.compact_name, l.compact_name_sel, l.compact_opt, l.compact_meta, l.compact_label,
@@ -257,6 +274,7 @@ fn gdiplus_prop() -> [u16; 13] {
 /// Only the UI thread paints, so the flag needs no cross-thread handoff.
 pub fn ensure_gdiplus(h: u64) needs { Win } {
     if h == 0 { return }
+    let _ = Win.text_warm_wait()
     let prop = gdiplus_prop()
     if Win.get_prop(h, prop) != 0 { return }
     let token: [u64; 1] = [0]
@@ -364,7 +382,13 @@ fn draw_caret_glow(g: u64, accent_argb: u32, cx: f32, edit_h: f32, dpi: i32, lev
         let _ = Win.plus_gradient_center(brush[0], alpha | edge)
         let n: [i32; 1] = [0]
         let _ = Win.plus_point_count(path, mut n)
-        if n[0] > 0 {
+        if n[0] > 0 && n[0] <= 32 {
+            let colours: [u32; 32] = [0u32; 32]
+            let cnt = n[0].to_u64()
+            for i in 0..cnt { colours[i] = edge }
+            let count: [i32; 1] = [n[0]]
+            let _ = Win.plus_gradient_surround(brush[0], colours[0..cnt], mut count)
+        } else if n[0] > 32 {
             let colours = Vec.filled<u32>(n[0].to_u64(), edge)
             let count: [i32; 1] = [n[0]]
             let _ = Win.plus_gradient_surround(brush[0], colours.view_of(), mut count)
@@ -486,6 +510,13 @@ pub fn paint_edit(edit: u64, dc: u64, left: i32, top: i32, right: i32, bottom: i
         .Off
     }
 
+    let accent_argb = accent_colours(accent).base
+    let level = glow_level(now.to_f64() / 1000000.0)
+    let scale = frame.dpi.to_f32() / 96.0
+    let glow_r = glow_radius(level).to_f32() * scale
+    let glow_a = ((glow_alpha(level) * 255.0 + 0.5).to_u32() & 0xFF)
+    let cx = frame.x.to_f32() + 0.5
+
     let back = caret_buffer(edit, w, h)
     let cached = back.0 != 0
     let mem = if cached { back.0 } else { Win.memory_dc(dc) }
@@ -498,13 +529,6 @@ pub fn paint_edit(edit: u64, dc: u64, left: i32, top: i32, right: i32, bottom: i
     } else {
         paint_edit_base(mem, edit, theme, accent, glass_wanted, w, h, font, buf[0..len], len, start, end, origin, margin, view_right)
     }
-
-    let accent_argb = accent_colours(accent).base
-    let level = glow_level(now.to_f64() / 1000000.0)
-    let scale = frame.dpi.to_f32() / 96.0
-    let glow_r = glow_radius(level).to_f32() * scale
-    let glow_a = ((glow_alpha(level) * 255.0 + 0.5).to_u32() & 0xFF)
-    let cx = frame.x.to_f32() + 0.5
     if frame.focused && frame.animated {
         let g: [u64; 1] = [0]
         let _ = Win.plus_from_dc(mem, mut g)
@@ -551,24 +575,60 @@ pub fn paint_edit(edit: u64, dc: u64, left: i32, top: i32, right: i32, bottom: i
     caret_msg_store(edit, w, h, code, frame.dpi, font, len, hash, start, end, origin, frame.focused, frame.pos_x)
 }
 
-fn write(dc: u64, font: u64, argb: u32, s: str, x: i32, y: i32, right: i32, bottom: i32, how: u32) needs { Win } {
-    if s.is_empty() || right <= x { return }
+const TEXT_UNITS: u64 = 512
+
+/// Encode UTF-8 into a caller buffer; the buffer needs at least `s.len()` UTF-16 units.
+fn encode_units(s: str, mut out: [u16]) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        let code: u32 = c
+        if code < 0x10000 {
+            out[n] = code.to_u16()
+            n += 1
+        } else {
+            let x = code - 0x10000
+            out[n] = (0xD800 + (x >> 10)).to_u16()
+            out[n + 1] = (0xDC00 + (x & 0x3FF)).to_u16()
+            n += 2
+        }
+    }
+    n
+}
+
+fn draw_str(dc: u64, font: u64, argb: u32, s: str, r: [i32; 4], how: u32) needs { Win } {
     let _ = Win.select(dc, font)
     let _ = Win.text_colour(dc, cref(argb))
-    let r: [i32; 4] = [x, y, right, bottom]
-    let _ = Win.draw_text(dc, wide(s), -1, mut r, how)
+    let mut_r: [i32; 4] = r
+    if s.len() <= TEXT_UNITS {
+        let buf: [u16; 512] = [0; 512]
+        let n = encode_units(s, mut buf[0..512])
+        let _ = Win.draw_text(dc, buf[0..n], n.to_i32(), mut mut_r, how)
+    } else {
+        let _ = Win.draw_text(dc, wide(s), -1, mut mut_r, how)
+    }
+}
+
+fn write(dc: u64, font: u64, argb: u32, s: str, x: i32, y: i32, right: i32, bottom: i32, how: u32) needs { Win } {
+    if s.is_empty() || right <= x { return }
+    draw_str(dc, font, argb, s, [x, y, right, bottom], how)
 }
 
 fn text_size(dc: u64, font: u64, s: str) -> (i32, i32) needs { Win } {
     let _ = Win.select(dc, font)
     let r: [i32; 4] = [0, 0, 0, 0]
-    let _ = Win.draw_text(dc, wide(s), -1, mut r, MEASURE)
+    if s.len() <= TEXT_UNITS {
+        let buf: [u16; 512] = [0; 512]
+        let n = encode_units(s, mut buf[0..512])
+        let _ = Win.draw_text(dc, buf[0..n], n.to_i32(), mut r, MEASURE)
+    } else {
+        let _ = Win.draw_text(dc, wide(s), -1, mut r, MEASURE)
+    }
     (r[2], r[3])
 }
 
 fn text_width(dc: u64, font: u64, s: str) -> i32 needs { Win } { text_size(dc, font, s).0 }
 
-fn measure_units(dc: u64, font: u64, units: Vec<u16>, n: u64) -> i32 needs { Win } {
+fn measure_units(dc: u64, font: u64, units: [u16], n: u64) -> i32 needs { Win } {
     if n == 0 { return 0 }
     let _ = Win.select(dc, font)
     let r: [i32; 4] = [0, 0, 0, 0]
@@ -576,7 +636,7 @@ fn measure_units(dc: u64, font: u64, units: Vec<u16>, n: u64) -> i32 needs { Win
     r[2]
 }
 
-fn draw_units(dc: u64, font: u64, units: Vec<u16>, from: u64, to: u64, argb: u32, x: i32, y: i32, right: i32, bottom: i32) needs { Win } {
+fn draw_units(dc: u64, font: u64, units: [u16], from: u64, to: u64, argb: u32, x: i32, y: i32, right: i32, bottom: i32) needs { Win } {
     if from >= to { return }
     let _ = Win.select(dc, font)
     let _ = Win.text_colour(dc, cref(argb))
@@ -873,35 +933,33 @@ fn offset_units(name: str, byte_at: u64) -> u64 {
     u
 }
 
-/// Draw a name with highlighted byte ranges in another colour, in one font and without shifting.
-fn draw_name(dc: u64, l: Look, font: u64, base: u32, hl: u32, name: str, marks: Vec<Mark>, x: i32, y: i32, h: i32, right: i32) needs { Win } {
+fn draw_name_with(dc: u64, l: Look, font: u64, base: u32, hl: u32, name: str, move marks: Vec<Mark>, x: i32, y: i32, h: i32, right: i32, units: [u16]) needs { Win } {
     let avail = right - x
-    if avail <= 0 || name.is_empty() { return }
-    let units = std.utf16.utf8_to_utf16(name)
-    if units.is_empty() { return }
-    let spans: Vec<Mark> = []
-    for m in marks {
-        let a = offset_units(name, m.start)
-        let b = offset_units(name, m.end)
-        if b > a { spans.push(Mark { start: a, end: b }) }
+    let n = units.len()
+    let ms = marks
+    for i in 0..ms.len() {
+        let a = offset_units(name, ms[i].start)
+        let b = offset_units(name, ms[i].end)
+        if b > a { ms[i] = Mark { start: a, end: b } } else { ms[i] = Mark { start: 0, end: 0 } }
     }
-    let full = measure_units(dc, font, units, units.len())
+    let full = measure_units(dc, font, units, n)
     let ellipsis = text_width(dc, font, "…")
-    let cut = units.len()
+    let cut = n
     let truncated = full > avail
     if truncated {
         let lo: u64 = 0
-        let hi = units.len()
+        let hi = n
         while lo < hi {
             let mid = (lo + hi + 1) / 2
             let w = measure_units(dc, font, units, mid) + ellipsis
             if w <= avail { lo = mid } else { hi = mid - 1 }
         }
         cut = lo
-        while cut > 0 && cut < units.len() && units[cut] >= 0xDC00 && units[cut] <= 0xDFFF { cut -= 1 }
+        while cut > 0 && cut < n && units[cut] >= 0xDC00 && units[cut] <= 0xDFFF { cut -= 1 }
     }
     let cursor: u64 = 0
-    for m in spans {
+    for m in ms {
+        if m.end <= m.start { continue }
         if cursor >= cut { break }
         if m.start > cursor {
             let b = std.num.min(m.start, cut)
@@ -924,6 +982,22 @@ fn draw_name(dc: u64, l: Look, font: u64, base: u32, hl: u32, name: str, marks: 
     if truncated {
         let at = x + measure_units(dc, font, units, cut)
         write(dc, font, base, "…", at, y, right + px(l, 4), y + h, SEGMENT)
+    }
+}
+
+/// Draw a name with highlighted byte ranges in another colour, in one font and without shifting.
+fn draw_name(dc: u64, l: Look, font: u64, base: u32, hl: u32, name: str, move marks: Vec<Mark>, x: i32, y: i32, h: i32, right: i32) needs { Win } {
+    let avail = right - x
+    if avail <= 0 || name.is_empty() { return }
+    if name.len() <= TEXT_UNITS {
+        let buf: [u16; 512] = [0; 512]
+        let n = encode_units(name, mut buf[0..512])
+        if n == 0 { return }
+        draw_name_with(dc, l, font, base, hl, name, move marks, x, y, h, right, buf[0..n])
+    } else {
+        let units = std.utf16.utf8_to_utf16(name)
+        if units.is_empty() { return }
+        draw_name_with(dc, l, font, base, hl, name, move marks, x, y, h, right, units.view_of())
     }
 }
 
@@ -1030,14 +1104,18 @@ fn heading_text(code: u8) -> str {
         2 => "Files",
         3 => "Folders",
         4 => "Web",
+        5 => "Suggestions",
         _ => "",
     }
 }
 
-fn paint_heading(dc: u64, l: Look, p: Placed, glass: Glass) needs { Win } {
+fn paint_heading(dc: u64, l: Look, theme: Theme, p: Placed, glass: Glass) needs { Win } {
     let top = px(l, p.heading_y)
-    let h = px(l, 17)
-    write(dc, l.main_heading, if glass != .Off { G_DIM } else { C_MAIN_HEADING }, heading_text(p.heading), px(l, 30), top, px(l, 690), top + h, LEFT)
+    let h = px(l, heading_text_height())
+    match theme {
+        .Main => write(dc, l.main_heading, if glass != .Off { G_DIM } else { C_MAIN_HEADING }, heading_text(p.heading), px(l, 30), top, px(l, 690), top + h, LEFT),
+        .Compact => write(dc, l.compact_label, if glass != .Off { G_DIM } else { C_ST_LABEL_COMPACT }, heading_text(p.heading), px(l, 32), top, px(l, 688), top + h, LEFT),
+    }
 }
 
 priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Placed, hit: Hit, selected: bool, glass: Glass) needs { Win } {
@@ -1067,7 +1145,7 @@ priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Pla
         if selected { c.main_hl_sel } else { c.main_hl }
     }
     let font = if selected { l.main_name_sel } else { l.main_name }
-    let marks: Vec<Mark> = if hit.kind == .Web { [] } else { highlights(u.query, hit.name) }
+    let marks: Vec<Mark> = hit_marks(u.query, hit)
     let text = if hit.kind == .App { "Application" } else { hit.detail }
     let colour = if glass != .Off {
         if selected { G_PATH_SEL } else { G_DIM }
@@ -1078,17 +1156,12 @@ priv fn paint_main_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Pla
     } else {
         C_MAIN_PATH
     }
-    if hit.kind == .Web {
-        let left = px(l, 60)
-        let right = px(l, 690)
-        let meta_w = std.num.min(text_width(dc, l.main_path, text), (right - left) * 3 / 5)
-        let meta_x = right - meta_w
-        draw_name(dc, l, font, base, hl, hit.name, marks, left, top, h, meta_x - px(l, 16))
-        write(dc, l.main_path, colour, text, meta_x, top, right, top + h, PATH_RIGHT)
-    } else {
-        draw_name(dc, l, font, base, hl, hit.name, marks, px(l, 60), top, h, px(l, 300))
-        write(dc, l.main_path, colour, text, px(l, 312), top, px(l, 690), top + h, PATH_LEFT)
-    }
+    let left = px(l, 60)
+    let right = px(l, 690)
+    let meta_w = std.num.min(text_width(dc, l.main_path, text), (right - left) * 3 / 5)
+    let meta_x = right - meta_w
+    draw_name(dc, l, font, base, hl, hit.name, move marks, left, top, h, meta_x - px(l, 16))
+    write(dc, l.main_path, colour, text, meta_x, top, right, top + h, PATH_RIGHT)
 }
 
 priv fn paint_compact_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: Placed, hit: Hit, selected: bool, glass: Glass) needs { Win } {
@@ -1111,8 +1184,8 @@ priv fn paint_compact_row(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, p: 
         if selected { c.compact_hl_sel } else { c.compact_hl }
     }
     let font = if selected { l.compact_name_sel } else { l.compact_name }
-    let marks: Vec<Mark> = if hit.kind == .Web { [] } else { highlights(u.query, hit.name) }
-    draw_name(dc, l, font, base, hl, hit.name, marks, left, top, h, meta_x - px(l, 16))
+    let marks: Vec<Mark> = hit_marks(u.query, hit)
+    draw_name(dc, l, font, base, hl, hit.name, move marks, left, top, h, meta_x - px(l, 16))
     let meta_col = if glass != .Off {
         if selected { G_PATH_SEL } else { G_PLACEHOLDER }
     } else if selected {
@@ -1150,30 +1223,25 @@ pub fn search_hints(dc: u64, l: Look, u: Ui) -> FooterHints needs { Win } {
     }
 }
 
-fn paint_main_footer(dc: u64, g: u64, l: Look, c: AccentColours, u: Ui, glass: Glass) needs { Win } {
-    let top = px(l, footer_top(.Main))
-    let h = px(l, footer_height(.Main))
-    let mid = top + h / 2
-    logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, C_LOGO_BAR, true)
+fn launcher_footer_chrome_at(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, top: i32, h: i32) -> i32 needs { Win } {
+    let c = accent_colours(u.accent)
     let hints = search_hints(dc, l, u)
-    if has_folder_hint(u) {
-        draw_main_hint(dc, g, l, "Ctrl+Enter", "Show in folder", hints.folder.x, top, h, glass)
+    if u.theme == .Main {
+        let mid = top + h / 2
+        logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, C_LOGO_BAR, true)
+        if has_folder_hint(u) {
+            draw_main_hint(dc, g, l, "Ctrl+Enter", "Show in folder", hints.folder.x, top, h, glass)
+        }
+        if has_enter(u) { draw_main_hint(dc, g, l, "Enter", enter_label(u), hints.open.x, top, h, glass) }
+        draw_main_hint(dc, g, l, "Ctrl+,", "Settings", hints.settings.x, top, h, glass)
+    } else {
+        if has_folder_hint(u) {
+            draw_compact_hint(dc, l, "Ctrl+Enter", "Show in folder", hints.folder.x, top, h, glass)
+        }
+        if has_enter(u) { draw_compact_hint(dc, l, "Enter", enter_label(u), hints.open.x, top, h, glass) }
+        draw_compact_hint(dc, l, "Ctrl+,", "Settings", hints.settings.x, top, h, glass)
     }
-    if has_enter(u) { draw_main_hint(dc, g, l, "Enter", enter_label(u), hints.open.x, top, h, glass) }
-    draw_main_hint(dc, g, l, "Ctrl+,", "Settings", hints.settings.x, top, h, glass)
-    write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 52), top, hints.status_right, top + h, LEFT)
-}
-
-fn paint_compact_footer(dc: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
-    let top = px(l, footer_top(.Compact))
-    let h = px(l, footer_height(.Compact))
-    let hints = search_hints(dc, l, u)
-    if has_folder_hint(u) {
-        draw_compact_hint(dc, l, "Ctrl+Enter", "Show in folder", hints.folder.x, top, h, glass)
-    }
-    if has_enter(u) { draw_compact_hint(dc, l, "Enter", enter_label(u), hints.open.x, top, h, glass) }
-    draw_compact_hint(dc, l, "Ctrl+,", "Settings", hints.settings.x, top, h, glass)
-    write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 32), top, hints.status_right, top + h, LEFT)
+    hints.status_right
 }
 
 fn prefix_str(s: str, cut: u64) -> str {
@@ -1345,13 +1413,16 @@ priv fn paint_other_row(dc: u64, g: u64, l: Look, ac: AccentColours, theme: Them
         let sy = top + px(l, 8)
         round_box(g, ac.base, sx, sy, sq, sq, px(l, 5))
         write(dc, l.opt_name, C_MAIN_BG, "=", sx, sy, sx + sq, sy + sq, CENTRE)
+        let left = px(l, 60)
+        let right = px(l, 690)
+        let meta_w = std.num.min(text_width(dc, l.main_path, other.label), (right - left) * 3 / 5)
+        let meta_x = right - meta_w
         let name_font = if selected { l.main_name_sel } else { l.main_name }
         let name_col = if glass != .Off { G_TEXT } else if selected { C_MAIN_NAME_SEL } else { C_MAIN_NAME }
-        let name_avail = px(l, 300) - px(l, 60)
-        let name = ellipsize(dc, name_font, other.text, name_avail)
-        write(dc, name_font, name_col, name, px(l, 60), top, px(l, 300), top + h, LEFT)
+        let name = ellipsize(dc, name_font, other.text, meta_x - px(l, 16) - left)
+        write(dc, name_font, name_col, name, left, top, meta_x - px(l, 16), top + h, LEFT)
         let detail_col = if glass != .Off { if selected { G_PATH_SEL } else { G_DIM } } else if selected { C_MAIN_PATH_SEL } else { C_MAIN_PATH }
-        write(dc, l.main_path, detail_col, other.label, px(l, 312), top, px(l, 690), top + h, PATH_LEFT)
+        write(dc, l.main_path, detail_col, other.label, meta_x, top, right, top + h, PATH_RIGHT)
     } else {
         if selected {
             let bw = px(l, 4)
@@ -1398,8 +1469,8 @@ fn paint_page(dc: u64, g: u64, l: Look, ac: AccentColours, u: Ui, theme: Theme, 
                 let hit = u.hits[index]
                 let selected = u.pick == .Hit(index)
                 let row = Placed { row: 0, y: p.y, h: p.h, heading_y: p.heading_y, heading_h: p.heading_h, heading }
+                if heading != 0 { paint_heading(dc, l, theme, row, glass) }
                 if theme == .Main {
-                    if heading != 0 { paint_heading(dc, l, row, glass) }
                     paint_main_row(dc, g, l, ac, u, row, hit, selected, glass)
                 } else {
                     paint_compact_row(dc, g, l, ac, u, row, hit, selected, glass)
@@ -1456,7 +1527,7 @@ fn paint_thumb_main(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours
         thumb_box(g, ox, oy, tw, th, 60, top + 14, hw, 7, hcol, 2)
         thumb_box(g, ox, oy, tw, th, 60 + hw, top + 14, nw, 7, ncol, 2)
         let pcol = if selected { C_MAIN_PATH_SEL } else if kinds[i] == 0 { C_MAIN_APP_PATH } else { C_MAIN_PATH }
-        thumb_box(g, ox, oy, tw, th, 312, top + 16, path_w[i], 5, pcol, 1)
+        thumb_box(g, ox, oy, tw, th, 690 - path_w[i], top + 16, path_w[i], 5, pcol, 1)
     }
     thumb_logo(g, ox, oy, tw, th, 30, 466, 14, c.base)
     thumb_box(g, ox, oy, tw, th, 52, 470, 70, 5, C_FOOTER, 1)
@@ -1623,21 +1694,30 @@ fn paint_settings_header(dc: u64, g: u64, l: Look, theme: Theme, c: AccentColour
     }
 }
 
-fn paint_settings_footer(dc: u64, g: u64, l: Look, u: Ui, glass: Glass) needs { Win } {
-    let theme = u.theme
+/// Static footer strip at `top` with height `h`, without the status text; returns status_right.
+fn paint_footer_chrome_at(dc: u64, g: u64, l: Look, u: Ui, glass: Glass, top: i32, h: i32) -> i32 needs { Win } {
     let c = accent_colours(u.accent)
-    if theme == .Main {
-        let top = px(l, 455)
-        let h = px(l, 36)
+    if u.theme == .Main {
         let mid = top + h / 2
         logo(g, px(l, 30).to_f32(), (mid - px(l, 7)).to_f32(), px(l, 14).to_f32(), c.base, C_LOGO_BAR, true)
-        let status_right = draw_main_hints(dc, g, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
-        write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 52), top, status_right, top + h, LEFT)
+        draw_main_hints(dc, g, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
     } else {
-        let top = px(l, 460)
-        let h = px(l, 34)
-        let status_right = draw_compact_hints(dc, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
-        write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 32), top, status_right, top + h, LEFT)
+        draw_compact_hints(dc, l, "Esc", "Back", true, "Enter", "Apply", top, h, glass)
+    }
+}
+
+/// Status boundary matching the fixed Esc/Back + Enter/Apply hint widths on the Settings screen.
+fn settings_status_right(dc: u64, l: Look, theme: Theme) -> i32 needs { Win } {
+    if theme == .Main {
+        let right = px(l, 690)
+        let w1 = main_hint_width(dc, l, "Esc", "Back")
+        let w2 = main_hint_width(dc, l, "Enter", "Apply")
+        right - w2 - px(l, 16) - w1 - px(l, 12)
+    } else {
+        let right = px(l, 688)
+        let w1 = compact_hint_width(dc, l, "Esc", "Back")
+        let w2 = compact_hint_width(dc, l, "Enter", "Apply")
+        right - w2 - px(l, 18) - w1 - px(l, 12)
     }
 }
 
@@ -1873,8 +1953,31 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
     let _ = Win.plus_smooth(g[0], 4)
     if u.settings {
         let c = accent_colours(u.accent)
-        paint_settings_header(dc, g[0], l, u.theme, c, glass)
         let vp = settings_viewport_px(u.theme, l.dpi)
+        let serial = glass_base_serial(u.glass_cache)
+        // Header strip: pure base plus header content, cached per theme/accent/glass/base.
+        // One extra row: the rounded search box's anti-aliased bottom edge touches y = vp.y.
+        let hh = vp.y + 3
+        let hk0 = theme_code(u.theme).to_u64() | (accent_index(u.accent) << 8) | (glass_index(glass) << 16)
+        let hk2 = l.dpi.to_u64() | (w.to_u64() << 32)
+        let hl = layer_acquire(u.glass_cache, 0, w, hh, hk0, serial, hk2, hh.to_u64(), 1, 0)
+        if hl.0 != 0 {
+            if !hl.1 {
+                let _ = Win.blit(hl.0, 0, 0, w, hh, dc, 0, 0, 0x00CC0020)
+                let _ = Win.back_mode(hl.0, 1)
+                let hg: [u64; 1] = [0]
+                let _ = Win.plus_from_dc(hl.0, mut hg)
+                if hg[0] != 0 {
+                    let _ = Win.plus_smooth(hg[0], 4)
+                    paint_settings_header(hl.0, hg[0], l, u.theme, c, glass)
+                    let _ = Win.plus_delete(hg[0])
+                }
+                layer_commit(u.glass_cache, 0, hk0, serial, hk2, hh.to_u64(), 1, 0)
+            }
+            let _ = Win.blit(dc, 0, 0, w, hh, hl.0, 0, 0, 0x00CC0020);
+        } else {
+            paint_settings_header(dc, g[0], l, u.theme, c, glass);
+        }
         let saved = Win.save_dc(dc)
         if saved != 0 { let _ = Win.intersect_clip(dc, vp.x, vp.y, vp.x + vp.w, vp.y + vp.h) }
         let _ = Win.plus_set_clip_rect(g[0], vp.x.to_f32(), vp.y.to_f32(), vp.w.to_f32(), vp.h.to_f32(), 0)
@@ -1883,10 +1986,63 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
         if saved != 0 { let _ = Win.restore_dc(dc, saved) }
         if glass == .Off { paint_settings_fades(g[0], l, u.theme, u.scroll) }
         paint_settings_scrollbar(g[0], l, u, c)
-        paint_settings_footer(dc, g[0], l, u, glass)
+        // Footer strip without status text, cached like the header; status is written live.
+        let ftop = px(l, footer_top(u.theme))
+        let fh = px(l, footer_height(u.theme))
+        let has_ent = has_enter(u)
+        let folder = has_folder_hint(u)
+        let copy_lbl = enter_is_copy(u)
+        let fk0 = theme_code(u.theme).to_u64() | (accent_index(u.accent) << 8) | (glass_index(glass) << 16) |
+            (if copy_lbl { 1u64 << 24 } else { 0u64 }) | (if has_ent { 1u64 << 25 } else { 0u64 }) |
+            (if folder { 1u64 << 26 } else { 0u64 })
+        let fk2 = l.dpi.to_u64() | (w.to_u64() << 32)
+        let fk3 = ftop.to_u64() | (fh.to_u64() << 32)
+        let fl = layer_acquire(u.glass_cache, 1, w, fh, fk0, serial, fk2, fk3, 1, 0)
+        let status_right = if fl.0 != 0 {
+            if !fl.1 {
+                // Render at the absolute frame position (gradient outlines depend on y), then
+                // keep that exact strip as the reusable cache layer.
+                let sr = paint_footer_chrome_at(dc, g[0], l, u, glass, ftop, fh)
+                let _ = Win.blit(fl.0, 0, 0, w, fh, dc, 0, ftop, 0x00CC0020)
+                layer_commit(u.glass_cache, 1, fk0, serial, fk2, fk3, 1, 0)
+                sr
+            } else {
+                let _ = Win.blit(dc, 0, ftop, w, fh, fl.0, 0, 0, 0x00CC0020)
+                settings_status_right(dc, l, u.theme)
+            }
+        } else {
+            paint_footer_chrome_at(dc, g[0], l, u, glass, ftop, fh)
+        };
+        if u.theme == .Main {
+            write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 52), ftop, status_right, ftop + fh, LEFT)
+        } else {
+            write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 32), ftop, status_right, ftop + fh, LEFT)
+        }
     } else {
         let c = accent_colours(u.accent)
-        if u.theme == .Main { paint_main_search(g[0], l, c, glass) } else { paint_compact_search(dc, g[0], l, glass) }
+        let serial = glass_base_serial(u.glass_cache)
+        // Search header strip (pure base plus search box/logo), cached across paints.
+        let hh = px(l, settings_viewport_top(.Main)) + 3
+        let hk0 = theme_code(u.theme).to_u64() | (accent_index(u.accent) << 8) | (glass_index(glass) << 16)
+        let hk2 = l.dpi.to_u64() | (w.to_u64() << 32)
+        let hl = layer_acquire(u.glass_cache, 0, w, hh, hk0, serial, hk2, hh.to_u64(), 2, 0)
+        if hl.0 != 0 {
+            if !hl.1 {
+                let _ = Win.blit(hl.0, 0, 0, w, hh, dc, 0, 0, 0x00CC0020)
+                let _ = Win.back_mode(hl.0, 1)
+                let hg: [u64; 1] = [0]
+                let _ = Win.plus_from_dc(hl.0, mut hg)
+                if hg[0] != 0 {
+                    let _ = Win.plus_smooth(hg[0], 4)
+                    if u.theme == .Main { paint_main_search(hg[0], l, c, glass) } else { paint_compact_search(hl.0, hg[0], l, glass) }
+                    let _ = Win.plus_delete(hg[0])
+                }
+                layer_commit(u.glass_cache, 0, hk0, serial, hk2, hh.to_u64(), 2, 0)
+            }
+            let _ = Win.blit(dc, 0, 0, w, hh, hl.0, 0, 0, 0x00CC0020);
+        } else {
+            if u.theme == .Main { paint_main_search(g[0], l, c, glass) } else { paint_compact_search(dc, g[0], l, glass) };
+        }
         if u.card is .Some(_) {
             paint_page(dc, g[0], l, c, u, u.theme, glass)
         } else {
@@ -1897,8 +2053,8 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
                 let idx = arr.order[p.row]
                 let hit = u.hits[idx]
                 let selected = idx == sel
+                if p.heading != 0 { paint_heading(dc, l, u.theme, p, glass) }
                 if u.theme == .Main {
-                    if p.heading != 0 { paint_heading(dc, l, p, glass) }
                     paint_main_row(dc, g[0], l, c, u, p, hit, selected, glass)
                 } else {
                     paint_compact_row(dc, g[0], l, c, u, p, hit, selected, glass)
@@ -1912,7 +2068,36 @@ pub fn paint_content(dc: u64, u: Ui, glass: Glass) needs { Win } {
                 write(dc, font, if glass != .Off { G_DIM } else { C_EMPTY }, empty, 0, top, w, bottom, CENTRE)
             }
         }
-        if u.theme == .Main { paint_main_footer(dc, g[0], l, c, u, glass) } else { paint_compact_footer(dc, l, u, glass) }
+        // Footer strip without status text, cached like the header; status is written live.
+        let ftop = px(l, footer_top(u.theme))
+        let fh = px(l, footer_height(u.theme))
+        let has_ent = has_enter(u)
+        let folder = has_folder_hint(u)
+        let copy_lbl = enter_is_copy(u)
+        let fk0 = theme_code(u.theme).to_u64() | (accent_index(u.accent) << 8) | (glass_index(glass) << 16) |
+            (if copy_lbl { 1u64 << 24 } else { 0u64 }) | (if has_ent { 1u64 << 25 } else { 0u64 }) |
+            (if folder { 1u64 << 26 } else { 0u64 })
+        let fk2 = l.dpi.to_u64() | (w.to_u64() << 32)
+        let fk3 = ftop.to_u64() | (fh.to_u64() << 32)
+        let fl = layer_acquire(u.glass_cache, 1, w, fh, fk0, serial, fk2, fk3, 2, 0)
+        let status_right = if fl.0 != 0 {
+            if !fl.1 {
+                let sr = launcher_footer_chrome_at(dc, g[0], l, u, glass, ftop, fh)
+                let _ = Win.blit(fl.0, 0, 0, w, fh, dc, 0, ftop, 0x00CC0020)
+                layer_commit(u.glass_cache, 1, fk0, serial, fk2, fk3, 2, 0)
+                sr
+            } else {
+                let _ = Win.blit(dc, 0, ftop, w, fh, fl.0, 0, 0, 0x00CC0020)
+                search_hints(dc, l, u).status_right
+            }
+        } else {
+            launcher_footer_chrome_at(dc, g[0], l, u, glass, ftop, fh)
+        };
+        if u.theme == .Main {
+            write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 52), ftop, status_right, ftop + fh, LEFT)
+        } else {
+            write(dc, l.small, if glass != .Off { G_DIM } else { C_FOOTER }, u.status, px(l, 32), ftop, status_right, ftop + fh, LEFT)
+        }
     }
     let _ = Win.plus_delete(g[0])
 }

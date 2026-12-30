@@ -1,12 +1,44 @@
 #pragma clang diagnostic ignored "-Wc23-extensions"
+#include <stdlib.h>
 
-// Bundled Cascadia Mono Regular (SIL OFL 1.1), kept in the executable's read-only data.
-static const unsigned char aorta_font_bytes[] = {
-#embed "CascadiaMono-Regular.ttf"
+// Bundled Cascadia Mono Regular (SIL OFL 1.1), compressed with Windows XPRESS_HUFF.
+// The 233,104-byte TTF is expanded at startup, passed to AddFontMemResourceEx (which copies
+// it), and freed immediately; the decompression workspace is freed before returning.
+static const unsigned char aorta_font_packed[] = {
+#embed "CascadiaMono-Regular.ttf.xh"
 };
+#define AORTA_FONT_SIZE 233104u
 
-const void *aorta_font_data(void) { return aorta_font_bytes; }
-unsigned int aorta_font_size(void) { return (unsigned int)sizeof(aorta_font_bytes); }
+__declspec(dllimport) void *__stdcall GetModuleHandleW(const wchar_t *name);
+__declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
+
+typedef long AortaNtStatus;
+typedef AortaNtStatus (__stdcall *AortaGetCompressionWorkSpaceSize)(unsigned short, unsigned long *, unsigned long *);
+typedef AortaNtStatus (__stdcall *AortaDecompressBufferEx)(unsigned short, unsigned char *, unsigned long,
+    const unsigned char *, unsigned long, unsigned long *, void *);
+
+const void *aorta_font_data(void) {
+    void *ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) { return 0; }
+    AortaGetCompressionWorkSpaceSize get_workspace = (AortaGetCompressionWorkSpaceSize)(void *)GetProcAddress(ntdll, "RtlGetCompressionWorkSpaceSize");
+    AortaDecompressBufferEx decompress = (AortaDecompressBufferEx)(void *)GetProcAddress(ntdll, "RtlDecompressBufferEx");
+    if (!get_workspace || !decompress) { return 0; }
+    unsigned long workspace_size = 0;
+    unsigned long fragment_size = 0;
+    if (get_workspace(4, &workspace_size, &fragment_size) != 0) { return 0; }
+    unsigned char *out = (unsigned char *)malloc(AORTA_FONT_SIZE);
+    if (!out) { return 0; }
+    void *workspace = malloc(workspace_size);
+    if (!workspace) { free(out); return 0; }
+    unsigned long final_size = 0;
+    long status = decompress(4, out, AORTA_FONT_SIZE, (unsigned char *)aorta_font_packed,
+        (unsigned long)sizeof(aorta_font_packed), &final_size, workspace);
+    free(workspace);
+    if (status != 0 || final_size != AORTA_FONT_SIZE) { free(out); return 0; }
+    return out;
+}
+void aorta_font_free(void *data) { free(data); }
+unsigned int aorta_font_size(void) { return AORTA_FONT_SIZE; }
 
 // The font licence, written beside the installed executable.
 static const unsigned char aorta_ofl_bytes[] = {

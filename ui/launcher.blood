@@ -1,6 +1,9 @@
 /// The state of the launcher and what each message does to it.
 namespace aorta
 
+/// An icon request waiting for its worker reply; replies arrive in request order.
+struct IconWait { target: str, size: u32, epoch: u64 }
+
 pub struct Ui {
     window: u64
     edit: u64
@@ -18,6 +21,7 @@ pub struct Ui {
     rates_loading: bool
     rates_retry_at: u64
     locale: Locale
+    tz_cache: TzCache = TzCache {}
     query: str
     theme: Theme
     saved_theme: Theme
@@ -32,19 +36,23 @@ pub struct Ui {
     saved_shortcut: Shortcut
     /// True while the Shortcut box waits for keys.
     recording: bool
-    /// Raw pointer to the boxed GlassCache, or zero in timing runs.
+    /// Raw pointer to the boxed GlassCache, or zero when no cache is attached.
     glass_cache: u64
     /// Zero marks an icon that was asked for or does not exist.
     icons: Map<str, u64>
+    /// Targets in least-to-most recently shown order, bounding cached bitmaps.
+    icon_order: Vec<str> = []
     ready: bool
     status: str
     idle_status: str
     indexed_at: u64
     /// When the installed app list was last refreshed, in seconds.
     apps_at: u64 = 0
+    /// The saved app list could not be read at startup, so the first open must rescan.
+    apps_unreadable: bool = false
     /// A background index refresh should start once the first frame is painted.
     index_pending: bool
-    /// Counts background app lists that arrived, for `--time`.
+    /// Counts background app lists that arrived (read by the performance harness).
     app_news: u64
     /// Current caret timer interval in ms, or zero when stopped.
     caret_timer: u32
@@ -74,18 +82,41 @@ pub struct Ui {
     exe_path: str
     /// The main thread's COM apartment was initialized (lazily, before the first shell open).
     com: bool = false
+    /// Open timestamps within the rolling seven-day suggestion window.
+    recent: Vec<Open> = []
+    /// Resolved empty-query suggestions and when their window may next change.
+    suggestions: Suggestions = Suggestions { hits: [], stale_at: 0 }
+    suggestions_valid: bool = false
+    /// Named locations resolved on the background thread; empty until they arrive.
+    locations: Vec<Location> = []
+    /// Whether the background location job was queued.
+    locations_asked: bool = false
+    /// Active phrase rows and localized names, loaded on the background thread.
+    lexicon: Lexicon = Lexicon {}
+    /// Language key the background lexicon was last requested for.
+    loaded_lang_key: str = ""
+    /// The last query whose typed path was probed and its cached rows.
+    typed_paths: TypedPathCache = TypedPathCache { query: "", results: TypedPathResults { exact: .None, siblings: [] } }
+    /// True when the initial read failed transiently; retry before the next save.
+    usage_unreadable: bool = false
+    recent_unreadable: bool = false
+    settings_unreadable: bool = false
+    /// Incremented by drop_icons so replies to earlier icon requests are discarded.
+    icon_epoch: u64 = 0
+    icon_waits: Vec<IconWait> = []
 }
 
 /// Look for new apps and files when the window opens and the index is older than this.
 const INDEX_AGE: u64 = 300
-const MAX_ICONS: u64 = 400
+const MAX_ICONS: u64 = 64
 const SHOW_NORMAL: i32 = 1
 const SCROLL_TIMER: u64 = 2
 const SCROLL_TICK_MS: u32 = 16
 
 fn query_of(edit: u64) -> str needs { Win } {
-    let text: [u16; 512] = [0; 512]
-    let _ = Win.read_text(edit, 0x0D, 512, mut text)
+    // One more unit than QUERY_LIMIT for the terminating zero WM_GETTEXT adds.
+    let text: [u16; 513] = [0; 513]
+    let _ = Win.read_text(edit, 0x0D, 513, mut text)
     narrow(text)
 }
 
@@ -670,6 +701,74 @@ fn set_theme(mut u: Ui, theme: Theme) needs { Win, std.tasks.Tasks } {
     redraw(u)
 }
 
+/// Resolve suggestions only when apps, files, usage or their seven-day window changed.
+fn ensure_suggestions(mut u: Ui, now: u64) {
+    if !u.suggestions_valid || now > u.suggestions.stale_at {
+        let kept_recent = prune_recent(u.recent, now)
+        u.recent = kept_recent
+        u.suggestions = resolve_suggestions(u.apps, u.files, u.locations, u.usage, u.recent, now)
+        u.suggestions_valid = true
+    }
+}
+
+/// Probe a typed path once per query change; the rest of a refresh stays on the UI thread.
+fn typed_for_query(mut u: Ui, q: str) -> TypedPathResults needs { Win } {
+    u.typed_paths.get(q.clone(), { text => typed_path_results(text) })
+}
+
+/// Record an open in both lifetime usage and recent history, then refresh suggestions next time.
+fn note_open(mut u: Ui, target: str, now: u64) {
+    note_use(mut u.usage, target, now)
+    note_recent(mut u.recent, target, now)
+    let kept_recent = prune_recent(u.recent, now)
+    u.recent = kept_recent
+    u.suggestions_valid = false
+}
+
+/// Retry usage.tsv after an initial read failure and fold the opens made since into it.
+/// False means the file is still unreadable and must not be overwritten.
+fn retry_usage(mut u: Ui) -> bool needs { std.sys.Fs } {
+    if !u.usage_unreadable { return true }
+    let (disk, state) = load_usage_state(u.folder)
+    if state == .Unreadable { return false }
+    merge_usage_session(mut u.usage, disk)
+    u.usage_unreadable = false
+    u.suggestions_valid = false
+    true
+}
+
+/// Retry recent.tsv after an initial read failure and put the opens read from disk ahead of
+/// the ones made since. False means the file is still unreadable and must not be overwritten.
+fn retry_recent(mut u: Ui, now: u64) -> bool needs { std.sys.Fs } {
+    if !u.recent_unreadable { return true }
+    let (disk, state) = load_recent_state(u.folder, u.usage, now)
+    if state == .Unreadable { return false }
+    u.recent = merge_recent_session(u.recent, disk, now)
+    u.recent_unreadable = false
+    u.suggestions_valid = false
+    true
+}
+
+/// Record an open and persist usage and recent history. A failed initial read is retried
+/// before saving so the new entry merges into the file; an unreadable file is never overwritten.
+fn record_open(mut u: Ui, target: str, now: u64) needs { std.sys.Fs } {
+    note_open(mut u, target, now)
+    if retry_usage(mut u) {
+        try { save_usage(u.folder, u.usage)? } catch { std.sys.IoError { .. } => {
+            u.idle_status = "Could not save usage to ${u.folder}"
+        } }
+    } else {
+        u.idle_status = "Could not save usage to ${u.folder}"
+    }
+    if retry_recent(mut u, now) {
+        try { save_recent(u.folder, u.recent, now)? } catch { std.sys.IoError { .. } => {
+            u.idle_status = "Could not save usage to ${u.folder}"
+        } }
+    } else {
+        u.idle_status = "Could not save usage to ${u.folder}"
+    }
+}
+
 /// Search again. `keep` leaves the selection where it is, for results that change on their own.
 fn refresh(mut u: Ui, keep: bool, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs } {
     let now = now_seconds()
@@ -680,15 +779,23 @@ fn refresh(mut u: Ui, keep: bool, rates_jobs: std.sync.Channel<RateJob>) needs {
         _ => "",
     }
     let q = query_of(u.edit)
-    let card = build_card(q, u.rates, u.locale, now)
+    let tz_cache = std.mem.take(mut u.tz_cache)
+    let card = build_card_tz_lang(q, u.rates, u.locale, now, u.lexicon, { id, utc => tz_offset(mut tz_cache, id, utc) })
     if rates_state_money(card) && !u.rates_loaded {
         u.rates_loaded = true
         if load_rates(u.folder, now) is .Some(r) {
             u.rates = .Ready { rates: r }
-            card = build_card(q, u.rates, u.locale, now)
+            card = build_card_tz_lang(q, u.rates, u.locale, now, u.lexicon, { id, utc => tz_offset(mut tz_cache, id, utc) })
         }
     }
-    let hits = search(q, u.apps, u.files, u.usage, now)
+    u.tz_cache = tz_cache
+    let hits = if fold(q).is_empty() {
+        ensure_suggestions(mut u, now)
+        search_empty(u.apps, u.usage, u.suggestions, now)
+    } else {
+        let typed = typed_for_query(mut u, q)
+        search_with_path(q, u.apps, u.files, u.locations, typed, u.usage, u.recent, now)
+    }
     if web_hit(q) is .Some(web) { hits.push(web) }
     let arr = arrange(hits, u.theme)
     let new_cl = layout_of_card(card)
@@ -758,9 +865,30 @@ fn ask_files(mut u: Ui, jobs: std.sync.Channel<Job>) needs { Win } {
     let _ = jobs.send(.Files)
 }
 
+fn ask_locations(mut u: Ui, jobs: std.sync.Channel<Job>) {
+    if u.locations_asked { return }
+    u.locations_asked = true
+    let _ = jobs.send(.Locations)
+}
+
+fn ask_lexicon(mut u: Ui, jobs: std.sync.Channel<Job>) {
+    if !u.loaded_lang_key.is_empty() && u.loaded_lang_key == u.locale.lang_key { return }
+    u.loaded_lang_key = u.locale.lang_key.clone()
+    let _ = jobs.send(.Lexicon)
+}
+
+fn ask_zones(mut u: Ui, jobs: std.sync.Channel<Job>) {
+    if u.tz_cache.loaded { return }
+    let _ = jobs.send(.Zones)
+}
+
 fn ask_apps(mut u: Ui, jobs: std.sync.Channel<Job>) needs { Win } {
     u.apps_at = now_seconds()
-    let _ = jobs.send(.Apps)
+    if u.apps.is_empty() || u.apps_unreadable {
+        let _ = jobs.send(.AppsFull)
+    } else {
+        let _ = jobs.send(.Apps)
+    }
 }
 
 fn ensure_look(mut u: Ui) needs { Win, std.tasks.Tasks } {
@@ -784,6 +912,11 @@ fn ensure_look(mut u: Ui) needs { Win, std.tasks.Tasks } {
 }
 
 fn open_launcher(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs, std.tasks.Tasks } {
+    // A hidden start leaves the fonts cold; warm them now while capture/base work runs.
+    let _ = Win.text_warm_arm()
+    warm_text(u.look)
+    u.locale = refresh_user_locale(u.locale)
+    if !u.loaded_lang_key.is_empty() && u.loaded_lang_key != u.locale.lang_key { ask_lexicon(mut u, jobs) }
     ensure_look(mut u)
     if u.settings {
         reset_scroll_state(mut u)
@@ -794,6 +927,7 @@ fn open_launcher(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Ch
     }
     let _ = Win.show(u.edit, 5)
     clear_edit(u.edit)
+    edit_history_reset(u.edit)
     let animated = prepare_caret(mut u)
     u.status = u.idle_status.clone()
     refresh(mut u, false, rates_jobs)
@@ -855,6 +989,30 @@ fn close_launcher(mut u: Ui) needs { Win } {
 fn drop_icons(mut u: Ui) needs { Win } {
     for b in u.icons.values_view() { if b != 0 { let _ = Win.delete_object(b) } }
     u.icons.clear()
+    u.icon_order.clear()
+    u.icon_epoch += 1
+}
+
+/// Mark an icon as most recently shown and evict the least recently shown bitmaps beyond cap.
+fn icon_touch(mut u: Ui, target: str) needs { Win } {
+    for i in 0..u.icon_order.len() {
+        if u.icon_order[i] == target {
+            let _ = u.icon_order.try_remove(i)
+            break
+        }
+    }
+    u.icon_order.push(target.clone())
+    while u.icon_order.len() > MAX_ICONS {
+        match u.icon_order.try_remove(0) {
+            .Some(key) => {
+                if u.icons.lookup_str(key) is .Some(bitmap) {
+                    if bitmap != 0 { let _ = Win.delete_object(bitmap) }
+                    let _ = u.icons.remove(key.clone())
+                }
+            }
+            .None => break,
+        }
+    }
 }
 
 fn choose_pick(mut u: Ui, entry: Entry) needs { Win } {
@@ -981,7 +1139,7 @@ fn act_hit(mut u: Ui, idx: u64, reveal: bool) needs { Win, Com, std.sys.Fs } {
     // Hidden first: what opens has to get the focus.
     close_launcher(mut u)
     let result = if reveal {
-        Win.execute(0, wide("open"), wide("explorer.exe"), wide("/select,\"$target\""), 0, SHOW_NORMAL)
+        Win.execute(0, wide("open"), wide("explorer.exe"), wide(reveal_arguments(target)), 0, SHOW_NORMAL)
     } else {
         Win.execute(0, wide("open"), wide(target), wide(""), 0, SHOW_NORMAL)
     }
@@ -994,25 +1152,28 @@ fn act_hit(mut u: Ui, idx: u64, reveal: bool) needs { Win, Com, std.sys.Fs } {
         return
     }
     if hit.kind != .Web {
-        note_use(mut u.usage, target, now_seconds())
-        // Losing the ranking is not worth interrupting the user, but it should not be silent.
-        try { save_usage(u.folder, u.usage)? } catch { std.sys.IoError { .. } => { u.idle_status = "Could not save usage to ${u.folder}" } }
+        record_open(mut u, target, now_seconds())
     }
 }
 
 /// Edit controls type a box for Ctrl+Backspace, so the word is removed here.
 fn delete_word(edit: u64) needs { Win } {
+    let before = edit_history_pause(edit)
     let range = Win.send(edit, 0xB0, 0, 0)
-    let start = (range & 0xFFFF).to_u64()
-    let end = ((range >> 16) & 0xFFFF).to_u64()
-    if start == end {
-        let text: [u16; 512] = [0; 512]
-        let _ = Win.read_text(edit, 0x0D, 512, mut text)
+    let len = Win.send(edit, 0x0E, 0, 0).to_u64()
+    let start = std.num.min((range & 0xFFFF).to_u64(), len)
+    let end = std.num.min(((range >> 16) & 0xFFFF).to_u64(), len)
+    if start == end && start > 0 {
+        let buf: Vec<u16> = Vec.filled<u16>(len + 1, 0)
+        let slice = buf.items.slice_mut(0, len + 1)
+        let _ = Win.read_text(edit, 0x0D, len + 1, mut slice)
+        let text = buf.view_of()
         while start > 0 && text[start - 1] == 32 { start -= 1 }
         while start > 0 && text[start - 1] != 32 { start -= 1 }
     }
     let _ = Win.send(edit, 0xB1, start, end.to_i64())
-    let _ = Win.send_text(edit, 0xC2, 1, wide(""))
+    let _ = Win.send_text(edit, 0xC2, 0, wide(""))
+    edit_history_finish(edit, move before, .Single)
 }
 
 /// Apply and save all settings, or revert them and leave the settings view.
@@ -1020,6 +1181,24 @@ fn leave_settings(mut u: Ui, apply: bool) needs { Win, std.sys.Fs, std.tasks.Tas
     clear_scroll_drag(mut u, true)
     if apply {
         end_recording(mut u)
+        if u.settings_unreadable {
+            let (disk, state) = load_settings_state(u.folder)
+            if state == .Unreadable {
+                let msg = "Could not save settings to ${u.folder}"
+                u.status = msg.clone()
+                u.idle_status = msg
+                redraw(u)
+                return
+            }
+            u.settings_unreadable = false
+            if state == .Loaded {
+                // Keep every saved field the user did not change in this dialog.
+                if u.shortcut == u.saved_shortcut { u.shortcut = disk.shortcut }
+                if u.theme == u.saved_theme { set_theme(mut u, disk.theme) }
+                if u.accent == u.saved_accent { set_accent(mut u, disk.accent) }
+                if u.glass == u.saved_glass { set_glass(mut u, disk.glass) }
+            }
+        }
         let changed = false
         let claimed_new: Shortcut = u.shortcut
         if u.shortcut != u.saved_shortcut {
@@ -1148,9 +1327,35 @@ fn select_all_ends(len: u64) -> Option<i64> {
     if len == 0 { .None } else { .Some(-1) }
 }
 
+/// Fill the selected folder/file row's path into the search box and refresh once.
+fn complete_tab(mut u: Ui, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs } {
+    let idx: Option<u64> = match u.pick {
+        .Hit(i) => if i < u.hits.len() { .Some(i) } else { .None },
+        _ => .None,
+    }
+    if idx is .Some(i) {
+        let q = query_of(u.edit)
+        if tab_completion(q.clone(), u.hits[i]) is .Some(text) {
+            if text != q {
+                replace_edit_text(u.edit, text)
+                refresh(mut u, false, rates_jobs)
+            }
+        }
+    }
+}
+
 /// Keys the launcher takes before the edit control sees them.
 fn on_key(mut u: Ui, key: u64, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) -> bool needs { Win, Com, std.sys.Fs, std.tasks.Tasks } {
     let ctrl = Win.key_state(0x11) < 0
+    if key == 0x09 {
+        // Alt+Tab belongs to Windows. Shift+Tab and Ctrl+Tab are not completion and are
+        // swallowed so the edit never beeps, types a tab or loses focus.
+        if Win.key_state(0x12) < 0 { return false }
+        if ctrl || Win.key_state(0x10) < 0 { return true }
+        if u.settings || edit_composing(u.edit) { return true }
+        complete_tab(mut u, rates_jobs)
+        return true
+    }
     if ctrl && key == 0xBC {
         open_settings(mut u, jobs, rates_jobs)
         return true
@@ -1160,6 +1365,19 @@ fn on_key(mut u: Ui, key: u64, jobs: std.sync.Channel<Job>, rates_jobs: std.sync
     if ctrl && Win.key_state(0x12) >= 0 && key == 0x41 {
         let len = Win.send(u.edit, 0x0E, 0, 0).to_u64()
         if select_all_ends(len) is .Some(end) { let _ = Win.send(u.edit, 0xB1, 0, end) }
+        return true
+    }
+    // Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z walk the launcher's edit history; the edit never sees
+    // them so it neither beeps nor types control characters. Alt is excluded so AltGr+Z/Y
+    // still types its characters on layouts that use them.
+    if history_shortcut(key.to_u32(), ctrl, Win.key_state(0x12) < 0, Win.key_state(0x10) < 0) is .Some(redo) {
+        if !u.settings && !edit_composing(u.edit) {
+            if redo {
+                let _ = edit_history_redo(u.edit)
+            } else {
+                let _ = edit_history_undo(u.edit)
+            }
+        }
         return true
     }
     match key {
@@ -1225,25 +1443,66 @@ fn on_key(mut u: Ui, key: u64, jobs: std.sync.Channel<Job>, rates_jobs: std.sync
     true
 }
 
+/// Remove the oldest wait for this target and size, reporting whether its reply is still wanted.
+fn take_icon_wait(mut u: Ui, target: str, size: u32) -> bool {
+    for i in 0..u.icon_waits.len() {
+        if u.icon_waits[i].target == target && u.icon_waits[i].size == size {
+            let wanted = u.icon_waits[i].epoch == u.icon_epoch
+            let _ = u.icon_waits.try_remove(i)
+            return wanted
+        }
+    }
+    true
+}
+
 fn read_news(mut u: Ui, news: std.sync.Channel<News>, rates_jobs: std.sync.Channel<RateJob>) needs { Win, std.sys.Fs } {
     let searched = false
+    let current_icon_size = icon_size(u.look).to_u32()
     while true {
         match news.try_recv() {
             .Ok(what) => match move what {
                 .Apps { apps } => {
                     u.app_news += 1
+                    u.apps_unreadable = false
                     if !apps.is_empty() || u.apps.is_empty() {
                         u.apps = move apps
+                        u.suggestions_valid = false
                         searched = true
                     }
                 }
-                .Files { files } => { u.files = move files; u.ready = true; searched = true }
+                .Files { files } => { u.files = move files; u.ready = true; u.suggestions_valid = false; searched = true }
+                .Locations { locations } => { u.locations = move locations; u.suggestions_valid = false; searched = true }
+                .Lexicon { lexicon } => { u.lexicon = move lexicon; searched = true }
+                .Zones { cache } => {
+                    if !u.tz_cache.loaded { u.tz_cache = move cache }
+                }
                 .Icon { target, bitmap, size } => {
-                    if size == icon_size(u.look).to_u32() {
-                        let _ = u.icons.insert(move target, bitmap)
-                        redraw(u)
+                    let wanted = take_icon_wait(mut u, target, size)
+                    if wanted && size == current_icon_size {
+                        if bitmap != 0 {
+                            let key = target.clone()
+                            let old: u64 = u.icons.lookup_str(target) ?? 0
+                            if old != 0 { let _ = Win.delete_object(old) }
+                            let _ = u.icons.insert(move target, bitmap)
+                            icon_touch(mut u, key)
+                            redraw(u)
+                        }
                     } else if bitmap != 0 {
                         let _ = Win.delete_object(bitmap)
+                    }
+                }
+                .IconFresh { target, bitmap, size, epoch } => {
+                    if bitmap != 0 {
+                        if epoch != u.icon_epoch || size != current_icon_size || !u.icons.contains(target) {
+                            let _ = Win.delete_object(bitmap)
+                        } else {
+                            let key = target.clone()
+                            let old: u64 = u.icons.lookup_str(target) ?? 0
+                            if old != 0 { let _ = Win.delete_object(old) }
+                            let _ = u.icons.insert(move target, bitmap)
+                            icon_touch(mut u, key)
+                            redraw(u)
+                        }
                     }
                 }
                 .Rates { rates } => {
@@ -1270,7 +1529,7 @@ fn read_news(mut u: Ui, news: std.sync.Channel<News>, rates_jobs: std.sync.Chann
     if searched { refresh(mut u, true, rates_jobs) }
 }
 
-fn ask_icons(mut u: Ui, icons: std.sync.Channel<IconJob>) {
+fn ask_icons(mut u: Ui, icons: std.sync.Channel<IconJob>) needs { Win } {
     if u.settings || u.theme != .Main { return }
     let size = icon_size(u.look).to_u32()
     let arr = arrange(u.hits, u.theme)
@@ -1282,9 +1541,11 @@ fn ask_icons(mut u: Ui, icons: std.sync.Channel<IconJob>) {
                 .Hit { index, heading } => {
                     if u.hits[index].kind == .Web { continue }
                     let target = u.hits[index].target.clone()
-                    if u.icons.contains(target) { continue }
+                    if u.icons.contains(target) { icon_touch(mut u, target.clone()); continue }
                     u.icons.insert(target.clone(), 0)
-                    let _ = icons.send(IconJob { target: move target, size })
+                    u.icon_waits.push(IconWait { target: target.clone(), size: size, epoch: u.icon_epoch })
+                    icon_touch(mut u, target.clone())
+                    let _ = icons.send(IconJob { target: move target, size: size, folder: u.folder.clone(), epoch: u.icon_epoch })
                 }
                 _ => {}
             }
@@ -1296,9 +1557,11 @@ fn ask_icons(mut u: Ui, icons: std.sync.Channel<IconJob>) {
         let hit = u.hits[arr.order[p.row]]
         if hit.kind == .Web { continue }
         let target = hit.target.clone()
-        if u.icons.contains(target) { continue }
+        if u.icons.contains(target) { icon_touch(mut u, target.clone()); continue }
         u.icons.insert(target.clone(), 0)
-        let _ = icons.send(IconJob { target: move target, size })
+        u.icon_waits.push(IconWait { target: target.clone(), size: size, epoch: u.icon_epoch })
+        icon_touch(mut u, target.clone())
+        let _ = icons.send(IconJob { target: move target, size: size, folder: u.folder.clone(), epoch: u.icon_epoch })
     }
 }
 
@@ -1338,14 +1601,9 @@ fn click_search(mut u: Ui, mx: i32, my: i32, jobs: std.sync.Channel<Job>, rates_
         }
         return
     }
-    let placed = layout(u.theme, arr.head, u.top)
-    for p in placed {
-        let top = px(u.look, p.y)
-        if my >= top && my < top + px(u.look, p.h) {
-            u.pick = .Hit(arr.order[p.row])
-            act(mut u, false)
-            return
-        }
+    if row_at(u.theme, arr.head, u.top, u.look.dpi, my) is .Some(row) {
+        u.pick = .Hit(arr.order[row])
+        act(mut u, false)
     }
 }
 
@@ -1408,6 +1666,54 @@ fn click_settings(mut u: Ui, x: i32, y: i32) needs { Win, std.sys.Fs, std.tasks.
     }
 }
 
+/// Act on the notification menu's choice; false ends the program.
+fn on_tray_choice(mut u: Ui, choice: i32, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>) -> bool needs { Win, Com, std.sys.Fs, std.tasks.Tasks } {
+    match choice {
+        MENU_OPEN => open_launcher(mut u, jobs, rates_jobs),
+        MENU_SETTINGS => open_settings(mut u, jobs, rates_jobs),
+        MENU_REINDEX => ask_index(mut u, jobs),
+        MENU_QUIT => { close_launcher(mut u); return false }
+        _ => {}
+    }
+    true
+}
+
+/// Handle notices the window procedure recorded while a menu's own message loop dispatched
+/// them here. False ends the program.
+fn catch_up(mut u: Ui, jobs: std.sync.Channel<Job>, rates_jobs: std.sync.Channel<RateJob>, news: std.sync.Channel<News>) -> bool needs { Win, Com, std.sys.Fs, std.tasks.Tasks } {
+    while true {
+        let pending = take_pending(u.window)
+        if pending == 0 { break }
+        if (pending & PENDING_QUIT) != 0 {
+            close_launcher(mut u)
+            return false
+        }
+        if (pending & PENDING_NEWS) != 0 { read_news(mut u, news, rates_jobs) }
+        if (pending & PENDING_CHANGED) != 0 {
+            if query_of(u.edit) != u.query { refresh(mut u, false, rates_jobs) }
+        }
+        if (pending & (PENDING_DEACTIVATED | PENDING_HIDE)) != 0 { close_launcher(mut u) }
+        if (pending & PENDING_CARET) != 0 { sync_caret_timer(mut u) }
+        if (pending & PENDING_CAPTURE_LOST) != 0 {
+            if u.settings { settings_capture_lost(mut u) }
+        }
+        if (pending & PENDING_SHOW) != 0 { open_launcher(mut u, jobs, rates_jobs) }
+        if (pending & PENDING_TASKBAR) != 0 { tray(u.window, 0, u.idle_status) }
+        if (pending & (PENDING_TRAY_OPEN | PENDING_TRAY_MENU)) != 0 {
+            if (pending & PENDING_TRAY_OPEN) != 0 { open_launcher(mut u, jobs, rates_jobs) }
+            if (pending & PENDING_TRAY_MENU) != 0 {
+                if !on_tray_choice(mut u, tray_menu(u.window), jobs, rates_jobs) { return false }
+            }
+        }
+        if (pending & PENDING_HOTKEY) != 0 {
+            if Win.is_visible(u.window) != 0 { close_launcher(mut u) } else { open_launcher(mut u, jobs, rates_jobs) }
+        }
+        if (pending & PENDING_TIMER_CARET) != 0 { tick_caret(mut u) }
+        if (pending & PENDING_TIMER_SCROLL) != 0 { tick_scroll(mut u) }
+    }
+    true
+}
+
 /// Handle one message. False ends the program.
 fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.Channel<IconJob>, rates_jobs: std.sync.Channel<RateJob>, news: std.sync.Channel<News>) -> bool needs { Win, Com, std.sys.Fs, std.tasks.Tasks } {
     let what = m[1].to_u32()
@@ -1426,7 +1732,7 @@ fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.
     match what {
         0x312 => if visible { close_launcher(mut u) } else { open_launcher(mut u, jobs, rates_jobs) }
         APP_SHOW => open_launcher(mut u, jobs, rates_jobs)
-        APP_CHANGED => refresh(mut u, false, rates_jobs)
+        APP_CHANGED => if query_of(u.edit) != u.query { refresh(mut u, false, rates_jobs) }
         APP_DEACTIVATED | APP_HIDE => close_launcher(mut u)
         APP_NEWS => read_news(mut u, news, rates_jobs)
         APP_CARET => sync_caret_timer(mut u)
@@ -1437,13 +1743,7 @@ fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.
             let event = m[3] & 0xFFFF
             if event == 0x202 { open_launcher(mut u, jobs, rates_jobs) }
             if event == 0x205 {
-                match tray_menu(u.window) {
-                    MENU_OPEN => open_launcher(mut u, jobs, rates_jobs)
-                    MENU_SETTINGS => open_settings(mut u, jobs, rates_jobs)
-                    MENU_REINDEX => ask_index(mut u, jobs)
-                    MENU_QUIT => { close_launcher(mut u); return false }
-                    _ => {}
-                }
+                if !on_tray_choice(mut u, tray_menu(u.window), jobs, rates_jobs) { return false }
             }
         }
         0x20A => if u.settings {
@@ -1461,11 +1761,13 @@ fn on_message(mut u: Ui, m: [u64], jobs: std.sync.Channel<Job>, icons: std.sync.
                 // Background work starts only after the frame is on screen.
                 if u.index_pending {
                     u.index_pending = false
+                    ask_locations(mut u, jobs)
+                    ask_lexicon(mut u, jobs)
+                    ask_zones(mut u, jobs)
+                    ask_apps(mut u, jobs)
                     let now = now_seconds()
-                    if now - u.indexed_at > INDEX_AGE {
-                        ask_index(mut u, jobs)
-                    } else if now - u.apps_at > INDEX_AGE {
-                        ask_apps(mut u, jobs)
+                    if now > u.indexed_at && now - u.indexed_at > INDEX_AGE {
+                        ask_files(mut u, jobs)
                     }
                 }
                 ask_icons(mut u, icons)
@@ -1542,26 +1844,28 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
     let _ = Win.dpi_aware(-4)
     let font = load_bundled_font()
     let window = create_window()
+    if hidden { let _ = Win.text_warm_disarm() }
     let edit = create_edit(window)
     let folder = data_folder()
     let index_folder = folder.clone()
     let rates_folder = folder.clone()
-    let saved = load_settings(folder)
+    let (saved, settings_read) = load_settings_state(folder)
     let idle = match claim_hotkey(window, saved.shortcut) {
         .Some(c) => "Aorta · ${format_shortcut(c)}",
         .None => "Aorta · ${format_shortcut(saved.shortcut)} is taken, open from the tray",
     }
     tray(window, 0, idle)
     let locale = user_locale()
-    let usage = load_usage(folder)
-    let apps = load_apps(folder)
+    let (usage, usage_read) = load_usage_state(folder)
+    let (recent, recent_read) = load_recent_state(folder, usage, now_seconds())
+    let (apps, apps_read) = load_apps_status(folder)
     set_theme_data(window, saved.theme, saved.accent, saved.glass)
     let glass_cache = glass_cache_create(window)
     let start_dpi = if hidden { place_window(window) } else { 96 }
     let u = Ui {
-        window, edit, look: new_look(start_dpi), apps: move apps, files: FileIndex { dirs: [], entries: [] }, usage: move usage, folder: move folder,
+        window, edit, look: new_look(start_dpi), apps: move apps, files: FileIndex { dirs: [], entries: [] }, usage: move usage, recent: move recent, folder: move folder,
         hits: [], pick: .Hit(0), top: 0, card: .None, rates: .Missing, rates_loaded: false, rates_loading: false, rates_retry_at: 0,
-        locale, query: "", theme: saved.theme, saved_theme: saved.theme,
+        locale, lexicon: lexicon_english(), query: "", theme: saved.theme, saved_theme: saved.theme,
         accent: saved.accent, saved_accent: saved.accent, section: .Theme, settings: false,
         glass: saved.glass, saved_glass: saved.glass,
         shortcut: saved.shortcut, saved_shortcut: saved.shortcut, recording: false, glass_cache,
@@ -1570,6 +1874,10 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
         scroll_hover: false, scroll_drag: false, scroll_grab: 0, gutter_press: false, scroll_animated: false,
         scroll_timer: 0, scroll_last_ns: 0, wheel_accum: 0, startup: false, saved_startup: false,
         reg_base: "Software", exe_path: own_exe_path(),
+        apps_unreadable: !apps_read,
+        usage_unreadable: usage_read == .Unreadable,
+        recent_unreadable: recent_read == .Unreadable,
+        settings_unreadable: settings_read == .Unreadable,
     }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
     let icons: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
@@ -1578,17 +1886,29 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
     let rates_cancel = std.sync.Atomic.new<u64>(0u64)
     let rates_handle = std.sync.Atomic.new<u64>(0u64)
     scope {
-        let a = fork { serve_index(jobs, news, window, index_folder) }
+        let a_task: Option<std.tasks.Task<(), std.tasks.NoError>> = .None
         let b_task: Option<std.tasks.Task<(), std.tasks.NoError>> = .None
         let c_task: Option<std.tasks.Task<(), std.tasks.NoError>> = .None
         if hidden {
+            ask_locations(mut u, jobs)
+            ask_lexicon(mut u, jobs)
+            ask_zones(mut u, jobs)
             if u.apps.is_empty() { ask_index(mut u, jobs) } else { ask_files(mut u, jobs) }
         } else {
             open_launcher(mut u, jobs, rates_jobs)
         }
         let m: [u64; 6] = [0; 6]
         while true {
-            // Services start only when their first job is queued.
+            // Services start only when their first job is queued, so the index worker is not
+            // created before the first frame has been painted.
+            if a_task is .None && jobs.len() > 0 {
+                let old = a_task
+                a_task = .Some(fork { serve_index(jobs, news, window, index_folder.clone()) })
+                match old {
+                    .Some(t) => { std.tasks.Task.join_ok(move t) },
+                    .None => {}
+                }
+            }
             if b_task is .None && icons.len() > 0 {
                 let old = b_task
                 b_task = .Some(fork { serve_icons(icons, news, window) })
@@ -1607,6 +1927,7 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
             }
             if Win.next_message(mut m, 0, 0, 0) <= 0 { break }
             if !on_message(mut u, m, jobs, icons, rates_jobs, news) { break }
+            if !catch_up(mut u, jobs, rates_jobs, news) { break }
         }
         reset_shortcut_preview(mut u)
         tray(window, 2, "")
@@ -1619,7 +1940,10 @@ pub fn run(hidden: bool) needs { Win, Com, std.sys.Fs, std.sys.Env, std.tasks.Ta
         std.sync.Channel.close(jobs)
         std.sync.Channel.close(icons)
         std.sync.Channel.close(rates_jobs)
-        std.tasks.Task.join_ok(move a)
+        match move a_task {
+            .Some(t) => { std.tasks.Task.join_ok(move t) },
+            .None => {}
+        }
         match move b_task {
             .Some(t) => { std.tasks.Task.join_ok(move t) },
             .None => {}

@@ -1,6 +1,6 @@
 # Aorta
 
-Aorta is a keyboard launcher for Windows, written in Blood. It searches installed applications and files, searches the web, and evaluates calculator expressions, unit conversions and currency conversions. The global shortcut can be changed in settings.
+Aorta is a keyboard launcher for Windows, written in Blood. It searches installed applications, files and folders, completes typed paths such as `%appdata%\Code`, and searches the web. It also evaluates calculator expressions (`40% of 10`) and converts units, currencies and time zones (`1am pst to utc`). Searches work in the Windows display language and in English. Before anything is typed, it suggests what was opened most in the last 7 days. The global shortcut can be changed in settings.
 
 ## Install
 

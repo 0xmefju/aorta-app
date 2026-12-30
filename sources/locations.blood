@@ -1,0 +1,430 @@
+/// Resolving named Windows locations and probing typed paths. All Windows calls live here.
+namespace aorta
+
+const FOLDER_DESKTOP: [u64; 2] = [0x424cdb2cb4bfcc3a, 0x41c6879ae97f29b0]
+const FOLDER_DOCUMENTS: [u64; 2] = [0x46af238ffdd39ad0, 0xc7690348856cb4ad]
+const FOLDER_DOWNLOADS: [u64; 2] = [0x4565123f374de290, 0x7b465e92c4396491]
+const FOLDER_PICTURES: [u64; 2] = [0x46764e1e33e28130, 0xbbc33b5c39985a83]
+const FOLDER_MUSIC: [u64; 2] = [0x48d36d194bd8d571, 0x430e0820224297be]
+const FOLDER_VIDEOS: [u64; 2] = [0x455b99b518989b1d, 0xfcdde4747cab1c84]
+const FOLDER_PROFILE: [u64; 2] = [0x47600e225e6c858f, 0x7371b61733eafe9a]
+const FOLDER_ROAMING_APPDATA: [u64; 2] = [0x4cf665f93eb685db, 0x3d9f7265efe33aa0]
+const FOLDER_LOCAL_APPDATA: [u64; 2] = [0x4fcf6fbaf1b32785, 0x9170157f8e7b559d]
+const FOLDER_PROGRAM_FILES: [u64; 2] = [0x494ec1bf905e63b6, 0x1ad2d332b7659cb2]
+const FOLDER_PROGRAM_FILES_X86: [u64; 2] = [0x4bfca0fb7c5a40ef, 0x8efab9e0f2c04a87]
+const FOLDER_PROGRAM_DATA: [u64; 2] = [0x4dc3fdc162ab5d82, 0x975d491d0d07dda9]
+const FOLDER_WINDOWS: [u64; 2] = [0x42f21d43f38bf404, 0x23fc280bde670593]
+const FOLDER_STARTUP: [u64; 2] = [0x4c97f46ab97d20bb, 0x54084308365e10ba]
+
+const INVALID_ATTRIBUTES: u32 = 0xFFFFFFFF
+const ATTR_DIRECTORY: u32 = 0x10
+const ATTR_HIDDEN: u32 = 2
+const ATTR_SYSTEM: u32 = 4
+/// SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX: no dialogs for empty removable drives.
+const ERROR_MODE: u32 = 0x8001
+const ENV_MAX: u32 = 32768
+const LONG_PATH_MAX: u32 = 32768
+
+/// Read an environment variable case-insensitively (GetEnvironmentVariableW on Windows).
+fn loc_env_var(name: str) -> Option<str> needs { Win } {
+    let buf: [u16; 32768] = [0; 32768]
+    let n = Win.get_env_var(wide(name), mut buf, ENV_MAX)
+    if n == 0 || n >= ENV_MAX { return .None }
+    let value = narrow(buf[0..n.to_u64()])
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+/// File attributes with critical-error dialogs suppressed on this thread.
+fn loc_attributes(path: str) -> u32 needs { Win } {
+    let old: [u32; 1] = [0]
+    let changed = Win.set_thread_error_mode(ERROR_MODE, mut old)
+    let attrs = Win.file_attributes(wide(path))
+    if changed != 0 {
+        let restore: [u32; 1] = [0]
+        let _ = Win.set_thread_error_mode(old[0], mut restore)
+    }
+    attrs
+}
+
+pub fn probe_path(path: str) -> PathKind needs { Win } {
+    let attrs = loc_attributes(path)
+    if attrs == INVALID_ATTRIBUTES { return .Missing }
+    if attrs & ATTR_DIRECTORY != 0 { .Folder } else { .File }
+}
+
+fn loc_drive_type(root: str) -> u32 needs { Win } { Win.drive_type(wide(root)) }
+
+/// Resolve a short 8.3 path to its long form (GetLongPathNameW on Windows).
+fn loc_long_path(path: str) -> Option<str> needs { Win } {
+    let buf: [u16; 32768] = [0; 32768]
+    let n = Win.long_path(wide(path), mut buf, LONG_PATH_MAX)
+    if n == 0 || n >= LONG_PATH_MAX { return .None }
+    let value = narrow(buf[0..n.to_u64()])
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+/// Read up to the enumeration bound from `parent` with `prefix*` as the pattern, with
+/// critical-error dialogs suppressed. Reports whether the bound was hit.
+fn loc_entries(parent: str, prefix: str) -> DirEnumeration needs { Win } {
+    let out: Vec<DirEntry> = []
+    let old: [u32; 1] = [0]
+    let changed = Win.set_thread_error_mode(ERROR_MODE, mut old)
+    let data: [u16; 296] = [0; 296]
+    // Normally called with an empty prefix and filtered by real name in core, keeping matches
+    // accent-insensitive. An over-bound folder with a partial is enumerated again with
+    // `$prefix*`: typed paths reject pattern characters, and core still filters real names
+    // because Windows patterns also match 8.3 short names.
+    let pattern = if parent.ends_with("\\") { "$parent$prefix*" } else { "$parent\\$prefix*" }
+    // FindExInfoBasic and FIND_FIRST_EX_LARGE_FETCH, like the file index scan.
+    let h = Win.find_first(wide(pattern), 1, mut data, 0, 0, 2)
+    if h != NO_FILE {
+        loop {
+            let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
+            let name = narrow(data[22..282])
+            out.push(DirEntry {
+                name: name,
+                folder: attributes & ATTR_DIRECTORY != 0,
+                hidden: attributes & ATTR_HIDDEN != 0,
+                system: attributes & ATTR_SYSTEM != 0,
+            })
+            if out.len() >= ENUMERATION_LIMIT || Win.find_next(h, mut data) == 0 { break }
+        }
+        let _ = Win.find_close(h)
+    }
+    if changed != 0 {
+        let restore: [u32; 1] = [0]
+        let _ = Win.set_thread_error_mode(old[0], mut restore)
+    }
+    let bound_hit = out.len() >= ENUMERATION_LIMIT
+    DirEnumeration { entries: out, bound_hit: bound_hit }
+}
+
+/// Expand a typed path, probe its exact row and enumerate its parent for completions.
+pub fn typed_path_results(query: str) -> TypedPathResults needs { Win } {
+    let parsed = parse_typed_path(query, { name => loc_env_var(name) }) ?? { return TypedPathResults { exact: .None, siblings: [] } }
+    resolve_typed_path(parsed,
+        { root => loc_drive_type(root) },
+        { path => loc_long_path(path) },
+        { path => probe_path(path) },
+        { parent, prefix => loc_entries(parent, prefix) })
+}
+
+fn loc_known_folder(id: [u64; 2]) -> Option<str> needs { Win } {
+    let at: [u64; 1] = [0]
+    let status = Win.known_path(id, 0, 0, mut at)
+    let path = taken(at[0])
+    if status >= 0 && !path.is_empty() { .Some(path) } else { .None }
+}
+
+fn loc_first_env(names: Vec<str>) -> Option<str> needs { Win } {
+    for name in names {
+        if loc_env_var(name) is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+const LOC_HKCU: u64 = 0x80000001
+const LOC_HKLM: u64 = 0x80000002
+const LOC_USER_SHELL_FOLDERS: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders"
+const LOC_MACHINE_SHELL_FOLDERS: str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders"
+const LOC_WIN_CURRENT: str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion"
+const LOC_CACHE_NAME: str = "locations.cache"
+const LOC_CACHE_VERSION: u32 = 1
+const LOC_CACHE_MAX_BYTES: u64 = 65536u64
+const LOC_CACHE_MAX_ENTRIES: u64 = 64u64
+const LOC_CACHE_MAX_STR: u64 = 4096u64
+
+/// A known folder's redirected path from the registry, expanded; shell API only when absent.
+fn loc_reg_string(root: u64, subkey: str, value: str) -> Option<str> needs { Win } {
+    let key: [u64; 1] = [0]
+    if Win.reg_open(root, wide(subkey), 0, KEY_READ, mut key) != 0 { return .None }
+    let buf: [u16; 2048] = [0; 2048]
+    let kind: [u32; 1] = [0]
+    let bytes: [u32; 1] = [4096]
+    let ok = Win.reg_query(key[0], wide(value), 0, mut kind, mut buf, mut bytes) == 0
+    let _ = Win.reg_close(key[0])
+    if !ok { return .None }
+    let raw = narrow(buf)
+    if raw.is_empty() { return .None }
+    let expanded = expand_variables(raw, { name => loc_env_var(name) }) ?? { return .None }
+    if expanded.is_empty() { .None } else { .Some(expanded) }
+}
+
+fn loc_same_id(a: [u64; 2], b: [u64; 2]) -> bool { a[0] == b[0] && a[1] == b[1] }
+
+/// Resolve a known folder without loading shell modules; redirected folders are read from
+/// the registry, profile-relative ones from the environment.
+pub fn loc_known_cheap(id: [u64; 2]) -> Option<str> needs { Win } {
+    if loc_same_id(id, FOLDER_DESKTOP) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "Desktop") }
+    if loc_same_id(id, FOLDER_DOCUMENTS) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "Personal") }
+    if loc_same_id(id, FOLDER_DOWNLOADS) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "{374DE290-123F-4565-9164-39C4925E467B}") }
+    if loc_same_id(id, FOLDER_PICTURES) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "My Pictures") }
+    if loc_same_id(id, FOLDER_MUSIC) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "My Music") }
+    if loc_same_id(id, FOLDER_VIDEOS) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "My Video") }
+    if loc_same_id(id, FOLDER_PROFILE) { return loc_first_env(["USERPROFILE"]) }
+    if loc_same_id(id, FOLDER_ROAMING_APPDATA) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "AppData") }
+    if loc_same_id(id, FOLDER_LOCAL_APPDATA) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "Local AppData") }
+    if loc_same_id(id, FOLDER_PROGRAM_FILES) { return loc_reg_string(LOC_HKLM, LOC_WIN_CURRENT, "ProgramFilesDir") }
+    if loc_same_id(id, FOLDER_PROGRAM_FILES_X86) { return loc_reg_string(LOC_HKLM, LOC_WIN_CURRENT, "ProgramFilesDir (x86)") }
+    if loc_same_id(id, FOLDER_PROGRAM_DATA) { return loc_reg_string(LOC_HKLM, LOC_MACHINE_SHELL_FOLDERS, "Common AppData") }
+    if loc_same_id(id, FOLDER_WINDOWS) { return loc_first_env(["SystemRoot", "windir"]) }
+    if loc_same_id(id, FOLDER_PROGRAMS) { return loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "Programs") }
+    if loc_same_id(id, FOLDER_COMMON_PROGRAMS) { return loc_reg_string(LOC_HKLM, LOC_MACHINE_SHELL_FOLDERS, "Common Programs") }
+    .None
+}
+
+fn loc_resolve(id: [u64; 2], env_names: Vec<str>) -> Option<str> needs { Win } {
+    if loc_known_cheap(id) is .Some(p) { return .Some(p) }
+    if loc_known_folder(id) is .Some(p) { return .Some(p) }
+    loc_first_env(env_names)
+}
+
+fn loc_item_display(item: u64) -> str needs { Win, Com } {
+    let text = item_name(item, 0)
+    text.trim().clone()
+}
+
+/// The shell's system-language display name for a known folder, or its path's display name.
+fn loc_display(id: Option<[u64; 2]>, path: str) -> str needs { Win, Com } {
+    if id is .Some(g) {
+        let item: [u64; 1] = [0]
+        if Win.known_item(g, 0, 0, SHELL_ITEM, mut item) >= 0 && item[0] != 0 {
+            let text = loc_item_display(item[0])
+            release(item[0])
+            if !text.is_empty() { return text }
+        }
+    }
+    let parsed: [u64; 1] = [0]
+    if Win.shell_item(wide(path), 0, SHELL_ITEM, mut parsed) >= 0 && parsed[0] != 0 {
+        let text = loc_item_display(parsed[0])
+        release(parsed[0])
+        if !text.is_empty() { return text }
+    }
+    ""
+}
+
+struct LocSpec {
+    path: str,
+    english: str,
+    variables: Vec<str>,
+    extra: Vec<str>,
+    id: Option<[u64; 2]>,
+}
+
+fn loc_specs() -> Vec<LocSpec> needs { Win } {
+    let out: Vec<LocSpec> = []
+    if loc_resolve(FOLDER_DESKTOP, []) is .Some(p) {
+        out.push(LocSpec { path: move p, english: "Desktop", variables: [], extra: [], id: .Some(FOLDER_DESKTOP) })
+    }
+    if loc_resolve(FOLDER_DOCUMENTS, []) is .Some(p) {
+        out.push(LocSpec { path: move p, english: "Documents", variables: [], extra: [], id: .Some(FOLDER_DOCUMENTS) })
+    }
+    if loc_resolve(FOLDER_DOWNLOADS, []) is .Some(p) {
+        out.push(LocSpec { path: move p, english: "Downloads", variables: [], extra: [], id: .Some(FOLDER_DOWNLOADS) })
+    }
+    if loc_resolve(FOLDER_PICTURES, []) is .Some(p) {
+        out.push(LocSpec { path: move p, english: "Pictures", variables: [], extra: [], id: .Some(FOLDER_PICTURES) })
+    }
+    if loc_resolve(FOLDER_MUSIC, []) is .Some(p) {
+        out.push(LocSpec { path: move p, english: "Music", variables: [], extra: [], id: .Some(FOLDER_MUSIC) })
+    }
+    if loc_resolve(FOLDER_VIDEOS, []) is .Some(p) {
+        out.push(LocSpec { path: move p, english: "Videos", variables: [], extra: [], id: .Some(FOLDER_VIDEOS) })
+    }
+    if loc_resolve(FOLDER_PROFILE, ["USERPROFILE"]) is .Some(p) {
+        let vars: Vec<str> = ["USERPROFILE"]
+        let extra: Vec<str> = ["User", "Profile", "User folder"]
+        out.push(LocSpec { path: move p, english: "User profile", variables: move vars, extra: move extra, id: .Some(FOLDER_PROFILE) })
+    }
+    if loc_resolve(FOLDER_ROAMING_APPDATA, ["APPDATA"]) is .Some(p) {
+        let vars: Vec<str> = ["APPDATA"]
+        let extra: Vec<str> = ["Roaming", "Roaming AppData"]
+        out.push(LocSpec { path: move p, english: "AppData", variables: move vars, extra: move extra, id: .Some(FOLDER_ROAMING_APPDATA) })
+    }
+    if loc_resolve(FOLDER_LOCAL_APPDATA, ["LOCALAPPDATA"]) is .Some(p) {
+        let vars: Vec<str> = ["LOCALAPPDATA"]
+        let extra: Vec<str> = ["Local App Data", "LocalAppData"]
+        out.push(LocSpec { path: move p, english: "Local AppData", variables: move vars, extra: move extra, id: .Some(FOLDER_LOCAL_APPDATA) })
+    }
+    if loc_first_env(["TEMP", "TMP"]) is .Some(p) {
+        let vars: Vec<str> = ["TEMP"]
+        out.push(LocSpec { path: move p, english: "Temp", variables: move vars, extra: [], id: .None })
+    }
+    if loc_resolve(FOLDER_PROGRAM_FILES, ["ProgramFiles"]) is .Some(p) {
+        let vars: Vec<str> = ["ProgramFiles"]
+        out.push(LocSpec { path: move p, english: "Program Files", variables: move vars, extra: [], id: .Some(FOLDER_PROGRAM_FILES) })
+    }
+    if loc_resolve(FOLDER_PROGRAM_FILES_X86, ["ProgramFiles(x86)"]) is .Some(p) {
+        let vars: Vec<str> = ["ProgramFiles(x86)"]
+        let extra: Vec<str> = ["Program Files x86"]
+        out.push(LocSpec { path: move p, english: "Program Files (x86)", variables: move vars, extra: move extra, id: .Some(FOLDER_PROGRAM_FILES_X86) })
+    }
+    if loc_resolve(FOLDER_PROGRAM_DATA, ["ProgramData", "ALLUSERSPROFILE"]) is .Some(p) {
+        let vars: Vec<str> = ["ProgramData", "ALLUSERSPROFILE"]
+        out.push(LocSpec { path: move p, english: "ProgramData", variables: move vars, extra: [], id: .Some(FOLDER_PROGRAM_DATA) })
+    }
+    if loc_resolve(FOLDER_WINDOWS, ["SystemRoot", "windir"]) is .Some(p) {
+        let vars: Vec<str> = ["SystemRoot", "windir"]
+        out.push(LocSpec { path: move p, english: "Windows", variables: move vars, extra: [], id: .Some(FOLDER_WINDOWS) })
+    }
+    let startup: Option<str> = if loc_reg_string(LOC_HKCU, LOC_USER_SHELL_FOLDERS, "Startup") is .Some(p) {
+        .Some(p)
+    } else if loc_known_folder(FOLDER_STARTUP) is .Some(p) {
+        .Some(p)
+    } else if loc_env_var("APPDATA") is .Some(appdata) {
+        .Some("$appdata\\Microsoft\\Windows\\Start Menu\\Programs\\Startup")
+    } else {
+        .None
+    }
+    if startup is .Some(p) {
+        let extra: Vec<str> = ["Startup folder"]
+        out.push(LocSpec { path: move p, english: "Startup", variables: [], extra: move extra, id: .Some(FOLDER_STARTUP) })
+    }
+    out
+}
+
+fn loc_cache_key(lang_key: str, english: str, path: str, id: Option<[u64; 2]>) -> str {
+    match id {
+        .Some(_) => "$lang_key|g|$english",
+        .None => "$lang_key|p|$path",
+    }
+}
+
+fn loc_entries_equal(a: Vec<(str, str)>, b: Vec<(str, str)>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false }
+    }
+    true
+}
+
+fn read_locations_cache(folder: str, lang_key: str, build: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let none: Vec<(str, str)> = []
+    if folder.is_empty() { return none }
+    let path = "$folder\\$LOC_CACHE_NAME"
+    let raw = try { std.sys.Fs.read_regular_bounded(path, LOC_CACHE_MAX_BYTES)?.into_vec() } catch { std.sys.IoError { .. } => return none }
+    let b: [u8] = raw.view_of()
+    let magic = "AORLOC01"
+    if b.len() < 8 { return none }
+    for i in 0..8u64 { if b[i] != magic.byte(i) { return none } }
+    let at: u64 = 8
+    let version = cache_take_u32(b, mut at) ?? { return none }
+    if version != LOC_CACHE_VERSION { return none }
+    let file_lang = cache_take_str(b, mut at) ?? { return none }
+    let file_build = cache_take_str(b, mut at) ?? { return none }
+    if file_lang != lang_key || file_build != build { return none }
+    let plen = cache_take_u32(b, mut at) ?? { return none }
+    let stored_hash = cache_take_u64(b, mut at) ?? { return none }
+    if plen.to_u64() != b.len() - at { return none }
+    let payload: [u8] = b[at..b.len()]
+    if cache_hash(payload) != stored_hash { return none }
+    let p: u64 = 0
+    let count = cache_take_u32(payload, mut p) ?? { return none }
+    if count.to_u64() > LOC_CACHE_MAX_ENTRIES { return none }
+    let entries: Vec<(str, str)> = []
+    for _ in 0..count.to_u64() {
+        let key = cache_take_str(payload, mut p) ?? { return none }
+        let value = cache_take_str(payload, mut p) ?? { return none }
+        if key.is_empty() || value.is_empty() { return none }
+        if key.len() > LOC_CACHE_MAX_STR || value.len() > LOC_CACHE_MAX_STR { return none }
+        entries.push((move key, move value))
+    }
+    if p != payload.len() { return none }
+    entries
+}
+
+fn save_locations_cache(folder: str, lang_key: str, build: str, entries: Vec<(str, str)>) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let payload: Vec<u8> = []
+    cache_push_u32(mut payload, entries.len().to_u32())
+    for e in entries {
+        cache_push_str(mut payload, e.0)
+        cache_push_str(mut payload, e.1)
+    }
+    if payload.len() > LOC_CACHE_MAX_BYTES - 128 { return }
+    let out: Vec<u8> = []
+    let magic = "AORLOC01"
+    for i in 0..8u64 { out.push(magic.byte(i)) }
+    cache_push_u32(mut out, LOC_CACHE_VERSION)
+    cache_push_str(mut out, lang_key)
+    cache_push_str(mut out, build)
+    cache_push_u32(mut out, payload.len().to_u32())
+    let pv = payload.view_of()
+    cache_push_u64(mut out, cache_hash(pv))
+    for i in 0..payload.len() { out.push(payload[i]) }
+    let path = "$folder\\$LOC_CACHE_NAME"
+    let ok = try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(path, out.view_of())?; true } catch { std.sys.IoError { .. } => false }
+    let _ = ok
+}
+
+fn named_locations_build(entries: Vec<(str, str)>, lang_key: str) -> (Vec<Location>, Vec<(str, str)>) needs { Win, Com } {
+    let specs = loc_specs()
+    let out: Vec<Location> = []
+    let used: Vec<(str, str)> = []
+    let com_tried = false
+    let com_ok = false
+    for si in 0..specs.len() {
+        let spec = specs[si]
+        let raw = trim_dir(spec.path.clone())
+        if raw.is_empty() { continue }
+        let clean = expand_short_path(raw, { p => loc_long_path(p) })
+        let key = path_key(clean.clone())
+        let duplicate = false
+        for i in 0..out.len() {
+            if out[i].key == key { duplicate = true; break }
+        }
+        if duplicate { continue }
+        let attrs = loc_attributes(clean.clone())
+        if attrs == INVALID_ATTRIBUTES || attrs & ATTR_DIRECTORY == 0 { continue }
+        let dkey = loc_cache_key(lang_key, spec.english, clean.clone(), spec.id)
+        let found = false
+        let display = ""
+        for e in entries {
+            if e.0 == dkey {
+                display = e.1.clone()
+                found = true
+                break
+            }
+        }
+        if !found {
+            if !com_tried {
+                com_tried = true
+                let hr = Win.com_start(0, 0)
+                if hr >= 0 { com_ok = true }
+            }
+            display = loc_display(spec.id, clean.clone())
+        }
+        if !display.is_empty() {
+            let have = false
+            for i in 0..used.len() {
+                if used[i].0 == dkey { have = true; break }
+            }
+            if !have { used.push((move dkey, display.clone())) }
+        }
+        out.push(make_location(clean, spec.english, display, spec.variables, spec.extra))
+    }
+    if com_ok { Win.com_end() }
+    (out, used)
+}
+
+/// Resolve every named location once. Missing folders and duplicate paths are skipped.
+pub fn named_locations() -> Vec<Location> needs { Win, Com } {
+    let lang_key = language_key()
+    let none: Vec<(str, str)> = []
+    let (out, _) = named_locations_build(none, lang_key)
+    out
+}
+
+/// Resolve named locations with cached display names and registry-based paths, so a warm
+/// cache needs no shell modules. A moved folder changes its path immediately; display names
+/// follow the language, Windows build and cache format versions.
+pub fn named_locations_cached(folder: str) -> Vec<Location> needs { Win, Com, std.sys.Fs } {
+    let lang_key = language_key()
+    let build = windows_build_key()
+    let old = read_locations_cache(folder, lang_key.clone(), build.clone())
+    let (out, used) = named_locations_build(old.clone(), lang_key.clone())
+    if !loc_entries_equal(old, used.clone()) {
+        save_locations_cache(folder, lang_key, build, used)
+    }
+    out
+}

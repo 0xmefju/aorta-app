@@ -57,11 +57,17 @@ pub fn footer_height(theme: Theme) -> i32 {
     }
 }
 
-fn heading_block() -> i32 { 17 + 2 }
-fn heading_gap() -> i32 { 8 }
+fn heading_text_height() -> i32 { 17 }
+fn heading_block() -> i32 { heading_text_height() + 2 }
+fn heading_gap(theme: Theme) -> i32 {
+    match theme {
+        .Main => 8,
+        .Compact => 6,
+    }
+}
 
-/// Displayed hit indices and, for Main, the heading code that precedes each group's first row.
-/// Heading codes: 1 Apps, 2 Files, 3 Folders, 4 Web, 0 none.
+/// Displayed hit indices and the heading code that precedes each group's first row.
+/// Heading codes: 1 Apps, 2 Files, 3 Folders, 4 Web, 5 Suggestions, 0 none.
 pub struct Arrangement { order: Vec<u64>, head: Vec<u8> }
 
 fn kind_code(kind: Kind) -> u8 {
@@ -73,16 +79,35 @@ fn kind_code(kind: Kind) -> u8 {
     }
 }
 
-/// Main groups by kind ordered by each group's best hit; Compact keeps plain score order.
+fn hit_code(hit: Hit) -> u8 {
+    if hit.suggested { 5 } else { kind_code(hit.kind) }
+}
+
+/// Main groups by kind ordered by each group's best hit; Compact keeps plain score order with
+/// headings only for the empty-query Suggestions and Apps sections.
 /// The web search row is always last: its own group in Main, the final row in Compact.
 pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
     let order: Vec<u64> = []
     let head: Vec<u8> = []
     if theme == .Compact {
+        let seen_suggested = false
+        let apps_headed = false
         for i in 0..hits.len() {
             if hits[i].kind == .Web { continue }
             order.push(i)
-            head.push(0)
+            if hits[i].suggested {
+                if !seen_suggested {
+                    head.push(5)
+                    seen_suggested = true
+                } else {
+                    head.push(0)
+                }
+            } else if seen_suggested && !apps_headed {
+                head.push(1)
+                apps_headed = true
+            } else {
+                head.push(0)
+            }
         }
         for i in 0..hits.len() {
             if hits[i].kind != .Web { continue }
@@ -91,12 +116,26 @@ pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
         }
         return Arrangement { order: move order, head: move head }
     }
+    // Typed path rows come first in hits order (exact, folders, files), with a heading whenever
+    // their kind changes. Ordinary groups follow in their usual order.
+    let prev_code: u8 = 0
+    for i in 0..hits.len() {
+        if !hits[i].path_row { continue }
+        let code = kind_code(hits[i].kind)
+        order.push(i)
+        if code != prev_code {
+            head.push(code)
+            prev_code = code
+        } else {
+            head.push(0)
+        }
+    }
     let codes: Vec<u8> = []
     let best: Vec<u32> = []
     let first: Vec<u64> = []
     for i in 0..hits.len() {
-        if hits[i].kind == .Web { continue }
-        let code = kind_code(hits[i].kind)
+        if hits[i].kind == .Web || hits[i].path_row { continue }
+        let code = hit_code(hits[i])
         let at: u64 = 0
         let found = for j in 0..codes.len() {
             if codes[j] == code {
@@ -120,13 +159,21 @@ pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
     let group_order: Vec<u64> = []
     for _ in 0..codes.len() {
         let pick: u64 = 0
+        let pick_suggested = false
         let pick_best: u32 = 0
         let pick_first: u64 = 0
         let have = false
         for j in 0..codes.len() {
             if used[j] { continue }
-            if !have || best[j] > pick_best || (best[j] == pick_best && first[j] < pick_first) {
+            let suggested = codes[j] == 5
+            let better = if suggested != pick_suggested {
+                suggested
+            } else {
+                best[j] > pick_best || (best[j] == pick_best && first[j] < pick_first)
+            }
+            if !have || better {
                 pick = j
+                pick_suggested = suggested
                 pick_best = best[j]
                 pick_first = first[j]
                 have = true
@@ -139,7 +186,7 @@ pub fn arrange(hits: Vec<Hit>, theme: Theme) -> Arrangement {
         let code = codes[g]
         let started = false
         for i in 0..hits.len() {
-            if kind_code(hits[i].kind) == code {
+            if !hits[i].path_row && hit_code(hits[i]) == code {
                 order.push(i)
                 if !started {
                     head.push(code)
@@ -196,8 +243,8 @@ pub fn layout(theme: Theme, head: Vec<u8>, top: u64) -> Vec<Placed> {
         let row_y = y
         let heading_y: i32 = -1
         let heading_h: i32 = 0
-        if theme == .Main && code != 0 {
-            let gap = if first { 0 } else { heading_gap() }
+        if code != 0 {
+            let gap = if first { 0 } else { heading_gap(theme) }
             heading_y = y + gap
             heading_h = heading_block()
             row_y = heading_y + heading_h
@@ -230,6 +277,17 @@ pub fn ensure_top(theme: Theme, head: Vec<u8>, top: u64, pos: u64) -> u64 {
 fn placed_has(placed: Vec<Placed>, pos: u64) -> bool {
     for p in placed { if p.row == pos { return true } }
     false
+}
+
+/// The display row under a device-pixel y, using the same geometry as painting.
+pub fn row_at(theme: Theme, head: Vec<u8>, top: u64, dpi: i32, y: i32) -> Option<u64> {
+    let placed = layout(theme, head, top)
+    for p in placed {
+        let row_top = scaled_px(p.y, dpi)
+        let row_h = scaled_px(p.h, dpi)
+        if y >= row_top && y < row_top + row_h { return .Some(p.row) }
+    }
+    .None
 }
 
 /// Where selection and scroll land after the results change. With `keep`, a selected target is
@@ -757,16 +815,16 @@ fn build_flow(theme: Theme, card: Option<CardLayout>, arr: Arrangement) -> Vec<F
         }
         for i in 0..arr.head.len() {
             let code = arr.head[i]
-            let heading_h = if theme == .Main && code != 0 { 19 } else { 0 }
-            let gap = if i == 0 { 8 } else if theme == .Main && code != 0 { 8 } else { 0 }
+            let heading_h = if code != 0 { heading_block() } else { 0 }
+            let gap = if i == 0 { 8 } else if code != 0 { heading_gap(theme) } else { 0 }
             flow.push(FlowItem { kind: .Hit { index: arr.order[i], heading: code }, gap, h: row_height(theme), heading_h })
         }
         return flow
     }
     for i in 0..arr.head.len() {
         let code = arr.head[i]
-        let heading_h = if theme == .Main && code != 0 { 19 } else { 0 }
-        let gap = if theme == .Main && code != 0 && i > 0 { 8 } else { 0 }
+        let heading_h = if code != 0 { heading_block() } else { 0 }
+        let gap = if code != 0 && i > 0 { heading_gap(theme) } else { 0 }
         flow.push(FlowItem { kind: .Hit { index: arr.order[i], heading: code }, gap, h: row_height(theme), heading_h })
     }
     flow

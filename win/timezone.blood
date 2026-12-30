@@ -1,0 +1,90 @@
+/// Windows time zone offsets with a per-session cache of the enumerated dynamic zone data.
+namespace aorta
+
+@derive(Default)
+pub struct TzCache {
+    loaded: bool = false,
+    zones: Map<str, DynamicZoneInfo> = Map.new(),
+}
+
+fn tz_load(mut cache: TzCache) needs { Win } {
+    if cache.loaded { return }
+    cache.loaded = true
+    let i: u32 = 0
+    while i < 500 {
+        let d: [DynamicZoneInfo; 1] = [empty_dynamic_zone_info()]
+        let r = Win.enum_dynamic_tz(i, mut d)
+        if r != 0 { break }
+        let key = narrow(d[0].key_name)
+        if !key.is_empty() { cache.zones.insert(key, d[0]) }
+        i += 1
+    }
+}
+
+/// Enumerate the dynamic zone table off the UI thread and hand it to the UI thread.
+pub fn tz_snapshot() -> TzCache needs { Win } {
+    let cache = TzCache {}
+    tz_load(mut cache)
+    cache
+}
+
+const TIME_ZONE_ID_INVALID: u32 = 0xFFFFFFFF
+
+/// `GetDynamicTimeZoneInformation` answers TIME_ZONE_ID_UNKNOWN (0) for zones without
+/// daylight saving, TIME_ZONE_ID_STANDARD (1) or TIME_ZONE_ID_DAYLIGHT (2); only
+/// TIME_ZONE_ID_INVALID (0xFFFFFFFF) is a failure.
+pub fn tz_result_ok(r: u32) -> bool { r != TIME_ZONE_ID_INVALID }
+
+/// The local Windows time zone id, e.g. `Central European Standard Time`.
+pub fn local_zone_id() -> str needs { Win } {
+    let info: [DynamicZoneInfo; 1] = [empty_dynamic_zone_info()]
+    let r = Win.get_dynamic_tz(mut info)
+    if !tz_result_ok(r) { return "" }
+    narrow(info[0].key_name)
+}
+
+/// Offset in minutes east of UTC for `zone_id` at a UTC FILETIME second, using Windows'
+/// dynamic daylight rules. Enumerates zones once per cache and falls back to the standard
+/// offset when Windows rejects a call.
+pub fn tz_offset(mut cache: TzCache, zone_id: str, utc_seconds: u64) -> i64 needs { Win } {
+    tz_load(mut cache)
+    let d = if cache.zones.lookup(zone_id) is .Some(v) { v } else { return standard_offset_for_zone_id(zone_id) }
+    let unix = if utc_seconds >= FILETIME_UNIX_OFFSET { (utc_seconds - FILETIME_UNIX_OFFSET).to_i64() } else { 0 }
+    let days = tz_floor_div(unix, 86400)
+    let sod = unix - days * 86400
+    let day = tz_civil_from_days(days)
+    let w = (days + 4) % 7
+    let dow = if w < 0 { w + 7 } else { w }
+    let utc_slot: [SystemTime; 1] = [SystemTime {
+        year: day.0.to_u16(), month: day.1.to_u16(), day_of_week: dow.to_u16(), day: day.2.to_u16(),
+        hour: (sod / 3600).to_u16(), minute: ((sod % 3600) / 60).to_u16(), second: (sod % 60).to_u16(), milliseconds: 0,
+    }]
+    let dyn_slot: [DynamicZoneInfo; 1] = [d]
+    let tzi: [ZoneInfo; 1] = [empty_zone_info()]
+    if Win.tz_info_for_year(utc_slot[0].year, dyn_slot, mut tzi) == 0 {
+        return -(d.bias.to_i64())
+    }
+    let local: [SystemTime; 1] = [empty_system_time()]
+    if Win.system_time_to_tz_local(tzi, utc_slot, mut local) == 0 {
+        return -(d.bias.to_i64())
+    }
+    if local[0].year != utc_slot[0].year {
+        let tzi2: [ZoneInfo; 1] = [empty_zone_info()]
+        if Win.tz_info_for_year(local[0].year, dyn_slot, mut tzi2) != 0 {
+            let local2: [SystemTime; 1] = [empty_system_time()]
+            if Win.system_time_to_tz_local(tzi2, utc_slot, mut local2) != 0 { local[0] = local2[0] }
+        }
+    }
+    let ldays = tz_days_from_civil(local[0].year.to_i64(), local[0].month.to_i64(), local[0].day.to_i64())
+    let local_secs = ldays * 86400 + local[0].hour.to_i64() * 3600 + local[0].minute.to_i64() * 60 + local[0].second.to_i64()
+    (local_secs - unix) / 60
+}
+
+/// The local Windows zone's offset at a UTC FILETIME second, when the zone is known.
+pub fn local_offset(mut cache: TzCache, utc_seconds: u64) -> Option<i64> needs { Win } {
+    let id = local_zone_id()
+    if id.is_empty() { return .None }
+    tz_load(mut cache)
+    if !cache.zones.contains(id) { return .None }
+    .Some(tz_offset(mut cache, id, utc_seconds))
+}

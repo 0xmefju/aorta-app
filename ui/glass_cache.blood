@@ -7,6 +7,28 @@ const GLASS_CACHE_PROP: str = "AortaGlassCache"
 @derive(Copy)
 struct EditBox { x: i32, y: i32, w: i32, h: i32 }
 
+/// One cached settings chrome strip (header or footer) with its exact key.
+@repr(C)
+@derive(Copy)
+struct PaintLayer {
+    dc: u64,
+    bmp: u64,
+    old: u64,
+    w: i32,
+    h: i32,
+    valid: bool,
+    k0: u64,
+    k1: u64,
+    k2: u64,
+    k3: u64,
+    k4: u64,
+    k5: u64,
+}
+
+fn empty_layer() -> PaintLayer {
+    PaintLayer { dc: 0, bmp: 0, old: 0, w: 0, h: 0, valid: false, k0: 0, k1: 0, k2: 0, k3: 0, k4: 0, k5: 0 }
+}
+
 @repr(C)
 @derive(Copy)
 pub struct GlassCache {
@@ -38,6 +60,9 @@ pub struct GlassCache {
     frame_w: i32,
     frame_h: i32,
     edit: u64,
+    header_layer: PaintLayer,
+    footer_layer: PaintLayer,
+    base_serial: u64,
 }
 
 fn empty_box() -> EditBox { EditBox { x: 0, y: 0, w: 0, h: 0 } }
@@ -51,6 +76,7 @@ fn empty_cache() -> GlassCache {
         edit_main: empty_box(), edit_compact: empty_box(),
         luts: glass_luts_zero(), luts_valid: false,
         frame_dc: 0, frame_bmp: 0, frame_old: 0, frame_w: 0, frame_h: 0, edit: 0,
+        header_layer: empty_layer(), footer_layer: empty_layer(), base_serial: 0,
     }
 }
 
@@ -199,9 +225,27 @@ fn release_src(mut c: GlassCache) needs { Win } {
     c.has_src = false
 }
 
+fn release_layer(mut l: PaintLayer) needs { Win } {
+    if l.dc != 0 && l.old != 0 { let _ = Win.select(l.dc, l.old) }
+    if l.bmp != 0 { let _ = Win.delete_object(l.bmp) }
+    if l.dc != 0 { let _ = Win.delete_dc(l.dc) }
+    l.dc = 0
+    l.bmp = 0
+    l.old = 0
+    l.w = 0
+    l.h = 0
+    l.valid = false
+}
+
+fn release_layers(mut c: GlassCache) needs { Win } {
+    release_layer(mut c.header_layer)
+    release_layer(mut c.footer_layer)
+}
+
 fn release_all(mut c: GlassCache) needs { Win } {
     release_base(mut c)
     release_frame(mut c)
+    release_layers(mut c)
     release_src(mut c)
     c.edit_main = empty_box()
     c.edit_compact = empty_box()
@@ -307,6 +351,7 @@ fn build_base(mut c: GlassCache, edit: u64, l: Look, theme: Theme, glass: Glass)
         c.base_valid = true
         c.base_glass = glass_index(glass)
         c.base_theme = 0
+        c.base_serial += 1
         if edit != 0 {
             let bm = edit_box(edit, l, .Main)
             let bc = edit_box(edit, l, .Compact)
@@ -326,6 +371,7 @@ fn build_base(mut c: GlassCache, edit: u64, l: Look, theme: Theme, glass: Glass)
     c.base_valid = true
     c.base_glass = 0
     c.base_theme = theme_code(theme)
+    c.base_serial += 1
     true
 }
 
@@ -426,6 +472,7 @@ pub fn glass_cache_sync(raw: u64, edit: u64, l: Look, theme: Theme, glass: Glass
         c.edit = edit
         if c.w != px(l, WIDTH) || c.h != px(l, HEIGHT) || c.dpi != l.dpi {
             release_base(mut c)
+            release_layers(mut c)
             release_src(mut c)
             c.edit = edit
             c.w = px(l, WIDTH)
@@ -442,6 +489,64 @@ pub fn glass_cache_sync(raw: u64, edit: u64, l: Look, theme: Theme, glass: Glass
             return true
         }
         build_base(mut c, edit, l, theme, glass)
+        true
+    } }
+}
+
+/// Current base bitmap generation: changes whenever the theme/glass base is rebuilt.
+pub fn glass_base_serial(raw: u64) -> u64 needs { Win } {
+    if raw == 0 { return 0 }
+    with_cache_mut<u64>(raw) { c => c.base_serial }
+}
+
+fn layer_acquire(raw: u64, which: u64, w: i32, h: i32, k0: u64, k1: u64, k2: u64, k3: u64, k4: u64, k5: u64) -> (u64, bool) needs { Win } {
+    if raw == 0 || w <= 0 || h <= 0 { return (0, false) }
+    with_cache_mut<(u64, bool)>(raw) { mut c => {
+        // Select the layer's fields; both are plain values inside the cache block.
+        let cur = if which == 0 { c.header_layer } else { c.footer_layer }
+        if cur.valid && cur.dc != 0 && cur.w == w && cur.h == h &&
+            cur.k0 == k0 && cur.k1 == k1 && cur.k2 == k2 && cur.k3 == k3 && cur.k4 == k4 && cur.k5 == k5 {
+            return (cur.dc, true)
+        }
+        let l = cur
+        if l.dc == 0 || l.w != w || l.h != h {
+            release_layer(mut l)
+            let header = dib_header(w, h)
+            let bits: [u64; 1] = [0]
+            let dc = Win.memory_dc(0)
+            let dib = Win.dib_section(0, header, 0, mut bits, 0, 0)
+            if dc == 0 || dib == 0 || bits[0] == 0 {
+                if dib != 0 { let _ = Win.delete_object(dib) }
+                if dc != 0 { let _ = Win.delete_dc(dc) }
+                l.valid = false
+                if which == 0 { c.header_layer = l } else { c.footer_layer = l }
+                return (0, false)
+            }
+            let old = Win.select(dc, dib)
+            l.dc = dc
+            l.bmp = dib
+            l.old = old
+            l.w = w
+            l.h = h
+        }
+        l.valid = false
+        if which == 0 { c.header_layer = l } else { c.footer_layer = l }
+        (l.dc, false)
+    } }
+}
+
+fn layer_commit(raw: u64, which: u64, k0: u64, k1: u64, k2: u64, k3: u64, k4: u64, k5: u64) needs { Win } {
+    if raw == 0 { return }
+    let _ = with_cache_mut<bool>(raw) { mut c => {
+        let l = if which == 0 { c.header_layer } else { c.footer_layer }
+        l.valid = true
+        l.k0 = k0
+        l.k1 = k1
+        l.k2 = k2
+        l.k3 = k3
+        l.k4 = k4
+        l.k5 = k5
+        if which == 0 { c.header_layer = l } else { c.footer_layer = l }
         true
     } }
 }
@@ -475,11 +580,12 @@ pub fn glass_frame_buffer(raw: u64, w: i32, h: i32) -> (u64, u64) needs { Win } 
     with_cache_mut<(u64, u64)>(raw) { mut c => {
         if c.frame_dc != 0 && c.frame_w == w && c.frame_h == h { return (c.frame_dc, c.frame_bmp) }
         release_frame(mut c)
-        let screen = Win.screen_dc(0)
-        let dc = Win.memory_dc(screen)
-        let bmp = Win.bitmap(screen, w, h)
-        let _ = Win.release_dc(0, screen)
-        if dc == 0 || bmp == 0 {
+        // A DIB section, not a screen-compatible bitmap: GDI+ draws several times faster into it.
+        let header = dib_header(w, h)
+        let bits: [u64; 1] = [0]
+        let dc = Win.memory_dc(0)
+        let bmp = Win.dib_section(0, header, 0, mut bits, 0, 0)
+        if dc == 0 || bmp == 0 || bits[0] == 0 {
             if bmp != 0 { let _ = Win.delete_object(bmp) }
             if dc != 0 { let _ = Win.delete_dc(dc) }
             return (0, 0)

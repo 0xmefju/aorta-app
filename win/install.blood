@@ -46,7 +46,7 @@ pub fn same_path(a: str, b: str) -> bool needs { Win } {
 
 /// True when this process should install Aorta instead of running it.
 pub fn setup_mode(args: Vec<str>) -> bool {
-    if args.contains("--uninstall") || args.contains("--quit") || args.contains("--time") || args.contains("--hidden") {
+    if args.contains("--uninstall") || args.contains("--quit") || args.contains("--hidden") {
         return false
     }
     args.contains("--install")
@@ -248,6 +248,151 @@ fn remove_tree(path: str) -> bool needs { std.sys.Fs } {
 
 fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists(path) ?? false
+}
+
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400
+const INSTALL_NO_FILE: i64 = -1
+
+fn stale_ascii_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+/// True only for the exact `AortaUninstall-<pid>-<time>.exe` shape of the temp uninstaller copy.
+fn stale_uninstaller_name(name: str) -> bool {
+    let prefix = "AortaUninstall-"
+    let suffix = ".exe"
+    let n = name.len()
+    if n <= prefix.len() + suffix.len() + 2 { return false }
+    for i in 0..prefix.len() {
+        if stale_ascii_lower(name.byte(i)) != stale_ascii_lower(prefix.byte(i)) { return false }
+    }
+    let end = n - suffix.len()
+    for i in 0..suffix.len() {
+        if stale_ascii_lower(name.byte(end + i)) != stale_ascii_lower(suffix.byte(i)) { return false }
+    }
+    let i = prefix.len()
+    let pid = 0u64
+    let pid_digits = 0u64
+    while i < end && name.byte(i) != '-' {
+        let c = name.byte(i)
+        if c < '0' || c > '9' { return false }
+        let d = (c - '0').to_u64()
+        if pid > (0xFFFFFFFFu64 - d) / 10 { return false }
+        pid = pid * 10 + d
+        pid_digits += 1
+        i += 1
+    }
+    if pid_digits == 0 || i >= end { return false }
+    i += 1
+    let stamp = 0u64
+    let stamp_digits = 0u64
+    while i < end {
+        let c = name.byte(i)
+        if c < '0' || c > '9' { return false }
+        let d = (c - '0').to_u64()
+        if stamp > (std.u64.MAX - d) / 10 { return false }
+        stamp = stamp * 10 + d
+        stamp_digits += 1
+        i += 1
+    }
+    stamp_digits > 0
+}
+
+/// True only for a leftover `aorta-<pid>.tmp` or `aorta-<pid>.bak` in the install folder.
+fn stale_install_leftover_name(name: str) -> bool {
+    let prefix = "aorta-"
+    let suffix = ".tmp"
+    let n = name.len()
+    if n <= prefix.len() + suffix.len() { return false }
+    for i in 0..prefix.len() {
+        if stale_ascii_lower(name.byte(i)) != stale_ascii_lower(prefix.byte(i)) { return false }
+    }
+    let end = n - suffix.len()
+    let bak_suffix = ".bak"
+    let tmp_tail = true
+    let bak_tail = true
+    for i in 0..suffix.len() {
+        let c = stale_ascii_lower(name.byte(end + i))
+        if c != suffix.byte(i) { tmp_tail = false }
+        if c != bak_suffix.byte(i) { bak_tail = false }
+    }
+    if !tmp_tail && !bak_tail { return false }
+    let i = prefix.len()
+    let pid = 0u64
+    let digits = 0u64
+    while i < end {
+        let c = name.byte(i)
+        if c < '0' || c > '9' { return false }
+        let d = (c - '0').to_u64()
+        if pid > (0xFFFFFFFFu64 - d) / 10 { return false }
+        pid = pid * 10 + d
+        digits += 1
+        i += 1
+    }
+    digits > 0
+}
+
+/// Remove leftover install-folder temp/backup files from interrupted runs. Best effort.
+fn cleanup_install_leftovers(folder: str) -> u64 needs { Win } {
+    if folder.is_empty() { return 0 }
+    let dir = trim_dir(folder)
+    if dir.is_empty() { return 0 }
+    let data: [u16; 296] = [0; 296]
+    let pattern = join(dir, "aorta-*")
+    let h = Win.find_first(wide(pattern), 1, mut data, 0, 0, 2)
+    let removed = 0u64
+    if h != INSTALL_NO_FILE {
+        loop {
+            let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
+            let regular = attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            if regular {
+                let name = narrow(data[22..282])
+                if stale_install_leftover_name(name) {
+                    if delete_file_if_exists(join(dir, name)) { removed += 1 }
+                }
+            }
+            if Win.find_next(h, mut data) == 0 { break }
+        }
+        let _ = Win.find_close(h)
+    }
+    removed
+}
+
+/// Remove stale temp uninstaller copies from `temp`, keeping the running image and anything
+/// that is not a regular file with the exact copy name. Best effort; returns how many went.
+fn cleanup_stale_uninstallers(temp: str, running: str) -> u64 needs { Win } {
+    if temp.is_empty() { return 0 }
+    let dir = trim_dir(temp)
+    if dir.is_empty() { return 0 }
+    let data: [u16; 296] = [0; 296]
+    let pattern = join(dir, "AortaUninstall-*.exe")
+    let h = Win.find_first(wide(pattern), 1, mut data, 0, 0, 2)
+    let removed = 0u64
+    if h != INSTALL_NO_FILE {
+        loop {
+            let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
+            let regular = attributes & FILE_ATTRIBUTE_DIRECTORY == 0 && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            if regular {
+                let name = narrow(data[22..282])
+                if stale_uninstaller_name(name) {
+                    let path = join(dir, name)
+                    if !(!running.is_empty() && same_path(path, running)) {
+                        if delete_file_if_exists(path) { removed += 1 }
+                    }
+                }
+            }
+            if Win.find_next(h, mut data) == 0 { break }
+        }
+        let _ = Win.find_close(h)
+    }
+    removed
+}
+
+fn remove_created_install_files(ofl: str, ofl_existed: bool, start: str, start_existed: bool, desktop: str, desktop_existed: bool) needs { Win } {
+    if !desktop_existed { let _ = delete_file_if_exists(desktop) }
+    if !start_existed { let _ = delete_file_if_exists(start) }
+    if !ofl_existed { let _ = delete_file_if_exists(ofl) }
 }
 
 fn delete_file_if_exists(path: str) -> bool needs { Win } {
@@ -452,31 +597,79 @@ fn migrate_inno(env: InstallEnv, folder: str) -> bool needs { Win } {
 }
 
 pub fn install(env: InstallEnv, source_exe: str, version: str) -> bool needs { Win, Com, std.sys.Fs } {
+    install_with(env, source_exe, version, { _stage => true })
+}
+
+/// `step` observes or aborts the fallible stages between work; tests use it to check state.
+fn install_with(env: InstallEnv, source_exe: str, version: str, step: |str| -> bool) -> bool needs { Win, Com, std.sys.Fs } {
+    let _ = cleanup_stale_uninstallers(env.temp, own_exe_path())
     let update = reg_key_exists(uninstall_key(env)) || reg_key_exists(inno_key(env))
     let folder = install_folder(env)
     let target = join(folder, APP_EXE)
+    let _ = cleanup_install_leftovers(folder)
     if !quit_installed(folder) { return false }
     let bytes = read_bytes(source_exe) ?? { return false }
     let exe_size = bytes.len()
-    if !same_path(source_exe, target) {
-        if !ensure_dir(folder) { return false }
-        let tmp = join(folder, "aorta-${Win.current_pid()}.tmp")
+    if !ensure_dir(folder) { return false }
+    let ofl = join(folder, OFL_FILE)
+    let start_link = join(env.programs, SHORTCUT_FILE)
+    let desktop_link = join(env.desktop, SHORTCUT_FILE)
+    let ofl_existed = path_exists(ofl)
+    let start_existed = path_exists(start_link)
+    let desktop_existed = path_exists(desktop_link)
+    let key_existed = reg_key_exists(uninstall_key(env))
+    let same_target = same_path(source_exe, target)
+    let tmp = join(folder, "aorta-${Win.current_pid()}.tmp")
+    let backup = join(folder, "aorta-${Win.current_pid()}.bak")
+    let had_old = path_exists(target)
+    let replaced = false
+    let backup_made = false
+    let entry_started = false
+    let ok = write_ofl(folder)
+    if ok { ok = create_shortcut(start_link, target, folder, "Aorta keyboard launcher") }
+    if ok { ok = create_shortcut(desktop_link, target, folder, "Aorta keyboard launcher") }
+    if ok { ok = update_run_entry(env, target, update) }
+    if ok && !same_target {
         let _ = delete_file_if_exists(tmp)
-        if !write_bytes(tmp, bytes) {
-            let _ = delete_file_if_exists(tmp)
-            return false
+        ok = write_bytes(tmp, bytes)
+        if ok && had_old {
+            let _ = delete_file_if_exists(backup)
+            ok = copy_file(target, backup)
+            backup_made = ok
         }
-        if !replace_file(tmp, target) {
+        if ok { ok = step("backed-up") }
+        if ok {
+            ok = replace_file(tmp, target)
+            if ok {
+                replaced = true
+                ok = step("replaced")
+            } else {
+                let _ = delete_file_if_exists(tmp)
+            }
+        } else {
             let _ = delete_file_if_exists(tmp)
-            return false
         }
     }
-    if !write_ofl(folder) { return false }
-    if !create_shortcut(join(env.programs, SHORTCUT_FILE), target, folder, "Aorta keyboard launcher") { return false }
-    if !create_shortcut(join(env.desktop, SHORTCUT_FILE), target, folder, "Aorta keyboard launcher") { return false }
-    if !update_run_entry(env, target, update) { return false }
     let size_kb = ((exe_size + Win.ofl_size().to_u64() + 1023) / 1024).to_u32()
-    if !write_uninstall_entry(env, folder, target, version, size_kb) { return false }
+    if ok {
+        entry_started = true
+        ok = write_uninstall_entry(env, folder, target, version, size_kb)
+    }
+    if !ok {
+        if replaced {
+            if had_old {
+                let _ = replace_file(backup, target)
+            } else {
+                let _ = delete_file_retry(target)
+            }
+        } else if backup_made {
+            let _ = delete_file_if_exists(backup)
+        }
+        remove_created_install_files(ofl, ofl_existed, start_link, start_existed, desktop_link, desktop_existed)
+        if entry_started && !key_existed { let _ = reg_delete_tree(uninstall_key(env)) }
+        return false
+    }
+    if backup_made { let _ = delete_file_retry(backup) }
     let _ = migrate_inno(env, folder)
     true
 }
@@ -484,10 +677,15 @@ pub fn install(env: InstallEnv, source_exe: str, version: str) -> bool needs { W
 pub fn uninstall_files(env: InstallEnv, folder: str, delete_data: bool) -> bool needs { Win, Com, std.sys.Fs } {
     let dir = trim_dir(folder)
     let exe = join(dir, APP_EXE)
-    if !delete_file_retry(exe) { return false }
+    let _ = cleanup_install_leftovers(dir)
     let ok = true
     if !delete_file_if_exists(join(dir, OFL_FILE)) { ok = false }
-    if !delete_file_if_exists(join(env.programs, SHORTCUT_FILE)) { ok = false }
+    let start_link = join(env.programs, SHORTCUT_FILE)
+    if shortcut_target(start_link) is .Some(t) {
+        if same_path(t, exe) {
+            if !delete_file_if_exists(start_link) { ok = false }
+        }
+    }
     let desktop_link = join(env.desktop, SHORTCUT_FILE)
     if shortcut_target(desktop_link) is .Some(t) {
         if same_path(t, exe) {
@@ -501,16 +699,17 @@ pub fn uninstall_files(env: InstallEnv, folder: str, delete_data: bool) -> bool 
         }
     }
     if !ok { return false }
-    let key = uninstall_key(env)
-    if reg_key_exists(key) {
-        if !reg_delete_tree(key) { return false }
-    }
-    let _ = Win.remove_dir(wide(dir))
     if delete_data {
         let data = install_data_folder(env)
         if path_exists(data) {
             if !remove_tree(data) { return false }
         }
+    }
+    if !delete_file_retry(exe) { return false }
+    let _ = Win.remove_dir(wide(dir))
+    let key = uninstall_key(env)
+    if reg_key_exists(key) {
+        if !reg_delete_tree(key) { return false }
     }
     true
 }
@@ -524,6 +723,7 @@ fn wait_for_process(pid: u32) needs { Win } {
 }
 
 pub fn finish_uninstall(env: InstallEnv, pid: u32, delete_data: bool, folder: str) -> bool needs { Win, Com, std.sys.Fs } {
+    let _ = cleanup_stale_uninstallers(env.temp, own_exe_path())
     let registered = reg_get_string(uninstall_key(env), "InstallLocation") ?? { return false }
     if registered.is_empty() { return false }
     let dir = trim_dir(folder)
@@ -595,6 +795,7 @@ fn quote_arg(path: str) -> str {
 
 pub fn run_uninstall(quiet: bool) -> u8 needs { Win, Com, std.sys.Fs, std.sys.Env } {
     let env = real_env()
+    let _ = cleanup_stale_uninstallers(env.temp, own_exe_path())
     let folder = install_folder(env)
     let registered = reg_get_string(uninstall_key(env), "InstallLocation") ?? ""
     if registered.is_empty() || !same_path(registered, folder) {

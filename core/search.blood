@@ -1,7 +1,7 @@
 /// Matching and ranking. Everything here is pure.
 namespace aorta
 
-pub struct App { id: str, name: str, folded: str, target: str = "", sig: u64 = 0 }
+pub struct App { id: str, name: str, folded: str, aliases: Vec<str> = [], target: str = "", sig: u64 = 0 }
 
 pub struct FileEntry { name_start: u32, name_end: u32, dir: u32, folder: bool }
 
@@ -10,33 +10,89 @@ pub struct FileIndex { dirs: Vec<str>, entries: Vec<FileEntry>, names: Vec<u8> =
 @derive(Copy, Eq, Show)
 pub enum Kind { App, File, Folder, Web }
 
-pub struct Hit { kind: Kind, name: str, detail: str, target: str, score: u32 }
+pub struct Hit { kind: Kind, name: str, detail: str, target: str, score: u32, suggested: bool = false, path_row: bool = false, highlight: str = "", alias_match: bool = false }
 
 @derive(Copy)
 pub struct Use { count: u64, last: u64 }
 
 const APP_LIMIT: u64 = 30
+const SUGGESTION_LIMIT: u64 = 8
 const FILE_LIMIT: u64 = 40
 const DAY: u64 = 86400
-/// An app goes before a file that matches one tier better, but not before an exact file name.
+/// An app gets this lift so a start-matching app can outrank an exact file name.
 const APP_LIFT: u32 = 200
+/// An exact location alias gets this lift so it beats partly matching apps even when they are
+/// heavily used. A partial app can score at most 900 + 98 + APP_LIFT + 120 = 1318; an exact
+/// alias at 1100 + 220 = 1320 clears it. When such a location matches, an app whose own name
+/// equals the query gets the same lift so it stays first (1100 + 220 + APP_LIFT = 1520 > 1320 + 120 = 1440).
+const EXACT_LIFT: u32 = 220
+
+/// Lowercase a Unicode scalar and fold its accents to a base character.
+pub fn fold_cp(c: std.text.Char) -> u32 {
+    let l = std.text.lower_char(c)
+    let n: u32 = l
+    match n {
+        0xE0 | 0xE1 | 0xE2 | 0xE3 | 0xE4 | 0xE5 | 0x101 | 0x103 | 0x105 => 0x61,
+        0xE7 | 0x107 | 0x109 | 0x10B | 0x10D => 0x63,
+        0x10F | 0x111 => 0x64,
+        0xE8 | 0xE9 | 0xEA | 0xEB | 0x113 | 0x115 | 0x117 | 0x119 | 0x11B => 0x65,
+        0x11D | 0x11F | 0x121 | 0x123 => 0x67,
+        0xEC | 0xED | 0xEE | 0xEF | 0x129 | 0x12B | 0x12D | 0x12F | 0x130 | 0x131 => 0x69,
+        0x13A | 0x13C | 0x13E | 0x140 | 0x142 => 0x6C,
+        0xF1 | 0x144 | 0x146 | 0x148 | 0x14B => 0x6E,
+        0xF2 | 0xF3 | 0xF4 | 0xF5 | 0xF6 | 0xF8 | 0x14D | 0x14F | 0x151 => 0x6F,
+        0x155 | 0x157 | 0x159 => 0x72,
+        0x15B | 0x15D | 0x15F | 0x161 | 0x219 => 0x73,
+        0x163 | 0x165 | 0x167 | 0x21B => 0x74,
+        0xF9 | 0xFA | 0xFB | 0xFC | 0x16B | 0x16D | 0x16F | 0x171 | 0x173 => 0x75,
+        0x175 => 0x77,
+        0xFD | 0xFF | 0x177 => 0x79,
+        0x17A | 0x17C | 0x17E => 0x7A,
+        0x3AC | 0x3B1 | 0x391 => 0x3B1,
+        0x3AD | 0x3B5 | 0x395 => 0x3B5,
+        0x3AE | 0x3B7 | 0x397 => 0x3B7,
+        0x3AF | 0x390 | 0x3B9 | 0x399 | 0x3CA => 0x3B9,
+        0x3CC | 0x3BF | 0x39F => 0x3BF,
+        0x3B0 | 0x3C1 | 0x3C5 | 0x3A5 | 0x3CB => 0x3C5,
+        0x3C2 | 0x3C3 | 0x3A3 => 0x3C3,
+        0x3CE | 0x3C9 | 0x3A9 => 0x3C9,
+        0x451 | 0x454 => 0x435,
+        0x491 => 0x433,
+        _ => n,
+    }
+}
 
 /// Append one character lower case and without accents, the way `fold` does.
 pub fn push_fold(mut out: str, c: std.text.Char) {
     let l = std.text.lower_char(c)
-    let n: u32 = l
+    let n = fold_cp(c)
     match n {
-        0xE0 | 0xE1 | 0xE2 | 0xE3 | 0xE4 | 0xE5 | 0x105 => out.push("a"),
-        0xE7 | 0x107 | 0x10D => out.push("c"),
-        0xE8 | 0xE9 | 0xEA | 0xEB | 0x119 | 0x11B => out.push("e"),
-        0xEC | 0xED | 0xEE | 0xEF => out.push("i"),
-        0x142 => out.push("l"),
-        0xF1 | 0x144 | 0x148 => out.push("n"),
-        0xF2 | 0xF3 | 0xF4 | 0xF5 | 0xF6 | 0xF8 => out.push("o"),
-        0x15B | 0x161 => out.push("s"),
-        0xF9 | 0xFA | 0xFB | 0xFC | 0x16F => out.push("u"),
-        0xFD | 0xFF => out.push("y"),
-        0x17A | 0x17C | 0x17E => out.push("z"),
+        0x61 => out.push("a"),
+        0x63 => out.push("c"),
+        0x64 => out.push("d"),
+        0x65 => out.push("e"),
+        0x67 => out.push("g"),
+        0x69 => out.push("i"),
+        0x6C => out.push("l"),
+        0x6E => out.push("n"),
+        0x6F => out.push("o"),
+        0x72 => out.push("r"),
+        0x73 => out.push("s"),
+        0x74 => out.push("t"),
+        0x75 => out.push("u"),
+        0x77 => out.push("w"),
+        0x79 => out.push("y"),
+        0x7A => out.push("z"),
+        0x3B1 => out.push("α"),
+        0x3B5 => out.push("ε"),
+        0x3B7 => out.push("η"),
+        0x3B9 => out.push("ι"),
+        0x3BF => out.push("ο"),
+        0x3C3 => out.push("σ"),
+        0x3C5 => out.push("υ"),
+        0x3C9 => out.push("ω"),
+        0x435 => out.push("е"),
+        0x433 => out.push("г"),
         _ => std.text.push_char(mut out, l),
     }
 }
@@ -70,6 +126,14 @@ pub fn fold(s: str) -> str {
 
 const MASK_BITS: u64 = 26
 const BLOOM_BITS: u64 = 38
+/// Each digit shares a letter's presence bit, chosen so ordinary queries rarely use it.
+/// A file with the digit sets the bit too, so the mask can only have false positives.
+const DIGIT_LETTERS: str = "wkbyujvfhc"
+
+fn digit_letter_bit(c: u8) -> u64 {
+    let letter = DIGIT_LETTERS.byte((c - '0').to_u64())
+    1u64 << (letter - 'a').to_u64()
+}
 
 /// One bit for each adjacent byte pair, in the upper half of a signature.
 fn bigram_bit(a: u8, b: u8) -> u64 {
@@ -97,7 +161,11 @@ fn fold_bytes_into(b: [u8], mut out: Vec<u8>) -> u64 {
         for i in start..end {
             let raw = b[i]
             let c = if raw >= 'A' && raw <= 'Z' { raw + 32 } else { raw }
-            if c >= 'a' && c <= 'z' { sig = sig | (1u64 << (c - 'a').to_u64()) }
+            if c >= 'a' && c <= 'z' {
+                sig = sig | (1u64 << (c - 'a').to_u64())
+            } else if c >= '0' && c <= '9' {
+                sig = sig | digit_letter_bit(c)
+            }
             if have { sig = sig | bigram_bit(prev, c) }
             prev = c
             have = true
@@ -111,7 +179,11 @@ fn fold_bytes_into(b: [u8], mut out: Vec<u8>) -> u64 {
     let m = fb.len()
     for i in 0..m {
         let c = fb[i]
-        if c >= 'a' && c <= 'z' { sig = sig | (1u64 << (c - 'a').to_u64()) }
+        if c >= 'a' && c <= 'z' {
+            sig = sig | (1u64 << (c - 'a').to_u64())
+        } else if c >= '0' && c <= '9' {
+            sig = sig | digit_letter_bit(c)
+        }
         if i > 0 { sig = sig | bigram_bit(fb[i - 1], c) }
         out.push_byte(c)
     }
@@ -134,9 +206,19 @@ fn name_mask(s: str) -> u64 {
     m
 }
 
+/// The letters in an app's shown name and its folded aliases.
+pub fn app_mask(folded: str, aliases: Vec<str>) -> u64 {
+    let m = name_mask(folded)
+    for a in aliases { m = m | name_mask(a) }
+    m
+}
+
 fn add_word_bloom(b: [u8], start: u64, end: u64, mut m: u64) -> u64 {
     if end >= start + 2 {
         for j in start..end - 1 { m = m | bigram_bit(b[j], b[j + 1]) }
+    } else if end == start + 1 {
+        let c = b[start]
+        if c >= '0' && c <= '9' { m = m | digit_letter_bit(c) }
     }
     m
 }
@@ -156,7 +238,16 @@ fn query_bloom(q: str) -> u64 {
     add_word_bloom(b, start, n, mut m)
 }
 
-/// Byte ranges of the non-empty space-separated query words, as start/end pairs.
+fn same_query_word(q: [u8], a: u64, b: u64, c: u64, d: u64) -> bool {
+    if b - a != d - c { return false }
+    for i in 0..(b - a) {
+        if q[a + i] != q[c + i] { return false }
+    }
+    true
+}
+
+/// Byte ranges of the distinct non-empty space-separated query words with their multiplicity,
+/// as start/end/count triples.
 fn split_words(q: str) -> Vec<u64> {
     let b: [u8] = q
     let n = b.len()
@@ -165,20 +256,61 @@ fn split_words(q: str) -> Vec<u64> {
     for i in 0..n {
         if b[i] == 32 {
             if i > start {
-                out.push(start)
-                out.push(i)
+                push_query_word(b, mut out, start, i)
             }
             start = i + 1
         }
     }
     if n > start {
-        out.push(start)
-        out.push(n)
+        push_query_word(b, mut out, start, n)
     }
     out
 }
 
+fn push_query_word(q: [u8], mut out: Vec<u64>, start: u64, end: u64) {
+    let k: u64 = 0
+    while k < out.len() {
+        if same_query_word(q, out[k], out[k + 1], start, end) {
+            out[k + 2] += 1
+            return
+        }
+        k += 3
+    }
+    out.push(start)
+    out.push(end)
+    out.push(1)
+}
+
 fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 128 }
+
+fn is_word_scalar(c: u32) -> bool { (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c >= 128 }
+
+/// Decode the UTF-8 scalar of a folded string at byte offset `at`: value and byte length.
+fn utf8_scalar(b: [u8], at: u64) -> (u32, u64) {
+    let c = b[at]
+    if c < 128 { return (c.to_u32(), 1) }
+    if c < 0xE0 {
+        if at + 1 >= b.len() { return (c.to_u32(), 1) }
+        return ((((c & 0x1F).to_u32()) << 6) | (b[at + 1] & 0x3F).to_u32(), 2)
+    }
+    if c < 0xF0 {
+        if at + 2 >= b.len() { return (c.to_u32(), 1) }
+        return ((((c & 0x0F).to_u32()) << 12) | (((b[at + 1] & 0x3F).to_u32()) << 6) | (b[at + 2] & 0x3F).to_u32(), 3)
+    }
+    if at + 3 >= b.len() { return (c.to_u32(), 1) }
+    ((((c & 0x07).to_u32()) << 18) | (((b[at + 1] & 0x3F).to_u32()) << 12) | (((b[at + 2] & 0x3F).to_u32()) << 6) | (b[at + 3] & 0x3F).to_u32(), 4)
+}
+
+fn scalar_count(b: [u8]) -> u64 {
+    let n: u64 = 0
+    let pos: u64 = 0
+    while pos < b.len() {
+        let s = utf8_scalar(b, pos)
+        pos += s.1
+        n += 1
+    }
+    n
+}
 
 /// How well `needle` sits in `hay`: 3 at the start, 2 at the start of a word, 1 inside, 0 nowhere.
 fn place_of(hay: [u8], needle: [u8]) -> u32 {
@@ -206,24 +338,41 @@ fn place_of(hay: [u8], needle: [u8]) -> u32 {
 
 /// "vsc" for "visual studio code".
 fn has_initials(hay: [u8], needle: [u8]) -> bool {
-    let n: u64 = 0
-    for i in 0..hay.len() {
-        if n == needle.len() { break }
-        if (i == 0 || !is_word(hay[i - 1])) && hay[i] == needle[n] { n += 1 }
+    let hn = hay.len()
+    let npos: u64 = 0
+    let pos: u64 = 0
+    let boundary = true
+    while pos < hn && npos < needle.len() {
+        let s = utf8_scalar(hay, pos)
+        if boundary {
+            let q = utf8_scalar(needle, npos)
+            if s.0 == q.0 { npos += q.1 }
+        }
+        boundary = !is_word_scalar(s.0)
+        pos += s.1
     }
-    n == needle.len()
+    npos >= needle.len()
 }
 
 fn is_subsequence(hay: [u8], needle: [u8]) -> bool {
     let hn = hay.len()
     let nn = needle.len()
-    let n: u64 = 0
+    let npos: u64 = 0
     let pos: u64 = 0
-    while n < nn {
-        let i = std.bytes.find_byte(hay, pos, hn, needle[n])
-        if i >= hn { return false }
-        pos = i + 1
-        n += 1
+    while npos < nn {
+        if pos >= hn { return false }
+        let q = utf8_scalar(needle, npos)
+        let found = false
+        while pos < hn {
+            let s = utf8_scalar(hay, pos)
+            pos += s.1
+            if s.0 == q.0 {
+                found = true
+                break
+            }
+        }
+        if !found { return false }
+        npos += q.1
     }
     true
 }
@@ -240,25 +389,217 @@ fn score_prepared(q: [u8], words: [u64], name: [u8], loose: bool) -> u32 {
         1 => { return 500 + shorter }
         _ => {}
     }
-    if words.len() > 2 {
-        let count: u32 = 0
-        let sum: u32 = 0
-        let all = true
-        for k in 0..words.len() / 2 {
-            let p = place_of(name, q[words[k * 2]..words[k * 2 + 1]])
-            if p == 0 {
-                all = false
-                break
-            }
-            count += 1
-            sum += p
+    let k: u64 = 0
+    let count: u32 = 0
+    let sum: u32 = 0
+    let all = true
+    while k < words.len() {
+        let p = place_of(name, q[words[k]..words[k + 1]])
+        if p == 0 {
+            all = false
+            break
         }
-        if all && count > 1 { return 400 + 100 * sum / count + shorter }
+        let mult = words[k + 2].to_u32()
+        count += mult
+        sum += p * mult
+        k += 3
     }
-    if loose && qlen > 1 {
-        if has_initials(name, q) { return 700 + shorter }
-        if qlen > 2 && is_subsequence(name, q) { return 100 + shorter }
+    if all && count > 1 { return 400 + 100 * sum / count + shorter }
+    if loose {
+        let qchars = scalar_count(q)
+        if qchars > 1 {
+            if has_initials(name, q) { return 700 + shorter }
+            if qchars > 2 && is_subsequence(name, q) { return 100 + shorter }
+        }
     }
+    0
+}
+
+/// True when every distinct query word is one ASCII byte, so a file scan can score with one
+/// word-at-a-time scan per query byte.
+fn all_single_byte_words(q: [u8], words: [u64]) -> bool {
+    if words.is_empty() { return false }
+    let k: u64 = 0
+    while k < words.len() {
+        if words[k + 1] - words[k] != 1 { return false }
+        if q[words[k]] >= 128 { return false }
+        k += 3
+    }
+    true
+}
+
+/// Place of one ASCII byte in a folded name, scanning eight bytes at a time.
+fn place_byte(name: [u8], b: u8) -> u32 {
+    let n = name.len()
+    if n == 0 { return 0 }
+    if name[0] == b { return 3 }
+    let best: u32 = 0
+    let bcast = b.to_u64() * 0x0101010101010101u64
+    let low7 = 0x7F7F7F7F7F7F7F7Fu64
+    let highs = 0x8080808080808080u64
+    let pos: u64 = 0
+    if n >= 8 {
+        let last = n - 8
+        while pos < last {
+            let v = std.bytes.load_u64_le(name, pos) ^ bcast
+            let z = (((((v & low7) + low7) | v) ^ 0xFFFFFFFFFFFFFFFFu64)) & highs
+            while z != 0 {
+                let bit = std.u64.trailing_zeros(z)
+                let i = pos + (bit >> 3)
+                if !is_word(name[i - 1]) { return 2 }
+                best = 1
+                z = std.u64.clear_lowest(z)
+            }
+            pos += 8
+        }
+        let skip = pos - last
+        let v = std.bytes.load_u64_le(name, last) ^ bcast
+        let z = (((((v & low7) + low7) | v) ^ 0xFFFFFFFFFFFFFFFFu64)) & highs
+        z = z & (0xFFFFFFFFFFFFFFFFu64 << (skip * 8))
+        while z != 0 {
+            let bit = std.u64.trailing_zeros(z)
+            let i = last + (bit >> 3)
+            if !is_word(name[i - 1]) { return 2 }
+            best = 1
+            z = std.u64.clear_lowest(z)
+        }
+    } else {
+        while pos < n {
+            if name[pos] == b {
+                if !is_word(name[pos - 1]) { return 2 }
+                best = 1
+            }
+            pos += 1
+        }
+    }
+    best
+}
+
+/// Same scores as `score_prepared` for an `all_single_byte_words` query on files (`loose` false).
+fn score_prepared_single(q: [u8], words: [u64], name: [u8], loose: bool) -> u32 {
+    if loose { return score_prepared(q, words, name, true) }
+    let qlen = q.len()
+    let nlen = name.len()
+    if qlen == 0 || nlen == 0 { return 0 }
+    let shorter = 99 - std.num.min(nlen, 99).to_u32()
+    if nlen == qlen && std.bytes.eq(name, q) { return 1100 }
+    let can_full = qlen <= nlen
+    let first = q[0]
+    let p_first: u32 = if can_full { 0 } else { place_byte(name, first) }
+    let full_any = false
+    if can_full {
+        if name[0] == first { p_first = 3 }
+        let last_full = nlen - qlen
+        let bcast = first.to_u64() * 0x0101010101010101u64
+        let low7 = 0x7F7F7F7F7F7F7F7Fu64
+        let highs = 0x8080808080808080u64
+        let pos: u64 = 0
+        if nlen >= 8 {
+            let last_chunk = nlen - 8
+            while pos < last_chunk {
+                let v = std.bytes.load_u64_le(name, pos) ^ bcast
+                let z = (((((v & low7) + low7) | v) ^ 0xFFFFFFFFFFFFFFFFu64)) & highs
+                while z != 0 {
+                    let bit = std.u64.trailing_zeros(z)
+                    let i = pos + (bit >> 3)
+                    if p_first < 2 {
+                        if i == 0 { p_first = 3 }
+                        else if !is_word(name[i - 1]) { p_first = 2 }
+                        else if p_first == 0 { p_first = 1 }
+                    }
+                    if i <= last_full {
+                        let matched = if qlen == 3 {
+                            name[i + 1] == q[1] && name[i + 2] == q[2]
+                        } else {
+                            let n: u64 = 1
+                            while n < qlen && name[i + n] == q[n] { n += 1 }
+                            n == qlen
+                        }
+                        if matched {
+                            if i == 0 { return 900 + shorter }
+                            if !is_word(name[i - 1]) { return 800 + shorter }
+                            full_any = true
+                        }
+                    }
+                    z = std.u64.clear_lowest(z)
+                }
+                pos += 8
+            }
+            let skip = pos - last_chunk
+            let v = std.bytes.load_u64_le(name, last_chunk) ^ bcast
+            let z = (((((v & low7) + low7) | v) ^ 0xFFFFFFFFFFFFFFFFu64)) & highs
+            z = z & (0xFFFFFFFFFFFFFFFFu64 << (skip * 8))
+            while z != 0 {
+                let bit = std.u64.trailing_zeros(z)
+                let i = last_chunk + (bit >> 3)
+                if p_first < 2 {
+                    if i == 0 { p_first = 3 }
+                    else if !is_word(name[i - 1]) { p_first = 2 }
+                    else if p_first == 0 { p_first = 1 }
+                }
+                if i <= last_full {
+                    let matched = if qlen == 3 {
+                        name[i + 1] == q[1] && name[i + 2] == q[2]
+                    } else {
+                        let n: u64 = 1
+                        while n < qlen && name[i + n] == q[n] { n += 1 }
+                        n == qlen
+                    }
+                    if matched {
+                        if i == 0 { return 900 + shorter }
+                        if !is_word(name[i - 1]) { return 800 + shorter }
+                        full_any = true
+                    }
+                }
+                z = std.u64.clear_lowest(z)
+            }
+        } else {
+            while pos < nlen {
+                if name[pos] == first {
+                    if p_first < 2 {
+                        if pos == 0 { p_first = 3 }
+                        else if !is_word(name[pos - 1]) { p_first = 2 }
+                        else if p_first == 0 { p_first = 1 }
+                    }
+                    if pos <= last_full {
+                        let matched = if qlen == 3 {
+                            name[pos + 1] == q[1] && name[pos + 2] == q[2]
+                        } else {
+                            let n: u64 = 1
+                            while n < qlen && name[pos + n] == q[n] { n += 1 }
+                            n == qlen
+                        }
+                        if matched {
+                            if pos == 0 { return 900 + shorter }
+                            if !is_word(name[pos - 1]) { return 800 + shorter }
+                            full_any = true
+                        }
+                    }
+                }
+                pos += 1
+            }
+        }
+    }
+    if p_first == 0 { return 0 }
+    if full_any { return 500 + shorter }
+    if words.len() == 3 {
+        let mult = words[2].to_u32()
+        if mult > 1 { return 400 + 100 * p_first + shorter }
+        return 0
+    }
+    let count: u32 = words[2].to_u32()
+    let sum: u32 = p_first * count
+    let k: u64 = 3
+    while k < words.len() {
+        let b = q[words[k]]
+        let p = place_byte(name, b)
+        if p == 0 { return 0 }
+        let mult = words[k + 2].to_u32()
+        count += mult
+        sum += p * mult
+        k += 3
+    }
+    if count > 1 { return 400 + 100 * sum / count + shorter }
     0
 }
 
@@ -400,21 +741,23 @@ fn stable_sort_by<T: ?Discard>(mut items: Vec<T>, cmp: |T, T| -> Ordering from {
 }
 
 @derive(Copy)
-struct Ranked { at: u64, score: u32 }
+struct Ranked { at: u64, score: u32, shown: bool = true }
 
 /// The best `limit` of a stream, kept in a heap whose root is the worst kept item.
 struct Best { items: Vec<Ranked>, limit: u64 }
 
 fn ranks_before(a: Ranked, b: Ranked) -> bool {
-    if a.score == b.score { a.at < b.at } else { a.score > b.score }
+    if a.score != b.score { return a.score > b.score }
+    if a.shown != b.shown { return a.shown }
+    a.at < b.at
 }
 
 fn Best.floor(b: Best) -> u32 {
     if b.items.len() < b.limit { 0 } else { b.items[0].score }
 }
 
-fn Best.add(mut b: Best, at: u64, score: u32) {
-    let cand = Ranked { at, score }
+fn Best.add(mut b: Best, at: u64, score: u32, shown: bool) {
+    let cand = Ranked { at, score, shown }
     if b.items.len() < b.limit {
         b.items.push(cand)
         let mut_i = b.items.len() - 1
@@ -441,16 +784,367 @@ fn Best.add(mut b: Best, at: u64, score: u32) {
 }
 
 fn Best.settle(mut b: Best) {
-    stable_sort_by(mut b.items, { x, y => if x.score == y.score { x.at.cmp(y.at) } else { y.score.cmp(x.score) } })
+    stable_sort_by(mut b.items, { x, y =>
+        if x.score != y.score { y.score.cmp(x.score) }
+        else if x.shown != y.shown { if x.shown { .Less } else { .Greater } }
+        else { x.at.cmp(y.at) }
+    })
 }
 
 pub fn app_target(id: str) -> str { "shell:AppsFolder\\$id" }
 
+/// Resolved empty-query suggestions and the time their seven-day window may next change.
+pub struct Suggestions { hits: Vec<Hit> = [], stale_at: u64 = 0 }
+
+@derive(Copy)
+struct SuggestionRank { kind: u8, index: u64, recent: u64, count: u64, last: u64 }
+
+/// Folded name used to break suggestion ties, including named locations.
+fn rank_name(a: SuggestionRank, apps: Vec<App>, files: FileIndex, locations: Vec<Location>) -> str {
+    if a.kind == 0 { return apps[a.index].folded.clone() }
+    if a.kind == 1 {
+        let start = files.offsets[a.index].to_u64()
+        let end = files.offsets[a.index + 1].to_u64()
+        return std.text.from_utf8_slice(files.packed[start..end]) ?? ""
+    }
+    fold(location_name(locations[a.index]))
+}
+
+/// Lower case without stripping accents or trimming whitespace, so Windows paths that differ
+/// only by accent or surrounding spaces stay distinct.
+fn lower_str(s: str) -> str {
+    let b: [u8] = s
+    let ascii = true
+    for c in b {
+        if c >= 128 {
+            ascii = false
+            break
+        }
+    }
+    if ascii {
+        let out = std.text.with_capacity(b.len())
+        for c in b {
+            if c >= 'A' && c <= 'Z' { out.push_byte(c + 32) } else { out.push_byte(c) }
+        }
+        return out
+    }
+    let out: str = ""
+    for c in s.chars() { std.text.push_char(mut out, std.text.lower_char(c)) }
+    out
+}
+
+fn path_key(s: str) -> str {
+    let slashed = s.replace("/", "\\")
+    let lowered = lower_str(slashed)
+    let b: [u8] = lowered
+    let end = b.len()
+    while end > 0 && b[end - 1] == 92 { end -= 1 }
+    if end == 0 || end == b.len() { return lowered }
+    let out = std.text.with_capacity(end)
+    out.push(lowered[0..end])
+    out
+}
+
+fn last_sep(b: [u8]) -> i64 {
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if b[i] == 92 { return i.to_i64() }
+    }
+    -1
+}
+
+fn bytes_less(a: [u8], b: [u8]) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}
+
+fn pick_before(a: SuggestionRank, b: SuggestionRank, apps: Vec<App>, files: FileIndex, locations: Vec<Location>) -> bool {
+    if a.recent != b.recent { return a.recent > b.recent }
+    if a.count != b.count { return a.count > b.count }
+    if a.last != b.last { return a.last > b.last }
+    if a.kind == 2 || b.kind == 2 {
+        let an = rank_name(a, apps, files, locations)
+        let bn = rank_name(b, apps, files, locations)
+        if an != bn { return an.cmp(bn) == .Less }
+    } else if a.kind == 0 && b.kind == 0 {
+        let an = apps[a.index].folded
+        let bn = apps[b.index].folded
+        if an != bn { return an.cmp(bn) == .Less }
+    } else if a.kind == 1 && b.kind == 1 {
+        let a0 = files.offsets[a.index].to_u64()
+        let a1 = files.offsets[a.index + 1].to_u64()
+        let b0 = files.offsets[b.index].to_u64()
+        let b1 = files.offsets[b.index + 1].to_u64()
+        let an = files.packed[a0..a1]
+        let bn = files.packed[b0..b1]
+        if !std.bytes.eq(an, bn) { return bytes_less(an, bn) }
+    } else if a.kind == 0 {
+        let an: [u8] = apps[a.index].folded
+        let b0 = files.offsets[b.index].to_u64()
+        let b1 = files.offsets[b.index + 1].to_u64()
+        let bn = files.packed[b0..b1]
+        if !std.bytes.eq(an, bn) { return bytes_less(an, bn) }
+    } else {
+        let a0 = files.offsets[a.index].to_u64()
+        let a1 = files.offsets[a.index + 1].to_u64()
+        let an = files.packed[a0..a1]
+        let bn: [u8] = apps[b.index].folded
+        if !std.bytes.eq(an, bn) { return bytes_less(an, bn) }
+    }
+    if a.kind != b.kind { return a.kind < b.kind }
+    a.index < b.index
+}
+
+fn add_pick(mut top: [SuggestionRank; 8], n: u64, cand: SuggestionRank, apps: Vec<App>, files: FileIndex, locations: Vec<Location>) -> u64 {
+    if n >= SUGGESTION_LIMIT && !pick_before(cand, top[7], apps, files, locations) { return n }
+    let at = n
+    for k in 0..n {
+        if pick_before(cand, top[k], apps, files, locations) {
+            at = k
+            break
+        }
+    }
+    let slot = if n < SUGGESTION_LIMIT { n } else { SUGGESTION_LIMIT - 1 }
+    let j = slot
+    while j > at {
+        top[j] = top[j - 1]
+        j -= 1
+    }
+    top[at] = cand
+    if n < SUGGESTION_LIMIT { n + 1 } else { n }
+}
+
+fn app_suggested(suggestions: Suggestions, a: App) -> bool {
+    if a.target.is_empty() {
+        let target = app_target(a.id)
+        for h in suggestions.hits {
+            if h.kind == .App && h.target == target { return true }
+        }
+    } else {
+        for h in suggestions.hits {
+            if h.kind == .App && h.target == a.target { return true }
+        }
+    }
+    false
+}
+
+/// Resolve usage targets once into the top recent suggestions across apps, indexed files and
+/// named locations. Paths match Windows-style: case-insensitive, either slash, and accents
+/// stay distinct. Web and stale targets drop.
+pub fn resolve_suggestions(apps: Vec<App>, files: FileIndex, locations: Vec<Location>, usage: Map<str, Use>, recent: Vec<Open>, now: u64) -> Suggestions {
+    let stale_at: u64 = u64.MAX
+    let recent_by_key: Map<str, u64> = Map.new()
+    for open in recent {
+        if !open_in_window(open.at, now) { continue }
+        let key = path_key(open.target)
+        let cur: u64 = recent_by_key.lookup(key) ?? 0
+        recent_by_key.insert(key, cur + 1)
+        let leave = if open.at > u64.MAX - RECENT_WINDOW { u64.MAX } else { open.at + RECENT_WINDOW }
+        if leave < stale_at { stale_at = leave }
+    }
+    let usage_by_key: Map<str, Use> = Map.new()
+    usage.for_each { target, u =>
+        let key = path_key(target)
+        let prev = usage_by_key.lookup(key)
+        if prev is .Some(old) {
+            let merged = Use { count: old.count + u.count, last: std.num.max(old.last, u.last) }
+            usage_by_key.insert(key, merged)
+        } else {
+            usage_by_key.insert(key, Use { count: u.count, last: u.last })
+        }
+    }
+    let top: [SuggestionRank; 8] = [SuggestionRank { kind: 0, index: 0, recent: 0, count: 0, last: 0 }; 8]
+    let n: u64 = 0
+    if !recent_by_key.is_empty() {
+        for i in 0..apps.len() {
+            let a = apps[i]
+            let key = if a.target.is_empty() { path_key(app_target(a.id)) } else { path_key(a.target) }
+            let recent_count: u64 = recent_by_key.lookup(key) ?? 0
+            if recent_count == 0 { continue }
+            let life = usage_by_key.lookup(key)
+            let use = if life is .Some(v) { v } else { Use { count: 0, last: 0 } }
+            let cand = SuggestionRank { kind: 0, index: i, recent: recent_count, count: use.count, last: use.last }
+            n = add_pick(mut top, n, cand, apps, files, locations)
+        }
+        if !files.entries.is_empty() && !files.dirs.is_empty() && files.offsets.len() == files.entries.len() + 1 {
+            let dir_lookup: Map<str, u32> = Map.new()
+            for d in 0..files.dirs.len() {
+                let dk = path_key(files.dirs[d])
+                if dir_lookup.lookup(dk).is_none() { dir_lookup.insert(dk, d.to_u32()) }
+            }
+            let cand_full: Vec<str> = []
+            let cand_file: Vec<str> = []
+            let cand_packed: Vec<str> = []
+            let cand_dir: Vec<u64> = []
+            let cand_recent: Vec<u64> = []
+            recent_by_key.for_each { key, count =>
+                let kb: [u8] = key
+                let sep = last_sep(kb)
+                if sep >= 0 {
+                    let cut = sep.to_u64()
+                    if cut + 1 < key.len() {
+                        let dir_key = key[0..cut]
+                        if dir_lookup.lookup(dir_key) is .Some(di) {
+                            let file_key = key[cut + 1..].clone()
+                            cand_full.push(key.clone())
+                            cand_packed.push(fold(file_key))
+                            cand_file.push(file_key)
+                            cand_dir.push(di.to_u64())
+                            cand_recent.push(count)
+                        }
+                    }
+                }
+            }
+            if !cand_full.is_empty() {
+                let heads: Vec<i32> = Vec.filled<i32>(files.dirs.len(), -1i32)
+                let next: Vec<i32> = Vec.filled<i32>(cand_full.len(), -1i32)
+                for k in 0..cand_full.len() {
+                    let d = cand_dir[k]
+                    next[k] = heads[d]
+                    heads[d] = k.to_i32()
+                }
+                let matched: Vec<i32> = Vec.filled<i32>(cand_full.len(), -1i32)
+                for i in 0..files.entries.len() {
+                    let e = files.entries[i]
+                    let h = heads[e.dir.to_u64()]
+                    if h < 0 { continue }
+                    let start = files.offsets[i].to_u64()
+                    let end = files.offsets[i + 1].to_u64()
+                    let packed_slice = files.packed[start..end]
+                    let k = h
+                    while k >= 0 {
+                        let ku = k.to_u64()
+                        if matched[ku] < 0 {
+                            let fk: [u8] = cand_packed[ku]
+                            if std.bytes.eq(packed_slice, fk) {
+                                let ns = e.name_start.to_u64()
+                                let ne = e.name_end.to_u64()
+                                let real = std.text.from_utf8_slice(files.names[ns..ne]) ?? ""
+                                let actual: [u8] = lower_str(real)
+                                let want: [u8] = cand_file[ku]
+                                if std.bytes.eq(actual, want) { matched[ku] = i.to_i32() }
+                            }
+                        }
+                        k = next[ku]
+                    }
+                }
+                let shortcuts: Set<str> = Set.new()
+                let have_shortcuts = false
+                for k in 0..cand_full.len() {
+                    let m = matched[k]
+                    if m < 0 { continue }
+                    let idx = m.to_u64()
+                    let e = files.entries[idx]
+                    let start = files.offsets[idx].to_u64()
+                    let end = files.offsets[idx + 1].to_u64()
+                    let shortcut = if end >= start + 4 && std.bytes.ends_with(files.packed[start..end], ".lnk") {
+                        let stem: str = std.text.from_utf8_slice(files.packed[start..end - 4]) ?? ""
+                        if !have_shortcuts {
+                            for a in apps { let _ = shortcuts.insert(a.folded.clone()) }
+                            have_shortcuts = true
+                        }
+                        shortcuts.contains(stem)
+                    } else { false }
+                    if shortcut { continue }
+                    let key = cand_full[k]
+                    if has_location_path(locations, key) { continue }
+                    let life = usage_by_key.lookup(key)
+                    let use = if life is .Some(v) { v } else { Use { count: 0, last: 0 } }
+                    let cand = SuggestionRank { kind: 1, index: idx, recent: cand_recent[k], count: use.count, last: use.last }
+                    n = add_pick(mut top, n, cand, apps, files, locations)
+                }
+            }
+        }
+        for i in 0..locations.len() {
+            let l = locations[i]
+            let key = location_key(l)
+            let recent_count: u64 = recent_by_key.lookup(key) ?? 0
+            if recent_count == 0 { continue }
+            let life = usage_by_key.lookup(key)
+            let use = if life is .Some(v) { v } else { Use { count: 0, last: 0 } }
+            let cand = SuggestionRank { kind: 2, index: i, recent: recent_count, count: use.count, last: use.last }
+            n = add_pick(mut top, n, cand, apps, files, locations)
+        }
+    }
+    let hits: Vec<Hit> = Vec.with_capacity(SUGGESTION_LIMIT)
+    for k in 0..n {
+        let p = top[k]
+        if p.kind == 0 {
+            let a = apps[p.index]
+            let target = if a.target.is_empty() { app_target(a.id) } else { a.target.clone() }
+            hits.push(Hit { kind: .App, name: a.name.clone(), detail: "", target, score: APP_LIFT + 2, suggested: true })
+        } else if p.kind == 1 {
+            let e = files.entries[p.index]
+            let dir = files.dirs[e.dir.to_u64()]
+            let name = std.text.from_utf8_slice(files.names[e.name_start.to_u64()..e.name_end.to_u64()]) ?? ""
+            let target = "$dir\\$name"
+            hits.push(Hit { kind: if e.folder { .Folder } else { .File }, name, detail: dir.clone(), target, score: APP_LIFT + 2, suggested: true })
+        } else {
+            let l = locations[p.index]
+            let name = location_name(l)
+            hits.push(Hit { kind: .Folder, name, detail: l.path.clone(), target: l.path.clone(), score: APP_LIFT + 2, suggested: true })
+        }
+    }
+    Suggestions { hits, stale_at }
+}
+
+/// Empty-query hits from resolved suggestions and the existing boost-ordered Apps section.
+pub fn search_empty(apps: Vec<App>, usage: Map<str, Use>, suggestions: Suggestions, now: u64) -> Vec<Hit> {
+    let hits: Vec<Hit> = Vec.with_capacity(SUGGESTION_LIMIT + APP_LIMIT)
+    for k in 0..suggestions.hits.len() {
+        let h = suggestions.hits[k]
+        hits.push(Hit { kind: h.kind, name: h.name.clone(), detail: h.detail.clone(), target: h.target.clone(), score: h.score, suggested: true })
+    }
+    let best = Best { items: [], limit: APP_LIMIT }
+    for i in 0..apps.len() {
+        let a = apps[i]
+        if app_suggested(suggestions, a) { continue }
+        let extra = if usage.is_empty() {
+            0
+        } else if a.target.is_empty() {
+            boost_of(usage, app_target(a.id), now)
+        } else {
+            boost_of(usage, a.target, now)
+        }
+        best.add(i, 1 + APP_LIFT + extra, true)
+    }
+    best.settle()
+    for r in best.items {
+        let a = apps[r.at]
+        let target: str = if a.target.is_empty() { app_target(a.id) } else { a.target.clone() }
+        hits.push(Hit { kind: .App, name: a.name.clone(), detail: "", target, score: r.score, suggested: false })
+    }
+    hits
+}
+
+fn sort_hits(mut hits: Vec<Hit>) {
+    stable_sort_by(mut hits, { a, b => b.score.cmp(a.score) })
+}
+
 /// The rows to show. `apps` must be sorted by name: that order breaks ties.
-pub fn search(query: str, apps: Vec<App>, files: FileIndex, usage: Map<str, Use>, now: u64) -> Vec<Hit> {
+pub fn search(query: str, apps: Vec<App>, files: FileIndex, usage: Map<str, Use>, recent: Vec<Open>, now: u64) -> Vec<Hit> {
+    search_locations(query, apps, files, [], .None, usage, recent, now)
+}
+
+/// Like `search`, with named locations and an already-checked typed path row.
+pub fn search_locations(query: str, apps: Vec<App>, files: FileIndex, locations: Vec<Location>, typed: Option<TypedPathHit>, usage: Map<str, Use>, recent: Vec<Open>, now: u64) -> Vec<Hit> {
+    search_with_path(query, apps, files, locations, TypedPathResults { exact: typed.clone(), siblings: [] }, usage, recent, now)
+}
+
+/// Like `search_locations`, with typed path completions from the launcher cache.
+pub fn search_with_path(query: str, apps: Vec<App>, files: FileIndex, locations: Vec<Location>, typed: TypedPathResults, usage: Map<str, Use>, recent: Vec<Open>, now: u64) -> Vec<Hit> {
     let q = fold(query)
     let qb: [u8] = q
     let qlen = qb.len()
+    if qlen == 0 {
+        let suggestions = resolve_suggestions(apps, files, locations, usage, recent, now)
+        return search_empty(apps, usage, suggestions, now)
+    }
+    let qchars = char_count(q)
     let space = false
     for b in qb {
         if b == 32 {
@@ -460,13 +1154,29 @@ pub fn search(query: str, apps: Vec<App>, files: FileIndex, usage: Map<str, Use>
     }
     let words: Vec<u64> = if space { split_words(q) } else { [] }
     let qmask = name_mask(q)
+    let exact_location = false
+    if qchars >= 2 && !locations.is_empty() {
+        for l in locations {
+            if location_score_prepared(qb, words, l) == 1100 + EXACT_LIFT {
+                exact_location = true
+                break
+            }
+        }
+    }
     let hits: Vec<Hit> = []
     let best = Best { items: [], limit: APP_LIMIT }
     for i in 0..apps.len() {
         let a = apps[i]
-        if qlen != 0 && a.sig != 0 && (a.sig & qmask) != qmask { continue }
-        // Every app is a match for nothing, and the ones in use go first.
-        let base = if qlen == 0 { 1 } else { score_prepared(qb, words, a.folded, true) }
+        if a.sig != 0 && (a.sig & qmask) != qmask { continue }
+        let base = score_prepared(qb, words, a.folded, true)
+        let shown = base > 0
+        for alias in a.aliases {
+            let alias_base = score_prepared(qb, words, alias, true)
+            if alias_base > base {
+                base = alias_base
+                shown = false
+            }
+        }
         if base > 0 {
             let extra = if usage.is_empty() {
                 0
@@ -475,22 +1185,80 @@ pub fn search(query: str, apps: Vec<App>, files: FileIndex, usage: Map<str, Use>
             } else {
                 boost_of(usage, a.target, now)
             }
-            best.add(i, base + APP_LIFT + extra)
+            let exact = if base == 1100 && exact_location { EXACT_LIFT } else { 0 }
+            best.add(i, base + APP_LIFT + exact + extra, shown)
         }
     }
     best.settle()
     for r in best.items {
         let a = apps[r.at]
         let target: str = if a.target.is_empty() { app_target(a.id) } else { a.target.clone() }
-        hits.push(Hit { kind: .App, name: a.name.clone(), detail: "", target, score: r.score })
+        hits.push(Hit { kind: .App, name: a.name.clone(), detail: "", target, score: r.score, alias_match: !r.shown })
     }
-    // One letter matches half of the disk.
-    if qlen < 2 { return hits }
-    if files.offsets.len() != files.entries.len() + 1 { return hits }
+    let path_keys: Vec<str> = []
+    if typed.exact is .Some(t) {
+        let key = path_key(t.path)
+        let name: str = ""
+        let detail: str = ""
+        let target = t.path.clone()
+        let matched = has_location_path(locations, key)
+        if matched {
+            for l in locations {
+                if location_key(l) == key {
+                    name = location_name(l)
+                    detail = l.path.clone()
+                    target = l.path.clone()
+                    break
+                }
+            }
+        } else {
+            name = t.name.clone()
+            detail = t.detail.clone()
+        }
+        hits.push(Hit { kind: if t.folder { .Folder } else { .File }, name: name, detail: detail, target: target, score: TYPED_PATH_SCORE, path_row: true, highlight: t.highlight.clone() })
+        path_keys.push(key)
+    }
+    for c in typed.siblings {
+        let key = path_key(c.path)
+        let duplicate = false
+        for k in path_keys {
+            if k == key { duplicate = true; break }
+        }
+        if duplicate { continue }
+        path_keys.push(key)
+        let score = if c.folder { COMPLETION_FOLDER_SCORE } else { COMPLETION_FILE_SCORE }
+        hits.push(Hit { kind: if c.folder { .Folder } else { .File }, name: c.name.clone(), detail: c.detail.clone(), target: c.path.clone(), score: score, path_row: true, highlight: c.highlight.clone() })
+    }
+    if qchars >= 2 && !locations.is_empty() {
+        let seen: Vec<str> = []
+        for l in locations {
+            let base = location_score_prepared(qb, words, l)
+            if base == 0 { continue }
+            let key = location_key(l)
+            let skip = false
+            for k in path_keys {
+                if k == key { skip = true; break }
+            }
+            if skip { continue }
+            let duplicate = false
+            for j in 0..seen.len() {
+                if seen[j] == key { duplicate = true; break }
+            }
+            if duplicate { continue }
+            seen.push(key.clone())
+            let extra = if usage.is_empty() { 0 } else { boost_of(usage, l.path, now) }
+            let name = location_name(l)
+            hits.push(Hit { kind: .Folder, name: name, detail: l.path.clone(), target: l.path.clone(), score: base + extra })
+        }
+    }
+    // One letter matches half of the disk and too many locations.
+    if qchars < 2 { sort_hits(mut hits); return hits }
+    if files.offsets.len() != files.entries.len() + 1 { sort_hits(mut hits); return hits }
     let need = qmask | query_bloom(q)
     let use_sigs = files.sigs.len() == files.entries.len()
     let packed_bytes: [u8] = files.packed
     let name_bytes: [u8] = files.names
+    let single_words = all_single_byte_words(qb, words)
     let found = Best { items: [], limit: FILE_LIMIT }
     for i in 0..files.entries.len() {
         if use_sigs && need != 0 && (files.sigs[i] & need) != need { continue }
@@ -502,8 +1270,12 @@ pub fn search(query: str, apps: Vec<App>, files: FileIndex, usage: Map<str, Use>
             let top = if flen == qlen { 1100u32 } else { 900 + 99 - std.num.min(flen, 99).to_u32() }
             if top <= floor { continue }
         }
-        let base = score_prepared(qb, words, packed_bytes[start..end], false)
-        if base > 0 { found.add(i, base) }
+        let base = if single_words {
+            score_prepared_single(qb, words, packed_bytes[start..end], false)
+        } else {
+            score_prepared(qb, words, packed_bytes[start..end], false)
+        }
+        if base > 0 { found.add(i, base, true) }
     }
     found.settle()
     let shortcuts: Set<str> = Set.new()
@@ -526,9 +1298,18 @@ pub fn search(query: str, apps: Vec<App>, files: FileIndex, usage: Map<str, Use>
         let dir = files.dirs[e.dir.to_u64()]
         let name = std.text.from_utf8_slice(name_bytes[e.name_start.to_u64()..e.name_end.to_u64()]) ?? ""
         let target = "$dir\\$name"
+        if !path_keys.is_empty() || !locations.is_empty() {
+            let key = path_key(target)
+            let in_paths = false
+            for k in path_keys {
+                if k == key { in_paths = true; break }
+            }
+            if in_paths { continue }
+            if !locations.is_empty() && has_location_path(locations, key) { continue }
+        }
         let lifted = if usage.is_empty() { r.score } else { r.score + boost_of(usage, target, now) }
         hits.push(Hit { kind: if e.folder { .Folder } else { .File }, name, detail: dir.clone(), target: move target, score: lifted })
     }
-    stable_sort_by(mut hits, { a, b => b.score.cmp(a.score) })
+    sort_hits(mut hits)
     hits
 }

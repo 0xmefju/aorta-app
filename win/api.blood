@@ -39,6 +39,7 @@ pub shareable extern service Win {
     fn focus_window() -> u64 = "GetFocus";
     fn caret_position(@ptr mut p: [i32]) -> i32 = "GetCaretPos";
     fn key_state(key: i32) -> i16 = "GetKeyState";
+    fn set_keyboard_state(@ptr state: [u8]) -> i32 = "SetKeyboardState";
     fn set_timer(h: u64, id: u64, elapse: u32, proc: u64) -> u64 = "SetTimer";
     fn kill_timer(h: u64, id: u64) -> i32 = "KillTimer";
     fn param_info(action: u32, param: u32, @ptr mut value: [u32], win_ini: u32) -> i32 = "SystemParametersInfoW";
@@ -68,6 +69,7 @@ pub shareable extern service Win {
     fn menu_item(m: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
     fn track_menu(m: u64, flags: u32, x: i32, y: i32, reserved: i32, h: u64, rect: u64) -> i32 = "TrackPopupMenu";
     fn drop_menu(m: u64) -> i32 = "DestroyMenu";
+    fn end_menu() -> i32 = "EndMenu";
     fn notify_icon(what: u32, @ptr data: [u16]) -> i32 = "Shell_NotifyIconW";
     fn module(name: u64) -> u64 = "GetModuleHandleW";
     fn current_process() -> u64 = "GetCurrentProcess";
@@ -93,6 +95,8 @@ pub shareable extern service Win {
     fn select(dc: u64, o: u64) -> u64 = "SelectObject";
     fn blit(to: u64, x: i32, y: i32, w: i32, h: i32, from: u64, fx: i32, fy: i32, op: u32) -> i32 = "BitBlt";
     fn dib_section(dc: u64, @ptr info: [u32], usage: u32, @ptr mut bits: [u64], section: u64, offset: u32) -> u64 = "CreateDIBSection";
+    fn get_object(h: u64, n: i32, @ptr mut out: [u32]) -> i32 = "GetObjectW";
+    fn get_dibits(dc: u64, bmp: u64, start: u32, lines: u32, @ptr mut bits: [u32], @ptr mut info: [u32], usage: u32) -> i32 = "GetDIBits";
     fn read_u32(@ptr mut to: [u32], from: u64, n: u64) -> u64 = "memcpy";
     fn read_u8(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
     fn copy_u32(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
@@ -104,8 +108,9 @@ pub shareable extern service Win {
     /// Private to this process; the handle is released with RemoveFontMemResourceEx at exit.
     fn add_font_memory(data: u64, size: u32, reserved: u64, @ptr mut count: [u32]) -> u64 = "AddFontMemResourceEx";
     fn drop_font_memory(handle: u64) -> i32 = "RemoveFontMemResourceEx";
-    /// The bundled font bytes compiled into the executable.
+    /// The bundled font bytes, decompressed for this call; free with `font_free`.
     fn font_data() -> u64 = "aorta_font_data";
+    fn font_free(data: u64) = "aorta_font_free";
     fn font_size() -> u32 = "aorta_font_size";
     fn ofl_data() -> u64 = "aorta_ofl_data";
     fn ofl_size() -> u32 = "aorta_ofl_size";
@@ -147,13 +152,24 @@ pub shareable extern service Win {
     fn pen_brush(pen: u64, brush: u64) -> i32 = "GdipSetPenBrushFill";
     fn plus_drop_pen(pen: u64) -> i32 = "GdipDeletePen";
     fn dwm_set(h: u64, what: u32, @ptr value: [u32], n: u32) -> i32 = "DwmSetWindowAttribute";
+    fn text_warm_arm() = "aorta_text_warm_arm";
+    fn text_warm_disarm() = "aorta_text_warm_disarm";
+    fn text_warm_start(@ptr fonts: [u64], n: i32) -> i32 = "aorta_text_warm_start";
+    fn text_warm_wait() -> i32 = "aorta_text_warm_wait";
 
     fn file_time(@ptr mut t: [u64]) = "GetSystemTimeAsFileTime";
-    fn precise_time(@ptr mut t: [u64]) = "GetSystemTimePreciseAsFileTime";
-    fn process_times(process: u64, @ptr mut created: [u64], @ptr mut exited: [u64], @ptr mut kernel: [u64], @ptr mut user: [u64]) -> i32 = "GetProcessTimes";
     fn find_first(@ptr pattern: [u16], level: i32, @ptr mut data: [u16], search: i32, filter: u64, flags: u32) -> i64 = "FindFirstFileExW";
     fn find_next(h: i64, @ptr mut data: [u16]) -> i32 = "FindNextFileW";
     fn find_close(h: i64) -> i32 = "FindClose";
+    fn drive_type(@ptr root: [u16]) -> u32 = "GetDriveTypeW";
+    fn file_attributes(@ptr name: [u16]) -> u32 = "GetFileAttributesW";
+    fn set_thread_error_mode(mode: u32, @ptr mut old: [u32]) -> i32 = "SetThreadErrorMode";
+    fn get_env_var(@ptr name: [u16], @ptr mut buf: [u16], size: u32) -> u32 = "GetEnvironmentVariableW";
+    fn long_path(@ptr short: [u16], @ptr mut long: [u16], size: u32) -> u32 = "GetLongPathNameW";
+    fn enum_dynamic_tz(index: u32, @ptr mut info: [DynamicZoneInfo]) -> u32 = "EnumDynamicTimeZoneInformation";
+    fn get_dynamic_tz(@ptr mut info: [DynamicZoneInfo]) -> u32 = "GetDynamicTimeZoneInformation";
+    fn tz_info_for_year(year: u16, @ptr dyn_info: [DynamicZoneInfo], @ptr mut info: [ZoneInfo]) -> i32 = "GetTimeZoneInformationForYear";
+    fn system_time_to_tz_local(@ptr info: [ZoneInfo], @ptr utc: [SystemTime], @ptr mut local: [SystemTime]) -> i32 = "SystemTimeToTzSpecificLocalTime";
 
     fn com_start(reserved: u64, how: u32) -> i32 = "CoInitializeEx";
     fn com_end() = "CoUninitialize";
@@ -164,6 +180,39 @@ pub shareable extern service Win {
     fn execute(h: u64, @ptr verb: [u16], @ptr file: [u16], @ptr arguments: [u16], folder: u64, how: i32) -> i64 = "ShellExecuteW";
 
     fn locale_info(name: u64, what: u32, @ptr mut buf: [u16], n: i32) -> i32 = "GetLocaleInfoEx";
+    fn load_library_ex(@ptr name: [u16], reserved: u64, flags: u32) -> u64 = "LoadLibraryExW";
+    fn get_proc(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
+    fn free_library(module: u64) -> i32 = "FreeLibrary";
+    fn preferred_ui_languages(flags: u32, @ptr mut count: [u32], @ptr mut buf: [u16], @ptr mut size: [u32]) -> i32 = "GetUserPreferredUILanguages";
+    fn default_ui_language() -> u16 = "GetUserDefaultUILanguage";
+    fn lcid_to_locale_name(lcid: u32, @ptr mut name: [u16], cap: i32, flags: u32) -> i32 = "LCIDToLocaleName";
+    fn user_default_locale(@ptr mut name: [u16], n: i32) -> i32 = "GetUserDefaultLocaleName";
+
+    fn sh_indirect(f: u64, @ptr src: [u16], @ptr mut out: [u16], cap: u32, reserved: u64) -> i32 = "aorta_sh_indirect";
+    fn icu_get_version(f: u64, @ptr mut version: [u8]) -> () = "aorta_icu_get_version";
+    fn icu_open_time_zones(f: u64, @ptr mut status: [i32]) -> u64 = "aorta_icu_open_time_zones";
+    fn icu_open_country_time_zones(f: u64, @ptr country: [u8], @ptr mut status: [i32]) -> u64 = "aorta_icu_open_country_time_zones";
+    fn icu_enum_next(f: u64, en: u64, @ptr mut len: [i32], @ptr mut status: [i32]) -> u64 = "aorta_icu_enum_next";
+    fn icu_enum_close(f: u64, en: u64) -> () = "aorta_icu_enum_close";
+    fn icu_get_canonical(f: u64, @ptr id: [u16], len: i32, @ptr mut result: [u16], cap: i32, @ptr mut is_system: [u8], @ptr mut status: [i32]) -> i32 = "aorta_icu_get_canonical";
+    fn icu_get_windows_id(f: u64, @ptr id: [u16], len: i32, @ptr mut result: [u16], cap: i32, @ptr mut status: [i32]) -> i32 = "aorta_icu_get_windows_id";
+    fn icu_open_cal(f: u64, @ptr zone: [u16], len: i32, @ptr locale: [u8], kind: i32, @ptr mut status: [i32]) -> u64 = "aorta_icu_open_cal";
+    fn icu_display_name(f: u64, cal: u64, kind: i32, @ptr locale: [u8], @ptr mut result: [u16], cap: i32, @ptr mut status: [i32]) -> i32 = "aorta_icu_display_name";
+    fn icu_close_cal(f: u64, cal: u64) -> () = "aorta_icu_close_cal";
+    fn icu_res_open(f: u64, @ptr package: [u8], @ptr locale: [u8], @ptr mut status: [i32]) -> u64 = "aorta_icu_res_open";
+    fn icu_res_get_by_key(f: u64, res: u64, @ptr key: [u8], fill: u64, @ptr mut status: [i32]) -> u64 = "aorta_icu_res_get_by_key";
+    fn icu_res_get_string_by_key(f: u64, res: u64, @ptr key: [u8], @ptr mut len: [i32], @ptr mut status: [i32]) -> u64 = "aorta_icu_res_get_string_by_key";
+    fn icu_res_close(f: u64, res: u64) -> () = "aorta_icu_res_close";
+    fn icu_curr_get_name(f: u64, @ptr cur: [u16], @ptr locale: [u8], style: i32, @ptr mut is_choice: [u8], @ptr mut len: [i32], @ptr mut status: [i32]) -> u64 = "aorta_icu_curr_get_name";
+    fn icu_curr_get_plural(f: u64, @ptr cur: [u16], @ptr locale: [u8], @ptr mut is_choice: [u8], @ptr plural: [u8], @ptr mut len: [i32], @ptr mut status: [i32]) -> u64 = "aorta_icu_curr_get_plural";
+    fn icu_uloc_countries(f: u64) -> u64 = "aorta_icu_uloc_countries";
+    fn icu_uloc_display_country(f: u64, @ptr locale: [u8], @ptr display: [u8], @ptr mut out: [u16], cap: i32, @ptr mut status: [i32]) -> i32 = "aorta_icu_uloc_display_country";
+    fn icu_unumf_open(f: u64, @ptr skeleton: [u16], len: i32, @ptr locale: [u8], @ptr mut status: [i32]) -> u64 = "aorta_icu_unumf_open";
+    fn icu_unumf_open_result(f: u64, @ptr mut status: [i32]) -> u64 = "aorta_icu_unumf_open_result";
+    fn icu_unumf_format_decimal(f: u64, fmt: u64, @ptr value: [u8], len: i32, result: u64, @ptr mut status: [i32]) -> () = "aorta_icu_unumf_format_decimal";
+    fn icu_unumf_to_string(f: u64, result: u64, @ptr mut buf: [u16], cap: i32, @ptr mut status: [i32]) -> i32 = "aorta_icu_unumf_to_string";
+    fn icu_unumf_close(f: u64, fmt: u64) -> () = "aorta_icu_unumf_close";
+    fn icu_unumf_close_result(f: u64, result: u64) -> () = "aorta_icu_unumf_close_result";
     fn open_clipboard(h: u64) -> i32 = "OpenClipboard";
     fn empty_clipboard() -> i32 = "EmptyClipboard";
     fn set_clipboard_data(format: u32, mem: u64) -> u64 = "SetClipboardData";
@@ -197,11 +246,13 @@ pub shareable extern service Win {
     fn delete_file(@ptr path: [u16]) -> i32 = "DeleteFileW";
     fn remove_dir(@ptr path: [u16]) -> i32 = "RemoveDirectoryW";
     fn create_file(@ptr name: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn file_info_ex(handle: u64, class: u32, @ptr mut info: [u8], size: u32) -> i32 = "GetFileInformationByHandleEx";
     fn write_file(handle: u64, @ptr data: [u8], bytes: u32, @ptr mut written: [u32], overlapped: u64) -> i32 = "WriteFile";
 
     fn reg_open(key: u64, @ptr subkey: [u16], options: u32, access: u32, @ptr mut out: [u64]) -> i32 = "RegOpenKeyExW";
     fn reg_create(key: u64, @ptr subkey: [u16], reserved: u32, class: u64, options: u32, access: u32, security: u64, @ptr mut out: [u64], @ptr mut disposition: [u32]) -> i32 = "RegCreateKeyExW";
     fn reg_query(key: u64, @ptr name: [u16], reserved: u64, @ptr mut kind: [u32], @ptr mut data: [u16], @ptr mut bytes: [u32]) -> i32 = "RegQueryValueExW";
+    fn reg_query_info(key: u64, @ptr mut cls: [u16], @ptr mut cls_len: [u32], reserved: u64, @ptr mut subkeys: [u32], @ptr mut max_sub: [u32], @ptr mut max_cls: [u32], @ptr mut values: [u32], @ptr mut max_val_name: [u32], @ptr mut max_val: [u32], @ptr mut security: [u32], @ptr mut last_write: [u64]) -> i32 = "RegQueryInfoKeyW";
     fn reg_query_dword(key: u64, @ptr name: [u16], reserved: u64, @ptr mut kind: [u32], @ptr mut data: [u32], @ptr mut bytes: [u32]) -> i32 = "RegQueryValueExW";
     fn reg_query_bytes(key: u64, @ptr name: [u16], reserved: u64, @ptr mut kind: [u32], @ptr mut data: [u8], @ptr mut bytes: [u32]) -> i32 = "RegQueryValueExW";
     fn reg_set_string(key: u64, @ptr name: [u16], reserved: u32, kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetValueExW";
@@ -250,7 +301,25 @@ pub fn now_seconds() -> u64 needs { Win } {
     t[0] / 10000000
 }
 
-/// The user's default locale pieces used for display: decimal separator and region currency.
+/// Zone id and standard name from GetDynamicTimeZoneInformation's return: only
+/// TIME_ZONE_ID_INVALID (0xFFFFFFFF) is a failure; zero is TIME_ZONE_ID_UNKNOWN, a zone
+/// without daylight saving time, and still carries the user's zone id and name.
+fn zone_clock_names(info: DynamicZoneInfo, result: u32) -> (str, str) {
+    if result == 0xFFFFFFFF { ("", "") } else { (narrow(info.key_name), narrow(info.standard_name)) }
+}
+
+fn read_zone_clock() -> (str, str, bool) needs { Win } {
+    let tz: [DynamicZoneInfo; 1] = [empty_dynamic_zone_info()]
+    let hr = Win.get_dynamic_tz(mut tz)
+    let (zone_id, zone_name) = zone_clock_names(tz[0], hr)
+    let clock: [u16; 16] = [0; 16]
+    let kn = Win.locale_info(0, 0x23, mut clock, 16)
+    let hour24 = kn > 0 && clock[0] == 49
+    (zone_id, zone_name, hour24)
+}
+
+/// The user's default locale pieces used for display: decimal separator, region currency,
+/// local Windows time zone and 24-hour clock preference.
 pub fn user_locale() -> Locale needs { Win } {
     let dec: [u16; 16] = [0; 16]
     let dn = Win.locale_info(0, 0x0E, mut dec, 16)
@@ -258,7 +327,17 @@ pub fn user_locale() -> Locale needs { Win } {
     let cur: [u16; 32] = [0; 32]
     let cn = Win.locale_info(0, 0x15, mut cur, 32)
     let region_code = if cn > 1 { narrow(cur) } else { "USD" }
-    Locale { decimal, region_code }
+    let (zone_id, zone_name, hour24) = read_zone_clock()
+    Locale { decimal, region_code, zone_id, zone_name, hour24, lang_key: language_key() }
+}
+
+/// Refresh the user's time zone id/name, 24-hour preference and language key without enumerating zones.
+pub fn refresh_user_locale(loc: Locale) -> Locale needs { Win } {
+    let (zone_id, zone_name, hour24) = read_zone_clock()
+    Locale {
+        decimal: loc.decimal.clone(), region_code: loc.region_code.clone(),
+        zone_id, zone_name, hour24, lang_key: language_key(),
+    }
 }
 
 /// Put `text` on the clipboard as CF_UNICODETEXT. Ownership of the moveable block passes to

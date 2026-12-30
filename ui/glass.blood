@@ -291,6 +291,140 @@ fn downscale_rows(src: Bitmap, xw_a: [u64], xw_b: [u64], yw_a: [u64], yw_b: [u64
     }
 }
 
+/// Fast path for factor 4: both bilinear axes have exactly 128/128 weights, so each of the
+/// four samples is a rounded pair average. Produces bit-identical pixels to `downscale_rows`.
+fn downscale_rows_f4(src: Bitmap, amount: f64, rw: i32, y0: i32, rows: i32, mut out: [u32]) {
+    let rw_u = rw.to_u64()
+    let sw = src.w
+    let sh = src.h
+    let sp = src.px.view_of()
+    let sw_m = sw - 1
+    let sh_m = sh - 1
+    let xfit = sw / 4
+    for dy in 0..rows {
+        let ry = y0 + dy
+        let yb0_raw = ry * 4
+        let yfit = yb0_raw + 3 <= sh_m
+        let ya0 = if yb0_raw <= sh_m { yb0_raw } else { sh_m }
+        let ya1 = if yb0_raw + 1 <= sh_m { yb0_raw + 1 } else { sh_m }
+        let yc0 = if yb0_raw + 2 <= sh_m { yb0_raw + 2 } else { sh_m }
+        let yc1 = if yb0_raw + 3 <= sh_m { yb0_raw + 3 } else { sh_m }
+        let r0 = (ya0 * sw).to_u64()
+        let r1 = (ya1 * sw).to_u64()
+        let r2 = (yc0 * sw).to_u64()
+        let r3 = (yc1 * sw).to_u64()
+        let row = dy.to_u64() * rw_u
+        if yfit {
+            for rx in 0..xfit {
+                let xb = rx * 4
+                let idx = xb.to_u64()
+                let p00 = sp[r0 + idx]
+                let p01 = sp[r0 + idx + 1]
+                let p02 = sp[r0 + idx + 2]
+                let p03 = sp[r0 + idx + 3]
+                let p10 = sp[r1 + idx]
+                let p11 = sp[r1 + idx + 1]
+                let p12 = sp[r1 + idx + 2]
+                let p13 = sp[r1 + idx + 3]
+                let p20 = sp[r2 + idx]
+                let p21 = sp[r2 + idx + 1]
+                let p22 = sp[r2 + idx + 2]
+                let p23 = sp[r2 + idx + 3]
+                let p30 = sp[r3 + idx]
+                let p31 = sp[r3 + idx + 1]
+                let p32 = sp[r3 + idx + 2]
+                let p33 = sp[r3 + idx + 3]
+                // Horizontal rounded pairs, then vertical rounded pairs, then the 4-sample average.
+                let ar = (((((p00 >> 16) & 0xFF) + ((p01 >> 16) & 0xFF) + 1) >> 1) + ((((p10 >> 16) & 0xFF) + ((p11 >> 16) & 0xFF) + 1) >> 1) + 1) >> 1
+                let ag = (((((p00 >> 8) & 0xFF) + ((p01 >> 8) & 0xFF) + 1) >> 1) + ((((p10 >> 8) & 0xFF) + ((p11 >> 8) & 0xFF) + 1) >> 1) + 1) >> 1
+                let ab = ((((p00 & 0xFF) + (p01 & 0xFF) + 1) >> 1) + (((p10 & 0xFF) + (p11 & 0xFF) + 1) >> 1) + 1) >> 1
+                let br = (((((p02 >> 16) & 0xFF) + ((p03 >> 16) & 0xFF) + 1) >> 1) + ((((p12 >> 16) & 0xFF) + ((p13 >> 16) & 0xFF) + 1) >> 1) + 1) >> 1
+                let bg = (((((p02 >> 8) & 0xFF) + ((p03 >> 8) & 0xFF) + 1) >> 1) + ((((p12 >> 8) & 0xFF) + ((p13 >> 8) & 0xFF) + 1) >> 1) + 1) >> 1
+                let bb = ((((p02 & 0xFF) + (p03 & 0xFF) + 1) >> 1) + (((p12 & 0xFF) + (p13 & 0xFF) + 1) >> 1) + 1) >> 1
+                let cr = (((((p20 >> 16) & 0xFF) + ((p21 >> 16) & 0xFF) + 1) >> 1) + ((((p30 >> 16) & 0xFF) + ((p31 >> 16) & 0xFF) + 1) >> 1) + 1) >> 1
+                let cg = (((((p20 >> 8) & 0xFF) + ((p21 >> 8) & 0xFF) + 1) >> 1) + ((((p30 >> 8) & 0xFF) + ((p31 >> 8) & 0xFF) + 1) >> 1) + 1) >> 1
+                let cb = ((((p20 & 0xFF) + (p21 & 0xFF) + 1) >> 1) + (((p30 & 0xFF) + (p31 & 0xFF) + 1) >> 1) + 1) >> 1
+                let dr = (((((p22 >> 16) & 0xFF) + ((p23 >> 16) & 0xFF) + 1) >> 1) + ((((p32 >> 16) & 0xFF) + ((p33 >> 16) & 0xFF) + 1) >> 1) + 1) >> 1
+                let dg = (((((p22 >> 8) & 0xFF) + ((p23 >> 8) & 0xFF) + 1) >> 1) + ((((p32 >> 8) & 0xFF) + ((p33 >> 8) & 0xFF) + 1) >> 1) + 1) >> 1
+                let db = ((((p22 & 0xFF) + (p23 & 0xFF) + 1) >> 1) + (((p32 & 0xFF) + (p33 & 0xFF) + 1) >> 1) + 1) >> 1
+                let r = (ar + br + cr + dr + 2) >> 2
+                let g = (ag + bg + cg + dg + 2) >> 2
+                let bl = (ab + bb + cb + db + 2) >> 2
+                if amount > 0.0 {
+                    let rf = r.to_f64()
+                    let gf = g.to_f64()
+                    let bf = bl.to_f64()
+                    let luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf
+                    out[row + rx.to_u64()] = pack(luma + (rf - luma) * amount, luma + (gf - luma) * amount, luma + (bf - luma) * amount)
+                } else {
+                    out[row + rx.to_u64()] = 0xFF000000 | (r << 16) | (g << 8) | bl
+                }
+            }
+        }
+        let xstart = if yfit { xfit } else { 0 }
+        for rx in xstart..rw {
+            let xb = rx * 4
+            let xa0 = if xb <= sw_m { xb } else { sw_m }
+            let xa1 = if xb + 1 <= sw_m { xb + 1 } else { sw_m }
+            let xc0 = if xb + 2 <= sw_m { xb + 2 } else { sw_m }
+            let xc1 = if xb + 3 <= sw_m { xb + 3 } else { sw_m }
+            let ar = hpair(sp[r0 + xa0.to_u64()], sp[r0 + xa1.to_u64()], 16)
+            let ag = hpair(sp[r0 + xa0.to_u64()], sp[r0 + xa1.to_u64()], 8)
+            let ab = hpair(sp[r0 + xa0.to_u64()], sp[r0 + xa1.to_u64()], 0)
+            let br = hpair(sp[r0 + xc0.to_u64()], sp[r0 + xc1.to_u64()], 16)
+            let bg = hpair(sp[r0 + xc0.to_u64()], sp[r0 + xc1.to_u64()], 8)
+            let bb = hpair(sp[r0 + xc0.to_u64()], sp[r0 + xc1.to_u64()], 0)
+            let cr = hpair(sp[r1 + xa0.to_u64()], sp[r1 + xa1.to_u64()], 16)
+            let cg = hpair(sp[r1 + xa0.to_u64()], sp[r1 + xa1.to_u64()], 8)
+            let cb = hpair(sp[r1 + xa0.to_u64()], sp[r1 + xa1.to_u64()], 0)
+            let dr = hpair(sp[r1 + xc0.to_u64()], sp[r1 + xc1.to_u64()], 16)
+            let dg = hpair(sp[r1 + xc0.to_u64()], sp[r1 + xc1.to_u64()], 8)
+            let db = hpair(sp[r1 + xc0.to_u64()], sp[r1 + xc1.to_u64()], 0)
+            let er = hpair(sp[r2 + xa0.to_u64()], sp[r2 + xa1.to_u64()], 16)
+            let eg = hpair(sp[r2 + xa0.to_u64()], sp[r2 + xa1.to_u64()], 8)
+            let eb = hpair(sp[r2 + xa0.to_u64()], sp[r2 + xa1.to_u64()], 0)
+            let fr = hpair(sp[r2 + xc0.to_u64()], sp[r2 + xc1.to_u64()], 16)
+            let fg = hpair(sp[r2 + xc0.to_u64()], sp[r2 + xc1.to_u64()], 8)
+            let fb = hpair(sp[r2 + xc0.to_u64()], sp[r2 + xc1.to_u64()], 0)
+            let gr = hpair(sp[r3 + xa0.to_u64()], sp[r3 + xa1.to_u64()], 16)
+            let gg = hpair(sp[r3 + xa0.to_u64()], sp[r3 + xa1.to_u64()], 8)
+            let gb = hpair(sp[r3 + xa0.to_u64()], sp[r3 + xa1.to_u64()], 0)
+            let hr = hpair(sp[r3 + xc0.to_u64()], sp[r3 + xc1.to_u64()], 16)
+            let hg = hpair(sp[r3 + xc0.to_u64()], sp[r3 + xc1.to_u64()], 8)
+            let hb = hpair(sp[r3 + xc0.to_u64()], sp[r3 + xc1.to_u64()], 0)
+            let a0r = (ar + cr + 1) >> 1
+            let a0g = (ag + cg + 1) >> 1
+            let a0b = (ab + cb + 1) >> 1
+            let b0r = (br + dr + 1) >> 1
+            let b0g = (bg + dg + 1) >> 1
+            let b0b = (bb + db + 1) >> 1
+            let c0r = (er + gr + 1) >> 1
+            let c0g = (eg + gg + 1) >> 1
+            let c0b = (eb + gb + 1) >> 1
+            let d0r = (fr + hr + 1) >> 1
+            let d0g = (fg + hg + 1) >> 1
+            let d0b = (fb + hb + 1) >> 1
+            let r = (a0r + b0r + c0r + d0r + 2) >> 2
+            let g = (a0g + b0g + c0g + d0g + 2) >> 2
+            let bl = (a0b + b0b + c0b + d0b + 2) >> 2
+            if amount > 0.0 {
+                let rf = r.to_f64()
+                let gf = g.to_f64()
+                let bf = bl.to_f64()
+                let luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf
+                out[row + rx.to_u64()] = pack(luma + (rf - luma) * amount, luma + (gf - luma) * amount, luma + (bf - luma) * amount)
+            } else {
+                out[row + rx.to_u64()] = 0xFF000000 | (r << 16) | (g << 8) | bl
+            }
+        }
+    }
+}
+
+@inline(always)
+fn hpair(a: u32, b: u32, shift: u32) -> u32 {
+    ((((a >> shift) & 0xFF) + ((b >> shift) & 0xFF) + 1) >> 1)
+}
+
 /// Downscale by an integer factor, averaging four bilinear samples per reduced pixel (a small
 /// 2x2 box approximation that preserves flat colours exactly and avoids aliasing sharp detail).
 pub fn downscale_box(src: Bitmap, factor: i32) -> Bitmap needs { std.tasks.Tasks } { downscale_impl(src, factor, 0.0) }
@@ -304,10 +438,21 @@ fn downscale_impl(src: Bitmap, factor: i32, amount: f64) -> Bitmap needs { std.t
     if src.w <= 0 || src.h <= 0 { return bitmap_flat(0, 0, 0) }
     let rw = (src.w + f - 1) / f
     let rh = (src.h + f - 1) / f
-    let out = Vec.filled<u32>(rw.to_u64() * rh.to_u64(), 0)
+    let total = rw.to_u64() * rh.to_u64()
+    let out = Vec.filled<u32>(total, 0)
     let ff = f.to_f64()
     let q1 = ff * 0.25
     let q3 = ff * 0.75
+    if f == 4 {
+        let rows_per = glass_rows_per(rh)
+        let chunk_len = rows_per.to_u64() * rw.to_u64()
+        std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, total), chunk_len, { ci, mut chunk => {
+            let y0 = (ci * rows_per.to_u64()).to_i32()
+            let rows = (chunk.len() / rw.to_u64()).to_i32()
+            downscale_rows_f4(src, amount, rw, y0, rows, mut chunk)
+        } })
+        return Bitmap { w: rw, h: rh, px: out }
+    }
     let xw_a = Vec.with_capacity<u64>(rw.to_u64())
     let xw_b = Vec.with_capacity<u64>(rw.to_u64())
     for rx in 0..rw {
@@ -328,7 +473,6 @@ fn downscale_impl(src: Bitmap, factor: i32, amount: f64) -> Bitmap needs { std.t
     let xbv = xw_b.view_of()
     let yav = yw_a.view_of()
     let ybv = yw_b.view_of()
-    let total = rw.to_u64() * rh.to_u64()
     let rows_per = glass_rows_per(rh)
     let chunk_len = rows_per.to_u64() * rw.to_u64()
     std.tasks.par_for_chunks_mut(mut out.items.slice_mut(0, total), chunk_len, { ci, mut chunk => {
@@ -362,19 +506,31 @@ fn blur_h_rows(src: Bitmap, kernel: [f64], w: i32, h: i32, r: i32, n: u64, y0: i
         let y = y0 + dy
         let row = dy.to_u64() * w_u
         let left_end = std.num.min(r, w)
+        let half = n / 2
+        let row_base = (y * w).to_u64()
         for x in 0..left_end {
             let sr = 0.0
             let sg = 0.0
             let sb = 0.0
-            for i in 0..n {
+            for i in 0..half {
                 let sx = x + i.to_i32() - r
                 let cx = if sx < 0 { 0 } else if sx >= w { w - 1 } else { sx }
-                let p = sp[((y * w + cx).to_u64())]
+                let sx2 = x + (n - 1 - i).to_i32() - r
+                let cx2 = if sx2 < 0 { 0 } else if sx2 >= w { w - 1 } else { sx2 }
+                let p = sp[row_base + cx.to_u64()]
+                let q = sp[row_base + cx2.to_u64()]
                 let k = kernel[i]
-                sr += unpack_r(p) * k
-                sg += unpack_g(p) * k
-                sb += unpack_b(p) * k
+                sr += (unpack_r(p) + unpack_r(q)) * k
+                sg += (unpack_g(p) + unpack_g(q)) * k
+                sb += (unpack_b(p) + unpack_b(q)) * k
             }
+            let sx = x + half.to_i32() - r
+            let cx = if sx < 0 { 0 } else if sx >= w { w - 1 } else { sx }
+            let p = sp[row_base + cx.to_u64()]
+            let k = kernel[half]
+            sr += unpack_r(p) * k
+            sg += unpack_g(p) * k
+            sb += unpack_b(p) * k
             out[row + x.to_u64()] = pack(sr, sg, sb)
         }
         let right_start = std.num.max(left_end, w - r)
@@ -382,29 +538,45 @@ fn blur_h_rows(src: Bitmap, kernel: [f64], w: i32, h: i32, r: i32, n: u64, y0: i
             let sr = 0.0
             let sg = 0.0
             let sb = 0.0
-            let base = (y * w + x - r).to_u64()
-            for i in 0..n {
+            let base = row_base + (x - r).to_u64()
+            for i in 0..half {
                 let p = sp[base + i]
+                let q = sp[base + n - 1 - i]
                 let k = kernel[i]
-                sr += unpack_r(p) * k
-                sg += unpack_g(p) * k
-                sb += unpack_b(p) * k
+                sr += (unpack_r(p) + unpack_r(q)) * k
+                sg += (unpack_g(p) + unpack_g(q)) * k
+                sb += (unpack_b(p) + unpack_b(q)) * k
             }
+            let p = sp[base + half]
+            let k = kernel[half]
+            sr += unpack_r(p) * k
+            sg += unpack_g(p) * k
+            sb += unpack_b(p) * k
             out[row + x.to_u64()] = pack(sr, sg, sb)
         }
         for x in right_start..w {
             let sr = 0.0
             let sg = 0.0
             let sb = 0.0
-            for i in 0..n {
+            for i in 0..half {
                 let sx = x + i.to_i32() - r
                 let cx = if sx < 0 { 0 } else if sx >= w { w - 1 } else { sx }
-                let p = sp[((y * w + cx).to_u64())]
+                let sx2 = x + (n - 1 - i).to_i32() - r
+                let cx2 = if sx2 < 0 { 0 } else if sx2 >= w { w - 1 } else { sx2 }
+                let p = sp[row_base + cx.to_u64()]
+                let q = sp[row_base + cx2.to_u64()]
                 let k = kernel[i]
-                sr += unpack_r(p) * k
-                sg += unpack_g(p) * k
-                sb += unpack_b(p) * k
+                sr += (unpack_r(p) + unpack_r(q)) * k
+                sg += (unpack_g(p) + unpack_g(q)) * k
+                sb += (unpack_b(p) + unpack_b(q)) * k
             }
+            let sx = x + half.to_i32() - r
+            let cx = if sx < 0 { 0 } else if sx >= w { w - 1 } else { sx }
+            let p = sp[row_base + cx.to_u64()]
+            let k = kernel[half]
+            sr += unpack_r(p) * k
+            sg += unpack_g(p) * k
+            sb += unpack_b(p) * k
             out[row + x.to_u64()] = pack(sr, sg, sb)
         }
     }
@@ -417,20 +589,31 @@ fn blur_v_rows(tp: [u32], kernel: [f64], w: i32, h: i32, r: i32, n: u64, y0: i32
     for dy in 0..rows {
         let y = y0 + dy
         let row = dy.to_u64() * w_u
+        let half = n / 2
         if y < top_end || y >= bottom_start {
             for x in 0..w {
                 let sr = 0.0
                 let sg = 0.0
                 let sb = 0.0
-                for i in 0..n {
+                for i in 0..half {
                     let sy = y + i.to_i32() - r
                     let cy = if sy < 0 { 0 } else if sy >= h { h - 1 } else { sy }
+                    let sy2 = y + (n - 1 - i).to_i32() - r
+                    let cy2 = if sy2 < 0 { 0 } else if sy2 >= h { h - 1 } else { sy2 }
                     let p = tp[(cy * w + x).to_u64()]
+                    let q = tp[(cy2 * w + x).to_u64()]
                     let k = kernel[i]
-                    sr += unpack_r(p) * k
-                    sg += unpack_g(p) * k
-                    sb += unpack_b(p) * k
+                    sr += (unpack_r(p) + unpack_r(q)) * k
+                    sg += (unpack_g(p) + unpack_g(q)) * k
+                    sb += (unpack_b(p) + unpack_b(q)) * k
                 }
+                let sy = y + half.to_i32() - r
+                let cy = if sy < 0 { 0 } else if sy >= h { h - 1 } else { sy }
+                let p = tp[(cy * w + x).to_u64()]
+                let k = kernel[half]
+                sr += unpack_r(p) * k
+                sg += unpack_g(p) * k
+                sb += unpack_b(p) * k
                 out[row + x.to_u64()] = pack(sr, sg, sb)
             }
         } else {
@@ -441,13 +624,19 @@ fn blur_v_rows(tp: [u32], kernel: [f64], w: i32, h: i32, r: i32, n: u64, y0: i32
                 let sg = 0.0
                 let sb = 0.0
                 let col = base + x.to_u64()
-                for i in 0..n {
+                for i in 0..half {
                     let p = tp[col + i * step]
+                    let q = tp[col + (n - 1 - i) * step]
                     let k = kernel[i]
-                    sr += unpack_r(p) * k
-                    sg += unpack_g(p) * k
-                    sb += unpack_b(p) * k
+                    sr += (unpack_r(p) + unpack_r(q)) * k
+                    sg += (unpack_g(p) + unpack_g(q)) * k
+                    sb += (unpack_b(p) + unpack_b(q)) * k
                 }
+                let p = tp[col + half * step]
+                let k = kernel[half]
+                sr += unpack_r(p) * k
+                sg += unpack_g(p) * k
+                sb += unpack_b(p) * k
                 out[row + x.to_u64()] = pack(sr, sg, sb)
             }
         }

@@ -2,17 +2,21 @@
 namespace aorta
 
 @derive(Copy)
-pub enum Job { Index, Apps, Files }
+pub enum Job { Index, Apps, AppsFull, Files, Locations, Lexicon, Zones }
 
 @derive(Copy)
 pub enum RateJob { Fetch }
 
-pub struct IconJob { target: str, size: u32 }
+pub struct IconJob { target: str, size: u32, folder: str, epoch: u64 }
 
 pub enum News {
     Apps { apps: Vec<App> }
     Files { files: FileIndex }
+    Locations { locations: Vec<Location> }
+    Lexicon { lexicon: Lexicon }
+    Zones { cache: TzCache }
     Icon { target: str, bitmap: u64, size: u32 }
+    IconFresh { target: str, bitmap: u64, size: u32, epoch: u64 }
     Rates { rates: Option<Rates> }
 }
 
@@ -21,10 +25,22 @@ fn tell(news: std.sync.Channel<News>, window: u64, move what: News) needs { Win 
     let _ = Win.post(window, APP_NEWS, 0, 0)
 }
 
-fn send_apps(folder: str, news: std.sync.Channel<News>, window: u64, move apps: Vec<App>) needs { Win, std.sys.Fs } {
+fn send_apps(folder: str, news: std.sync.Channel<News>, window: u64, move apps: Vec<App>, deep: bool) needs { Win, std.sys.Fs } {
     if !apps.is_empty() {
-        let _ = try { save_apps(folder, apps)?; true } catch { std.sys.IoError { .. } => false }
+        let saved = try {
+            save_apps(folder, apps)?
+            save_app_aliases(folder, apps)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if saved && !folder.is_empty() {
+            let apps_fp = apps_file_fingerprint("$folder\\apps.tsv")
+            let aliases_fp = apps_file_fingerprint("$folder\\app-aliases.tsv")
+            if apps_fp is .Some(af) && aliases_fp is .Some(ff) && af.0 > 0 {
+                save_apps_state(folder, now_seconds(), apps_fingerprint(), af.0, af.1, ff.0, ff.1)
+            }
+        }
     }
+    if deep && !folder.is_empty() { save_icon_recheck(folder, now_seconds()) }
     tell(news, window, .Apps(move apps))
 }
 
@@ -38,21 +54,51 @@ pub fn serve_index(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, wi
                 if jobs.is_closed() { break }
                 tell(news, window, .Files(move files))
             }
+            .Locations => {
+                let locations = named_locations_cached(folder)
+                if jobs.is_closed() { break }
+                tell(news, window, .Locations { locations: move locations })
+            }
+            .Lexicon => {
+                let locale = user_locale()
+                let lexicon = load_lexicon_cached(folder, active_languages(), region_currency(locale))
+                if jobs.is_closed() { break }
+                tell(news, window, .Lexicon { lexicon: move lexicon })
+            }
+            .Zones => {
+                let cache = tz_snapshot()
+                if jobs.is_closed() { break }
+                tell(news, window, .Zones { cache: cache })
+            }
             .Apps => {
-                if !com {
-                    let _ = Win.com_start(0, 2)
-                    com = true
+                let mode = apps_scan_mode(folder)
+                if mode != APPS_SCAN_NONE {
+                    if !com {
+                        let hr = Win.com_start(0, 2)
+                        if hr >= 0 { com = true }
+                    }
+                    let apps = installed_apps_cached_jobs(folder, jobs, mode != APPS_SCAN_DEEP)
+                    if jobs.is_closed() { break }
+                    send_apps(folder, news, window, move apps, mode == APPS_SCAN_DEEP)
                 }
-                let apps = installed_apps()
-                send_apps(folder, news, window, move apps)
+            }
+            .AppsFull => {
+                if !com {
+                    let hr = Win.com_start(0, 2)
+                    if hr >= 0 { com = true }
+                }
+                let apps = installed_apps_cached_jobs(folder, jobs, false)
+                if jobs.is_closed() { break }
+                send_apps(folder, news, window, move apps, true)
             }
             .Index => {
                 if !com {
-                    let _ = Win.com_start(0, 2)
-                    com = true
+                    let hr = Win.com_start(0, 2)
+                    if hr >= 0 { com = true }
                 }
-                let apps = installed_apps()
-                send_apps(folder, news, window, move apps)
+                let apps = installed_apps_cached_jobs(folder, jobs, false)
+                if jobs.is_closed() { break }
+                send_apps(folder, news, window, move apps, true)
                 let files = index_files(jobs)
                 if jobs.is_closed() { break }
                 tell(news, window, .Files(move files))
@@ -62,15 +108,46 @@ pub fn serve_index(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, wi
     if com { Win.com_end() }
 }
 
-pub fn serve_icons(jobs: std.sync.Channel<IconJob>, news: std.sync.Channel<News>, window: u64) needs { Win, Com } {
-    let _ = Win.com_start(0, 0)
+pub fn serve_icons(jobs: std.sync.Channel<IconJob>, news: std.sync.Channel<News>, window: u64) needs { Win, Com, std.sys.Fs } {
+    let com_tried = false
+    let com = false
+    let apps_stamp: u64 = icon_apps_stamp()
     while true {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => break }
         if jobs.is_closed() { break }
-        let bitmap = load_icon(job.target, job.size)
-        tell(news, window, .Icon { target: job.target.clone(), bitmap, size: job.size })
+        let now = now_seconds()
+        let cached = icon_cache_read(job.folder, job.target.clone(), job.size)
+        if cached is .Some(c) {
+            // Show the cached bitmap at once, then refresh it in the background when stale.
+            tell(news, window, .Icon { target: job.target.clone(), bitmap: c.bitmap, size: job.size })
+            let stamp = icon_target_stamp(job.target.clone(), apps_stamp)
+            let recheck_at = icon_recheck_at(job.folder)
+            if stamp == c.stamp && icon_entry_fresh(c.made, now, recheck_at) { continue }
+            if !com_tried {
+                com_tried = true
+                let hr = Win.com_start(0, 0)
+                if hr >= 0 { com = true }
+            }
+            let bitmap = load_icon(job.target.clone(), job.size)
+            if bitmap != 0 {
+                let _ = icon_cache_store(job.folder.clone(), job.target.clone(), job.size, stamp, bitmap)
+                tell(news, window, .IconFresh { target: job.target.clone(), bitmap: bitmap, size: job.size, epoch: job.epoch })
+            }
+            continue
+        }
+        if !com_tried {
+            com_tried = true
+            let hr = Win.com_start(0, 0)
+            if hr >= 0 { com = true }
+        }
+        let bitmap = load_icon(job.target.clone(), job.size)
+        if bitmap != 0 && !job.folder.is_empty() {
+            let stamp = icon_target_stamp(job.target.clone(), apps_stamp)
+            let _ = icon_cache_store(job.folder.clone(), job.target.clone(), job.size, stamp, bitmap)
+        }
+        tell(news, window, .Icon { target: job.target.clone(), bitmap: bitmap, size: job.size })
     }
-    Win.com_end()
+    if com { Win.com_end() }
 }
 
 /// Fetch exchange rates off the UI thread, parse them, cache them atomically and report back.

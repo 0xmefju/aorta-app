@@ -40,9 +40,205 @@ pub fn format_apps(apps: Vec<App>) -> str {
     out
 }
 
+/// Stamp of the Start Menu and package repository when apps were last fully scanned.
+pub struct AppsState { checked: u64, stamp: u64, apps_len: u64, apps_hash: u64, aliases_len: u64, aliases_hash: u64 }
+
+/// A shortcut's cached shell display name and the file stamp it belongs to.
+pub struct ShortcutName { path: str, stamp: u64, display: str }
+
+const APPS_STATE_NAME: str = "apps.state"
+const APPS_STATE_MAX_BYTES: u64 = 512u64
+const APPS_FILE_MAX_BYTES: u64 = 8u64 * 1024u64 * 1024u64
+const ICON_RECHECK_NAME: str = "icons.recheck"
+const ICON_RECHECK_MAX_BYTES: u64 = 64u64
+const SHORTCUT_CACHE_NAME: str = "shortcuts.cache"
+const SHORTCUT_CACHE_VERSION: u32 = 2
+const SHORTCUT_CACHE_MAX_BYTES: u64 = 1024u64 * 1024u64
+const SHORTCUT_CACHE_MAX_ENTRIES: u64 = 4096u64
+const SHORTCUT_CACHE_MAX_STR: u64 = 4096u64
+
+/// Byte length and content hash of one saved apps file.
+pub fn apps_file_fingerprint(path: str) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded(path, APPS_FILE_MAX_BYTES)?.into_vec() } catch { std.sys.IoError { .. } => return .None }
+    let n = raw.len()
+    let bytes: [u8] = raw.view_of()
+    let hash = cache_hash(bytes)
+    .Some((n, hash))
+}
+
+pub fn load_apps_state(folder: str) -> Option<AppsState> needs { std.sys.Fs } {
+    if folder.is_empty() { return .None }
+    let path = "$folder\\$APPS_STATE_NAME"
+    let raw = try { std.sys.Fs.read_regular_bounded(path, APPS_STATE_MAX_BYTES)? } catch { std.sys.IoError { .. } => return .None }
+    let text = try { raw.into_str()? } catch { std.Malformed { .. } => return .None }
+    let magic_ok = false
+    let checked: Option<u64> = .None
+    let stamp: Option<u64> = .None
+    let apps_len: Option<u64> = .None
+    let apps_hash: Option<u64> = .None
+    let aliases_len: Option<u64> = .None
+    let aliases_hash: Option<u64> = .None
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        if t == "aortapps 2" {
+            magic_ok = true
+        } else if t.starts_with("checked ") {
+            let v = try { std.num.parse_u64(t[8..].trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            checked = .Some(v)
+        } else if t.starts_with("stamp ") {
+            let v = try { std.num.parse_u64(t[6..].trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            stamp = .Some(v)
+        } else if t.starts_with("apps_len ") {
+            let v = try { std.num.parse_u64(t[9..].trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            apps_len = .Some(v)
+        } else if t.starts_with("apps_hash ") {
+            let v = try { std.num.parse_u64(t[10..].trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            apps_hash = .Some(v)
+        } else if t.starts_with("aliases_len ") {
+            let v = try { std.num.parse_u64(t[12..].trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            aliases_len = .Some(v)
+        } else if t.starts_with("aliases_hash ") {
+            let v = try { std.num.parse_u64(t[13..].trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            aliases_hash = .Some(v)
+        } else {
+            return .None
+        }
+    }
+    if !magic_ok { return .None }
+    let checked_value = match checked { .Some(v) => v, .None => return .None }
+    let stamp_value = match stamp { .Some(v) => v, .None => return .None }
+    let apps_len_value = match apps_len { .Some(v) => v, .None => return .None }
+    let apps_hash_value = match apps_hash { .Some(v) => v, .None => return .None }
+    let aliases_len_value = match aliases_len { .Some(v) => v, .None => return .None }
+    let aliases_hash_value = match aliases_hash { .Some(v) => v, .None => return .None }
+    .Some(AppsState {
+        checked: checked_value, stamp: stamp_value,
+        apps_len: apps_len_value, apps_hash: apps_hash_value,
+        aliases_len: aliases_len_value, aliases_hash: aliases_hash_value,
+    })
+}
+
+pub fn save_apps_state(folder: str, checked: u64, stamp: u64, apps_len: u64, apps_hash: u64, aliases_len: u64, aliases_hash: u64) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let text = "aortapps 2\nchecked $checked\nstamp $stamp\napps_len $apps_len\napps_hash $apps_hash\naliases_len $aliases_len\naliases_hash $aliases_hash\n"
+    let path = "$folder\\$APPS_STATE_NAME"
+    let ok = try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(path, text)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = ok
+}
+
+pub fn icon_recheck_at(folder: str) -> u64 needs { std.sys.Fs } {
+    if folder.is_empty() { return 0u64 }
+    let path = "$folder\\$ICON_RECHECK_NAME"
+    let raw = try { std.sys.Fs.read_regular_bounded(path, ICON_RECHECK_MAX_BYTES)? } catch { std.sys.IoError { .. } => return 0u64 }
+    let text = try { raw.into_str()? } catch { std.Malformed { .. } => return 0u64 }
+    let v = try { std.num.parse_u64(text.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return 0u64 }
+    v
+}
+
+pub fn save_icon_recheck(folder: str, at: u64) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let text = "$at\n"
+    let path = "$folder\\$ICON_RECHECK_NAME"
+    let ok = try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(path, text)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = ok
+}
+
+pub fn load_shortcut_names(folder: str, lang_key: str, build: str) -> Vec<ShortcutName> needs { std.sys.Fs } {
+    let none: Vec<ShortcutName> = []
+    if folder.is_empty() { return none }
+    let path = "$folder\\$SHORTCUT_CACHE_NAME"
+    let raw = try { std.sys.Fs.read_regular_bounded(path, SHORTCUT_CACHE_MAX_BYTES)?.into_vec() } catch { std.sys.IoError { .. } => return none }
+    let b: [u8] = raw.view_of()
+    let magic = "AORSH001"
+    if b.len() < 8 { return none }
+    for i in 0..8u64 { if b[i] != magic.byte(i) { return none } }
+    let at: u64 = 8
+    let version = cache_take_u32(b, mut at) ?? { return none }
+    if version != SHORTCUT_CACHE_VERSION { return none }
+    let file_lang = cache_take_str(b, mut at) ?? { return none }
+    let file_build = cache_take_str(b, mut at) ?? { return none }
+    if file_lang != lang_key || file_build != build { return none }
+    let plen = cache_take_u32(b, mut at) ?? { return none }
+    let stored_hash = cache_take_u64(b, mut at) ?? { return none }
+    if plen.to_u64() != b.len() - at { return none }
+    let payload: [u8] = b[at..b.len()]
+    if cache_hash(payload) != stored_hash { return none }
+    let p: u64 = 0
+    let count = cache_take_u32(payload, mut p) ?? { return none }
+    if count.to_u64() > SHORTCUT_CACHE_MAX_ENTRIES { return none }
+    let entries: Vec<ShortcutName> = Vec.with_capacity(count.to_u64())
+    for _ in 0..count.to_u64() {
+        let cpath = cache_take_str(payload, mut p) ?? { return none }
+        let stamp = cache_take_u64(payload, mut p) ?? { return none }
+        let display = cache_take_str(payload, mut p) ?? { return none }
+        if cpath.is_empty() || display.is_empty() { return none }
+        if cpath.len() > SHORTCUT_CACHE_MAX_STR || display.len() > SHORTCUT_CACHE_MAX_STR { return none }
+        entries.push(ShortcutName { path: move cpath, stamp: stamp, display: move display })
+    }
+    if p != payload.len() { return none }
+    entries
+}
+
+pub fn save_shortcut_names(folder: str, lang_key: str, build: str, entries: Vec<ShortcutName>) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let kept: Vec<ShortcutName> = Vec.with_capacity(entries.len())
+    for e in entries {
+        if e.path.is_empty() || e.display.is_empty() { continue }
+        if e.path.len() > SHORTCUT_CACHE_MAX_STR || e.display.len() > SHORTCUT_CACHE_MAX_STR { continue }
+        if kept.len() >= SHORTCUT_CACHE_MAX_ENTRIES { break }
+        kept.push(ShortcutName { path: e.path.clone(), stamp: e.stamp, display: e.display.clone() })
+    }
+    let payload: Vec<u8> = []
+    cache_push_u32(mut payload, kept.len().to_u32())
+    for i in 0..kept.len() {
+        cache_push_str(mut payload, kept[i].path)
+        cache_push_u64(mut payload, kept[i].stamp)
+        cache_push_str(mut payload, kept[i].display)
+    }
+    if payload.len() > SHORTCUT_CACHE_MAX_BYTES - 256 { return }
+    let out: Vec<u8> = []
+    let magic = "AORSH001"
+    for i in 0..8u64 { out.push(magic.byte(i)) }
+    cache_push_u32(mut out, SHORTCUT_CACHE_VERSION)
+    cache_push_str(mut out, lang_key)
+    cache_push_str(mut out, build)
+    cache_push_u32(mut out, payload.len().to_u32())
+    let pv = payload.view_of()
+    cache_push_u64(mut out, cache_hash(pv))
+    for i in 0..payload.len() { out.push(payload[i]) }
+    let path = "$folder\\$SHORTCUT_CACHE_NAME"
+    let ok = try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(path, out.view_of())?; true } catch { std.sys.IoError { .. } => false }
+    let _ = ok
+}
+
+/// Load saved apps and aliases; the flag is false when either file could not be
+/// read, decoded or parsed, so the caller knows the in-memory list must be rescanned.
+pub fn load_apps_status(folder: str) -> (Vec<App>, bool) needs { std.sys.Fs } {
+    let apps_path = "$folder\\apps.tsv"
+    let aliases_path = "$folder\\app-aliases.tsv"
+    if !(std.sys.Fs.exists(apps_path) ?? false) { return ([], true) }
+    let apps_text = try {
+        let raw = std.sys.Fs.read_regular_bounded(apps_path, APPS_FILE_MAX_BYTES)?
+        raw.into_str()?
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => return ([], false) }
+    let aliases_text = ""
+    if std.sys.Fs.exists(aliases_path) ?? false {
+        aliases_text = try {
+            let raw = std.sys.Fs.read_regular_bounded(aliases_path, APPS_FILE_MAX_BYTES)?
+            raw.into_str()?
+        } catch { std.sys.IoError { .. } | std.Malformed { .. } => return ([], false) }
+    }
+    let apps = parse_apps(apps_text.clone())
+    if !apps_text.is_empty() && apps.is_empty() { return ([], false) }
+    let aliases = parse_app_aliases(aliases_text)
+    (attach_app_aliases(apps, aliases), true)
+}
+
 /// A missing or unreadable file is a first run.
 pub fn load_apps(folder: str) -> Vec<App> needs { std.sys.Fs } {
-    parse_apps(std.sys.Fs.read_text("$folder\\apps.tsv") ?? "")
+    let (apps, _) = load_apps_status(folder)
+    apps
 }
 
 pub fn save_apps(folder: str, apps: Vec<App>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -52,4 +248,307 @@ pub fn save_apps(folder: str, apps: Vec<App>) needs { std.sys.Fs } fails { std.s
     if old == text { return }
     std.sys.Fs.make_dir_all(folder)?
     std.sys.Fs.write_atomic(path, text)?
+}
+
+/// One stored `id<TAB>alias` line.
+pub struct AppAlias { id: str, alias: str }
+
+pub fn parse_app_aliases(text: str) -> Vec<AppAlias> {
+    let out: Vec<AppAlias> = []
+    let b: [u8] = text
+    let n = b.len()
+    let at: u64 = 0
+    while at < n {
+        let start = at
+        let end = std.bytes.next_line(b, mut at)
+        let tab = std.bytes.find_byte(b, start, end, 9)
+        if tab >= end || tab == start || tab + 1 == end { continue }
+        if std.bytes.find_byte(b, tab + 1, end, 9) < end { continue }
+        if std.bytes.find_byte(b, start, tab, 13) < tab { continue }
+        if std.bytes.find_byte(b, tab + 1, end, 13) < end { continue }
+        let id: str = text[start..tab].clone()
+        let alias: str = text[tab + 1..end].clone()
+        out.push(AppAlias { id: id, alias: alias })
+    }
+    out
+}
+
+pub fn format_app_aliases(apps: Vec<App>) -> str {
+    let out = std.text.with_capacity(apps.len() * 24u64)
+    for a in apps {
+        for alias in a.aliases {
+            if a.id.is_empty() || alias.is_empty() || alias == a.folded { continue }
+            if !fits_line(a.id) || !fits_line(alias) { continue }
+            out.push(a.id)
+            out.push_byte('\t')
+            out.push(alias)
+            out.push_byte('\n')
+        }
+    }
+    out
+}
+
+/// Fold aliases against the shown name, drop empty and duplicate ones, and sort them.
+pub fn normalize_aliases(name: str, candidates: Vec<str>) -> Vec<str> {
+    let folded_name = fold(name)
+    let out: Vec<str> = []
+    for candidate in candidates {
+        let folded = fold(candidate)
+        if folded.is_empty() || folded == folded_name { continue }
+        let duplicate = false
+        for i in 0..out.len() {
+            if out[i] == folded { duplicate = true; break }
+        }
+        if !duplicate { out.push(move folded) }
+    }
+    out.sort_by { a, b => a.cmp(b) }
+    out
+}
+
+pub fn attach_app_aliases(apps: Vec<App>, aliases: Vec<AppAlias>) -> Vec<App> {
+    let out: Vec<App> = Vec.with_capacity(apps.len())
+    for a in apps {
+        let candidates: Vec<str> = []
+        for old in a.aliases { candidates.push(old.clone()) }
+        for line in aliases {
+            if line.id == a.id { candidates.push(line.alias.clone()) }
+        }
+        let filled = normalize_aliases(a.name, candidates)
+        let sig = app_mask(a.folded, filled)
+        out.push(App { id: a.id.clone(), name: a.name.clone(), folded: a.folded.clone(), aliases: filled, target: a.target.clone(), sig })
+    }
+    out
+}
+
+pub fn save_app_aliases(folder: str, apps: Vec<App>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = format_app_aliases(apps)
+    let path = "$folder\\app-aliases.tsv"
+    let old = ""
+    let matched = try {
+        old = std.sys.Fs.read_text(path)?
+        old == text
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => false }
+    if matched { return }
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+fn base_name(path: str) -> str {
+    let b: [u8] = path
+    let n = b.len()
+    let at = n
+    while at > 0 {
+        let c = b[at - 1]
+        if c == 92 || c == 47 { break }
+        at -= 1
+    }
+    let base: str = path[at..n].clone()
+    base.trim().clone()
+}
+
+/// The file name without `.lnk` when it differs from the shell's localized name.
+pub fn shortcut_alias(file_name: str, shell_name: str) -> Option<str> {
+    let base = base_name(file_name)
+    if base.is_empty() { return .None }
+    let lower = lower_str(base)
+    let raw = if lower.ends_with(".lnk") {
+        if base.len() <= 4 { return .None }
+        base[0..base.len() - 4].clone()
+    } else {
+        base.clone()
+    }
+    let stem = raw.trim().clone()
+    let shown = shell_name.trim().clone()
+    if stem.is_empty() || shown.is_empty() { return .None }
+    if fold(stem) == fold(shown) { return .None }
+    .Some(stem)
+}
+
+pub fn shortcut_ambiguous(apps: Vec<App>, shell_name: str) -> bool {
+    let want = fold(shell_name)
+    if want.is_empty() { return false }
+    let count: u64 = 0
+    for a in apps {
+        if a.folded == want {
+            count += 1
+            if count > 1 { return true }
+        }
+    }
+    false
+}
+
+fn app_id_matches_target(id: str, target_key: str) -> bool {
+    let id_key = path_key(id)
+    if id_key == target_key { return true }
+    if !id_key.starts_with("{") { return false }
+    let b: [u8] = id_key
+    let sep = std.bytes.find_byte(b, 0, b.len(), 92)
+    if sep >= b.len() || sep + 1 >= b.len() { return false }
+    let rel: str = id_key[sep + 1..].clone()
+    let rl = rel.len()
+    if rl == 0 || target_key.len() <= rl { return false }
+    let start = target_key.len() - rl
+    if target_key.byte(start - 1) != 92 { return false }
+    target_key[start..].clone() == rel
+}
+
+/// The app whose folded localized name equals `shell_name`, narrowed by `target` when several share it.
+pub fn shortcut_app_index(apps: Vec<App>, shell_name: str, target: str) -> Option<u64> {
+    let want = fold(shell_name)
+    if want.is_empty() { return .None }
+    let first: u64 = 0
+    let count: u64 = 0
+    for i in 0..apps.len() {
+        if apps[i].folded == want {
+            if count == 0 { first = i }
+            count += 1
+        }
+    }
+    if count == 0 { return .None }
+    if count == 1 { return .Some(first) }
+    let target_key = path_key(target)
+    if target_key.is_empty() { return .None }
+    let hit: u64 = 0
+    let hits: u64 = 0
+    for i in 0..apps.len() {
+        if apps[i].folded != want { continue }
+        if app_id_matches_target(apps[i].id, target_key) {
+            if hits == 0 { hit = i }
+            hits += 1
+        }
+    }
+    if hits == 1 { .Some(hit) } else { .None }
+}
+
+struct InboxApp { package: str, app_id: str, name: str }
+
+const INBOX_APPS: [InboxApp; 38] = [
+    InboxApp { package: "windows.immersivecontrolpanel", app_id: "microsoft.windows.immersivecontrolpanel", name: "Settings" },
+    InboxApp { package: "microsoft.windowscalculator", app_id: "app", name: "Calculator" },
+    InboxApp { package: "microsoft.windowsnotepad", app_id: "app", name: "Notepad" },
+    InboxApp { package: "microsoft.paint", app_id: "app", name: "Paint" },
+    InboxApp { package: "microsoft.xboxgamingoverlay", app_id: "app", name: "Xbox Game Bar" },
+    InboxApp { package: "microsoft.xboxgamingoverlay", app_id: "app", name: "Game Bar" },
+    InboxApp { package: "microsoft.commandpalette", app_id: "app", name: "Command Palette" },
+    InboxApp { package: "microsoft.microsoftstickynotes", app_id: "app", name: "Sticky Notes" },
+    InboxApp { package: "microsoft.windowssoundrecorder", app_id: "app", name: "Sound Recorder" },
+    InboxApp { package: "microsoft.windowssoundrecorder", app_id: "app", name: "Voice Recorder" },
+    InboxApp { package: "microsoft.windowscamera", app_id: "app", name: "Camera" },
+    InboxApp { package: "microsoft.windowsalarms", app_id: "app", name: "Clock" },
+    InboxApp { package: "microsoft.windowsalarms", app_id: "app", name: "Alarms & Clock" },
+    InboxApp { package: "microsoft.sechealthui", app_id: "sechealthui", name: "Windows Security" },
+    InboxApp { package: "microsoft.windowsstore", app_id: "app", name: "Microsoft Store" },
+    InboxApp { package: "microsoft.screensketch", app_id: "app", name: "Snipping Tool" },
+    InboxApp { package: "microsoft.screensketch", app_id: "app", name: "Snip & Sketch" },
+    InboxApp { package: "microsoft.zunemusic", app_id: "microsoft.zunemusic", name: "Media Player" },
+    InboxApp { package: "microsoft.zunemusic", app_id: "microsoft.zunemusic", name: "Groove Music" },
+    InboxApp { package: "microsoft.windowsterminal", app_id: "app", name: "Terminal" },
+    InboxApp { package: "microsoft.windows.photos", app_id: "app", name: "Photos" },
+    InboxApp { package: "microsoft.windowsmaps", app_id: "app", name: "Maps" },
+    InboxApp { package: "microsoft.bingweather", app_id: "app", name: "Weather" },
+    InboxApp { package: "microsoft.bingnews", app_id: "app", name: "News" },
+    InboxApp { package: "microsoft.windowsfeedbackhub", app_id: "app", name: "Feedback Hub" },
+    InboxApp { package: "microsoft.gethelp", app_id: "app", name: "Get Help" },
+    InboxApp { package: "microsoft.getstarted", app_id: "app", name: "Tips" },
+    InboxApp { package: "microsoft.todos", app_id: "app", name: "Microsoft To Do" },
+    InboxApp { package: "microsoft.yourphone", app_id: "app", name: "Phone Link" },
+    InboxApp { package: "microsoft.yourphone", app_id: "app", name: "Your Phone" },
+    InboxApp { package: "microsoftcorporationii.quickassist", app_id: "app", name: "Quick Assist" },
+    InboxApp { package: "microsoft.xboxapp", app_id: "microsoft.xboxapp", name: "Xbox" },
+    InboxApp { package: "microsoft.zunevideo", app_id: "microsoft.zunevideo", name: "Movies & TV" },
+    InboxApp { package: "microsoft.mspaint", app_id: "microsoft.mspaint", name: "Paint 3D" },
+    InboxApp { package: "microsoft.microsoft3dviewer", app_id: "microsoft.microsoft3dviewer", name: "3D Viewer" },
+    InboxApp { package: "microsoftwindows.client.coreai", app_id: "clicktodoapp", name: "Click to Do" },
+    InboxApp { package: "microsoftwindows.client.cbs", app_id: "windowsbackup", name: "Windows Backup" },
+    InboxApp { package: "microsoftwindows.client.cbs", app_id: "webexperiencehost", name: "Get Started" },
+]
+
+/// Official English names (and common older names) of Microsoft's inbox Store apps.
+pub fn inbox_app_names(id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lower = lower_str(id)
+    let b: [u8] = lower
+    let n = b.len()
+    let bang = std.bytes.find_byte(b, 0, n, 33)
+    let pkg_end = if bang < n { bang } else { n }
+    let under = std.bytes.find_byte(b, 0, pkg_end, 95)
+    let name_end = if under < pkg_end { under } else { pkg_end }
+    let package = lower[0..name_end].clone()
+    let app_id = if bang < n { lower[bang + 1..].clone() } else { "" }
+    for row in INBOX_APPS {
+        if row.package == package && (row.app_id == "" || row.app_id == app_id) {
+            out.push(row.name.clone())
+        }
+    }
+    out
+}
+
+fn path_is_under(key: str, root: str) -> bool {
+    if root.is_empty() || key.len() <= root.len() { return false }
+    if !key.starts_with(root) { return false }
+    key.byte(root.len()) == 92
+}
+
+/// The file stem of a Windows exe, or the file name of a Windows .msc, from a system-path app id.
+pub fn system_app_alias(id: str, windows_dir: str, system_dir: str) -> Option<str> {
+    let raw0 = id.trim().clone()
+    if raw0.is_empty() { return .None }
+    let raw = if raw0.len() >= 2 && raw0.byte(0) == 34 && raw0.byte(raw0.len() - 1) == 34 {
+        raw0[1..raw0.len() - 1].trim().clone()
+    } else {
+        raw0.trim().clone()
+    }
+    if raw.is_empty() { return .None }
+    let key = path_key(raw)
+    let known_guid = key.starts_with("{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}\\")
+        || key.starts_with("{d65231b0-b2f1-4857-a4ce-a8e7c6ea7d27}\\")
+        || key.starts_with("{f38bf404-1d43-42f2-9305-67de0b28fc23}\\")
+    let known_env = key.starts_with("%systemroot%\\") || key.starts_with("%windir%\\")
+    let under = path_is_under(key, path_key(windows_dir)) || path_is_under(key, path_key(system_dir))
+    if !known_guid && !known_env && !under { return .None }
+    let base = base_name(raw)
+    let lower = lower_str(base)
+    if lower.ends_with(".exe") {
+        if base.len() <= 4 { return .None }
+        let stem = base[0..base.len() - 4].trim().clone()
+        if stem.is_empty() { return .None }
+        return .Some(stem)
+    }
+    if lower.ends_with(".msc") {
+        let name = base.trim().clone()
+        if name.is_empty() { return .None }
+        return .Some(name)
+    }
+    .None
+}
+
+const WINDOWS_APP_NAMES: [(str, str); 5] = [
+    ("magnify", "Magnifier"),
+    ("voiceaccess", "Voice Access"),
+    ("livecaptions", "Live Captions"),
+    ("recoverydrive", "Recovery Drive"),
+    ("dfrgui", "Defragment and Optimize Drives"),
+]
+
+fn windows_app_name(stem: str) -> Option<str> {
+    let key = lower_str(stem)
+    for row in WINDOWS_APP_NAMES {
+        if row.0 == key { return .Some(row.1.clone()) }
+    }
+    .None
+}
+
+/// The system-path stem or .msc name, plus a friendly English title when it differs.
+pub fn system_app_names(id: str, windows_dir: str, system_dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if system_app_alias(id, windows_dir, system_dir) is .Some(stem) {
+        if windows_app_name(stem) is .Some(title) {
+            let differs = fold(stem) != fold(title)
+            out.push(stem)
+            if differs { out.push(title) }
+        } else {
+            out.push(stem)
+        }
+    }
+    out
 }

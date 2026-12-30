@@ -1,12 +1,124 @@
 /// Calculator expressions and number formatting. Everything here is pure.
 namespace aorta
 
-/// Locale pieces the launcher reads once from Windows: decimal separator and region currency.
-pub struct Locale { decimal: str, region_code: str }
+/// Locale pieces the launcher reads once from Windows: decimal separator, region currency and
+/// the user's own time zone and clock format.
+pub struct Locale {
+    decimal: str
+    region_code: str
+    zone_id: str = ""
+    zone_name: str = ""
+    hour24: bool = false
+    lang_key: str = ""
+}
+
+fn ascii_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+fn starts_ci_range(s: str, start: u64, end: u64, prefix: str) -> bool {
+    if start + prefix.len() > end { return false }
+    for i in 0..prefix.len() {
+        let a = s.byte(start + i)
+        let b = prefix.byte(i)
+        let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+        let bl = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if al != bl { return false }
+    }
+    true
+}
+
+/// Drop leading wrappers, `=` and a trailing `=` or `?`; English-only helper.
+pub fn strip_query_wrappers(s: str) -> str {
+    strip_query_wrappers_lang(s, lexicon_english())
+}
+
+fn wrapper_first_possible(lex: Lexicon, first: u8) -> bool {
+    if first >= 128 { return true }
+    let lower = if first >= 'A' && first <= 'Z' { first + 32 } else { first }
+    if lower == 'w' || lower == 'h' || lower == 'c' { return true }
+    for i in 0..lex.wrapper_firsts.len() {
+        if lex.wrapper_firsts.byte(i) == lower { return true }
+    }
+    false
+}
+
+/// Drop leading `what is`, `ile to`, `policz` and friends in the active languages.
+pub fn strip_query_wrappers_lang(s: str, lex: Lexicon) -> str {
+    if s.is_empty() { return "" }
+    let first = s.byte(0)
+    let last = s.byte(s.len() - 1)
+    if first != '=' && last != '=' && last != '?' && !is_space(first) && !is_space(last) && !wrapper_first_possible(lex, first) {
+        return s[0..s.len()].clone()
+    }
+    let start: u64 = 0
+    let end = s.len()
+    while start < end && is_space(s.byte(start)) { start += 1 }
+    while end > start && is_space(s.byte(end - 1)) { end -= 1 }
+    let guard: u64 = 0
+    while guard < 8 && start < end {
+        guard += 1
+        while start < end && is_space(s.byte(start)) { start += 1 }
+        while end > start && is_space(s.byte(end - 1)) { end -= 1 }
+        if start >= end { break }
+        if s.byte(start) == '=' {
+            start += 1
+            continue
+        }
+        let matched: u64 = 0
+        for slot in [SLOT_WHAT_IS, SLOT_HOW_MUCH_IS, SLOT_CALCULATE] {
+            if match_slot(s[0..end], start, lex, slot) is .Some(e) {
+                matched = e - start
+                break
+            }
+        }
+        if matched > 0 {
+            start += matched
+            continue
+        }
+        let last_byte = s.byte(end - 1)
+        if last_byte == '=' || last_byte == '?' {
+            end -= 1
+            continue
+        }
+        break
+    }
+    while start < end && is_space(s.byte(start)) { start += 1 }
+    while end > start && is_space(s.byte(end - 1)) { end -= 1 }
+    s[start..end].clone()
+}
 
 pub const MAX_CALC_LEN: u64 = 120
 pub const MAX_CALC_DEPTH: u64 = 32
 pub const MAX_AMOUNT_DIGITS: u64 = 30
+
+/// Lowercase without stripping accents, preserving the user's spelling for display.
+pub fn lower_text(s: str) -> str {
+    let out: str = ""
+    for c in s.trim().chars() {
+        std.text.push_char(mut out, std.text.lower_char(c))
+    }
+    out
+}
+
+/// Byte length of a grouping space at `i`: ASCII space, NBSP or narrow NBSP.
+fn group_sep_len(s: str, i: u64) -> u64 {
+    if i >= s.len() { return 0 }
+    let b = s.byte(i)
+    if b == ' ' || b == 9 { return 1 }
+    if b == 0xC2 && i + 1 < s.len() && s.byte(i + 1) == 0xA0 { return 2 }
+    if b == 0xE2 && i + 2 < s.len() && s.byte(i + 1) == 0x80 && s.byte(i + 2) == 0xAF { return 3 }
+    0
+}
+
+/// Byte offset after any ASCII space, NBSP or narrow NBSP at `at`.
+pub fn skip_blank_at(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() {
+        let gl = group_sep_len(s, i)
+        if gl == 0 { break }
+        i += gl
+    }
+    i
+}
 
 /// Lower case without accents and with runs of spaces collapsed, for matching names.
 pub fn norm_words(s: str) -> str {
@@ -48,8 +160,7 @@ fn is_space(b: u8) -> bool { b == 32 || b == 9 }
 /// Returns the value and the byte offset just past the number.
 pub fn parse_amount(s: str) -> Option<(f64, u64)> {
     let n = s.len()
-    let i: u64 = 0
-    while i < n && is_space(s.byte(i)) { i += 1 }
+    let i = skip_blank_at(s, 0)
     let buf: str = ""
     if i < n && s.byte(i) == '-' {
         buf.push_byte('-')
@@ -71,15 +182,17 @@ pub fn parse_amount(s: str) -> Option<(f64, u64)> {
             sep = true
             last_sep = true
             i += 1
-        } else if b == ' ' && !sep && digits > 0 {
-            if i + 4 <= n && is_digit(s.byte(i + 1)) && is_digit(s.byte(i + 2)) && is_digit(s.byte(i + 3))
-                && (i + 4 == n || !is_digit(s.byte(i + 4))) {
+        } else if group_sep_len(s, i) > 0 && !sep && digits > 0 {
+            let gl = group_sep_len(s, i)
+            let d1 = i + gl
+            if d1 + 3 <= n && is_digit(s.byte(d1)) && is_digit(s.byte(d1 + 1)) && is_digit(s.byte(d1 + 2))
+                && (d1 + 3 == n || !is_digit(s.byte(d1 + 3))) {
                 if digits + 3 > MAX_AMOUNT_DIGITS { return .None }
-                buf.push_byte(s.byte(i + 1))
-                buf.push_byte(s.byte(i + 2))
-                buf.push_byte(s.byte(i + 3))
+                buf.push_byte(s.byte(d1))
+                buf.push_byte(s.byte(d1 + 1))
+                buf.push_byte(s.byte(d1 + 2))
                 digits += 3
-                i += 4
+                i = d1 + 3
                 last_sep = false
             } else {
                 break
@@ -360,14 +473,16 @@ fn scan_number(s: str, start: u64) -> Option<ScannedNumber> {
         } else if (b == '.' || b == ',') && !in_frac {
             in_frac = true
             i += 1
-        } else if b == ' ' && !in_frac && digits > 0 {
-            if i + 4 <= s.len() && is_digit(s.byte(i + 1)) && is_digit(s.byte(i + 2)) && is_digit(s.byte(i + 3))
-                && (i + 4 == s.len() || !is_digit(s.byte(i + 4))) {
-                int_digits.push(s[i + 1..i + 2])
-                int_digits.push(s[i + 2..i + 3])
-                int_digits.push(s[i + 3..i + 4])
+        } else if group_sep_len(s, i) > 0 && !in_frac && digits > 0 {
+            let gl = group_sep_len(s, i)
+            let d1 = i + gl
+            if d1 + 3 <= s.len() && is_digit(s.byte(d1)) && is_digit(s.byte(d1 + 1)) && is_digit(s.byte(d1 + 2))
+                && (d1 + 3 == s.len() || !is_digit(s.byte(d1 + 3))) {
+                int_digits.push(s[d1..d1 + 1])
+                int_digits.push(s[d1 + 1..d1 + 2])
+                int_digits.push(s[d1 + 2..d1 + 3])
                 digits += 3
-                i += 4
+                i = d1 + 3
             } else {
                 break
             }
@@ -839,10 +954,29 @@ fn format_exact(e: Exact, sep: str, group: bool) -> str {
     out
 }
 
-pub struct CalcResult { expr: str, value: f64, exact: Option<Exact> }
+pub struct CalcResult { expr: str, value: f64, exact: Option<Exact>, percent: bool = false }
 
 /// Display and copy text for a calculator result, plus whether the display is approximate.
 pub fn calc_text(c: CalcResult, sep: str, group: bool) -> (str, bool) {
+    if c.percent {
+        match c.exact {
+            .Some(e) => {
+                let scaled = Exact { unscaled: big_mul(e.unscaled, big_from_u64(100u64)), scale: e.scale }
+                let shown = format_exact(scaled, sep, group)
+                return ("$shown%", false)
+            }
+            .None => {
+                let pv = c.value * 100.0
+                if !std.f64.is_finite(pv) { return ("", false) }
+                if is_approx_magnitude(pv) {
+                    let shown = format_scientific(pv, sep)
+                    return ("$shown%", true)
+                }
+                let shown = format_plain(pv, sep, group)
+                return ("$shown%", false)
+            }
+        }
+    }
     match c.exact {
         .Some(e) => (format_exact(e, sep, group), false),
         .None => {
@@ -851,35 +985,106 @@ pub fn calc_text(c: CalcResult, sep: str, group: bool) -> (str, bool) {
     }
 }
 
-struct Val { v: f64, pct: bool }
-
-struct CalcParser { s: str, at: u64 }
-
-fn CalcParser.skip_spaces(mut p: CalcParser) {
-    while p.at < p.s.len() && p.s.byte(p.at) == 32 { p.at += 1 }
+fn skip_ws_at(s: str, at: u64) -> u64 {
+    let pos = at
+    while pos < s.len() {
+        let b = s.byte(pos)
+        if b == 32 || b == 9 { pos += 1 } else { break }
+    }
+    pos
 }
 
-fn CalcParser.expr(mut p: CalcParser, depth: u64) -> Option<f64> {
+/// Match `word` at `at`, case- and accent-insensitively, requiring no trailing letter.
+fn match_word_at(s: str, at: u64, word: str) -> Option<u64> {
+    match_form_at(s, at, word)
+}
+
+/// Match a space-separated phrase, allowing any spaces between its words. A `%` token matches
+/// the percent character without a word boundary.
+fn match_phrase_words(s: str, at: u64, phrase: str) -> Option<u64> {
+    match_form_at(s, at, phrase)
+}
+
+/// Match a phrase at `at` with a letter boundary before the first word as well.
+fn match_phrase_bounded(s: str, at: u64, phrase: str) -> Option<u64> {
+    if at > s.len() || !s.is_char_boundary(at) { return .None }
+    if at > 0 {
+        let prev = std.text.char_start_before(s, at)
+        let d = std.text.decode_char(s, prev)
+        let c: u32 = d.c
+        if (c < 128 && ascii_letter(c.to_u8())) || (c >= 128 && c < 0xE3) { return .None }
+    }
+    match_phrase_words(s, at, phrase)
+}
+
+fn starts_calc_word(s: str, word: str) -> bool {
+    if !starts_ci_range(s, 0, s.len(), word) { return false }
+    if word.len() < s.len() && ascii_letter(s.byte(word.len())) { return false }
+    true
+}
+
+fn exact_small(n: u64) -> Exact {
+    Exact { unscaled: big_from_u64(n), scale: 0 }
+}
+
+fn big_factorial(n: u32) -> Big {
+    let out = big_one()
+    let k: u32 = 2
+    while k <= n {
+        out = big_mul(out, big_from_u64(k.to_u64()))
+        k += 1
+    }
+    out
+}
+
+struct Val { v: f64, pct: bool }
+
+struct CalcParser { s: str, at: u64, ops: bool = false }
+
+fn CalcParser.skip_spaces(mut p: CalcParser) {
+    while p.at < p.s.len() {
+        let b = p.s.byte(p.at)
+        if b == 32 || b == 9 { p.at += 1 } else { break }
+    }
+}
+
+fn CalcParser.expr(mut p: CalcParser, depth: u64, lex: Lexicon) -> Option<f64> {
     if depth > MAX_CALC_DEPTH { return .None }
-    let first = if p.term(depth) is .Some(v) { v } else { return .None }
+    let first = if p.term(depth, lex) is .Some(v) { v } else { return .None }
     let acc = first.v
     while true {
         p.skip_spaces()
         if p.at >= p.s.len() { break }
         let b = p.s.byte(p.at)
-        if b != '+' && b != '-' { break }
-        p.at += 1
-        let right = if p.term(depth) is .Some(v) { v } else { return .None }
+        let add = true
+        if b == '+' {
+            p.at += 1
+            p.ops = true
+        } else if b == '-' {
+            p.at += 1
+            p.ops = true
+            add = false
+        } else if match_slot(p.s, p.at, lex, SLOT_PLUS) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+        } else if match_slot(p.s, p.at, lex, SLOT_MINUS) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            add = false
+        } else {
+            break
+        }
+        let right = if p.term(depth, lex) is .Some(v) { v } else { return .None }
         let rhs = if right.pct { acc * right.v } else { right.v }
-        acc = if b == '+' { acc + rhs } else { acc - rhs }
+        acc = if add { acc + rhs } else { acc - rhs }
         if !std.f64.is_finite(acc) { return .None }
     }
     .Some(acc)
 }
 
-fn CalcParser.term(mut p: CalcParser, depth: u64) -> Option<Val> {
+fn CalcParser.term(mut p: CalcParser, depth: u64, lex: Lexicon) -> Option<Val> {
     if depth > MAX_CALC_DEPTH { return .None }
-    let first = if p.unary(depth) is .Some(v) { v } else { return .None }
+    let first = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
     let acc = first.v
     let pct = first.pct
     let combined = false
@@ -887,42 +1092,121 @@ fn CalcParser.term(mut p: CalcParser, depth: u64) -> Option<Val> {
         p.skip_spaces()
         if p.at >= p.s.len() { break }
         let b = p.s.byte(p.at)
-        if b != '*' && b != '/' { break }
-        p.at += 1
-        let right = if p.unary(depth) is .Some(v) { v } else { return .None }
-        if b == '/' {
+        if b == '*' {
+            p.at += 1
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            acc = acc * right.v
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else if b == '/' {
+            p.at += 1
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
             if right.v == 0.0 { return .None }
             acc = acc / right.v
-        } else {
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_TIMES) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
             acc = acc * right.v
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else if match_phrase_words(p.s, p.at, "x") is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            acc = acc * right.v
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_DIVIDED) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            if right.v == 0.0 { return .None }
+            acc = acc / right.v
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else if match_phrase_words(p.s, p.at, "over") is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            if right.v == 0.0 { return .None }
+            acc = acc / right.v
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else if match_phrase_words(p.s, p.at, "mod") is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            if right.v == 0.0 { return .None }
+            acc = acc % right.v
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_OF) is .Some(eat) {
+            let matched = p.s[p.at..eat].trim()
+            if single_char(fold(matched)) && !(pct || acc == 0.5 || acc == 0.25) { return .None }
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            acc = acc * right.v
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_OFF) is .Some(eat) {
+            if !pct { return .None }
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            acc = right.v * (1.0 - acc)
+            if !std.f64.is_finite(acc) { return .None }
+            combined = true
+            pct = false
+        } else {
+            break
         }
-        if !std.f64.is_finite(acc) { return .None }
-        combined = true
-        pct = false
     }
     .Some(Val { v: acc, pct: if combined { false } else { pct } })
 }
 
-fn CalcParser.unary(mut p: CalcParser, depth: u64) -> Option<Val> {
+fn CalcParser.unary(mut p: CalcParser, depth: u64, lex: Lexicon) -> Option<Val> {
     if depth > MAX_CALC_DEPTH { return .None }
     p.skip_spaces()
     if p.at < p.s.len() && p.s.byte(p.at) == '-' {
         p.at += 1
-        let inner = if p.unary(depth + 1) is .Some(v) { v } else { return .None }
+        let inner = if p.unary(depth + 1, lex) is .Some(v) { v } else { return .None }
         let nv = -inner.v
         if !std.f64.is_finite(nv) { return .None }
         return .Some(Val { v: nv, pct: inner.pct })
     }
-    p.power(depth)
+    p.power(depth, lex)
 }
 
-fn CalcParser.power(mut p: CalcParser, depth: u64) -> Option<Val> {
+fn CalcParser.power(mut p: CalcParser, depth: u64, lex: Lexicon) -> Option<Val> {
     if depth > MAX_CALC_DEPTH { return .None }
-    let base = if p.postfix(depth) is .Some(v) { v } else { return .None }
+    let base = if p.postfix(depth, lex) is .Some(v) { v } else { return .None }
     p.skip_spaces()
     if p.at < p.s.len() && p.s.byte(p.at) == '^' {
         p.at += 1
-        let exp = if p.unary(depth + 1) is .Some(v) { v } else { return .None }
+        p.ops = true
+        let exp = if p.unary(depth + 1, lex) is .Some(v) { v } else { return .None }
+        let r = std.f64.pow(base.v, exp.v)
+        if !std.f64.is_finite(r) { return .None }
+        return .Some(Val { v: r, pct: false })
+    }
+    if match_phrase_words(p.s, p.at, "to the power of") is .Some(eat) {
+        p.at = eat
+        p.ops = true
+        let exp = if p.unary(depth + 1, lex) is .Some(v) { v } else { return .None }
         let r = std.f64.pow(base.v, exp.v)
         if !std.f64.is_finite(r) { return .None }
         return .Some(Val { v: r, pct: false })
@@ -930,18 +1214,54 @@ fn CalcParser.power(mut p: CalcParser, depth: u64) -> Option<Val> {
     .Some(base)
 }
 
-fn CalcParser.postfix(mut p: CalcParser, depth: u64) -> Option<Val> {
+fn CalcParser.postfix(mut p: CalcParser, depth: u64, lex: Lexicon) -> Option<Val> {
     if depth > MAX_CALC_DEPTH { return .None }
-    let prim = if p.primary(depth) is .Some(v) { v } else { return .None }
+    let prim = if p.primary(depth, lex) is .Some(v) { v } else { return .None }
     let v = prim.v
     let pct = prim.pct
     while true {
         p.skip_spaces()
-        if p.at < p.s.len() && p.s.byte(p.at) == '%' {
+        if p.at >= p.s.len() { break }
+        let b = p.s.byte(p.at)
+        if b == '%' {
             p.at += 1
+            p.ops = true
             v = v / 100.0
             if !std.f64.is_finite(v) { return .None }
             pct = true
+        } else if b == '!' {
+            if v < 0.0 || v > 170.0 || std.f64.floor(v) != v { return .None }
+            p.at += 1
+            p.ops = true
+            let n = v.to_u64()
+            let f = 1.0
+            let k: u64 = 2
+            while k <= n {
+                f = f * k.to_f64()
+                if !std.f64.is_finite(f) { return .None }
+                k += 1
+            }
+            v = f
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_SQRT) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            if v < 0.0 || !std.f64.is_finite(v) { return .None }
+            v = std.f64.sqrt(v)
+            if !std.f64.is_finite(v) { return .None }
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_SQUARED) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            v = v * v
+            if !std.f64.is_finite(v) { return .None }
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_CUBED) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            v = v * v * v
+            if !std.f64.is_finite(v) { return .None }
+            pct = false
         } else {
             break
         }
@@ -949,18 +1269,50 @@ fn CalcParser.postfix(mut p: CalcParser, depth: u64) -> Option<Val> {
     .Some(Val { v, pct })
 }
 
-fn CalcParser.primary(mut p: CalcParser, depth: u64) -> Option<Val> {
+fn CalcParser.primary(mut p: CalcParser, depth: u64, lex: Lexicon) -> Option<Val> {
     if depth > MAX_CALC_DEPTH { return .None }
     p.skip_spaces()
     if p.at >= p.s.len() { return .None }
     let b = p.s.byte(p.at)
     if b == '(' {
         p.at += 1
-        let v = if p.expr(depth + 1) is .Some(v) { v } else { return .None }
+        let v = if p.expr(depth + 1, lex) is .Some(v) { v } else { return .None }
         p.skip_spaces()
         if p.at >= p.s.len() || p.s.byte(p.at) != ')' { return .None }
         p.at += 1
         return .Some(Val { v, pct: false })
+    }
+    if match_slot(p.s, p.at, lex, SLOT_HALF) is .Some(eat) {
+        p.at = eat
+        return .Some(Val { v: 0.5, pct: false })
+    }
+    if match_slot(p.s, p.at, lex, SLOT_QUARTER) is .Some(eat) {
+        p.at = eat
+        return .Some(Val { v: 0.25, pct: false })
+    }
+    if match_phrase_words(p.s, p.at, "pi") is .Some(eat) {
+        p.at = eat
+        return .Some(Val { v: std.f64.PI, pct: false })
+    }
+    if match_slot(p.s, p.at, lex, SLOT_SQRT) is .Some(eat) {
+        p.at = eat
+        p.ops = true
+        p.skip_spaces()
+        let arg = if p.unary(depth + 1, lex) is .Some(v) { v } else { return .None }
+        if arg.v < 0.0 || !std.f64.is_finite(arg.v) { return .None }
+        let r = std.f64.sqrt(arg.v)
+        if !std.f64.is_finite(r) { return .None }
+        return .Some(Val { v: r, pct: false })
+    }
+    if p.at + 3 <= p.s.len() && b == 0xE2 && p.s.byte(p.at + 1) == 0x88 && p.s.byte(p.at + 2) == 0x9A {
+        p.at += 3
+        p.ops = true
+        p.skip_spaces()
+        let arg = if p.unary(depth + 1, lex) is .Some(v) { v } else { return .None }
+        if arg.v < 0.0 || !std.f64.is_finite(arg.v) { return .None }
+        let r = std.f64.sqrt(arg.v)
+        if !std.f64.is_finite(r) { return .None }
+        return .Some(Val { v: r, pct: false })
     }
     let scanned = if scan_number(p.s, p.at) is .Some(v) { v } else { return .None }
     p.at = scanned.end
@@ -972,37 +1324,56 @@ fn CalcParser.primary(mut p: CalcParser, depth: u64) -> Option<Val> {
 
 struct XVal { e: Exact, pct: bool }
 
-struct ExactParser { s: str, at: u64 }
+struct ExactParser { s: str, at: u64, ops: bool = false }
 
 fn ExactParser.skip_spaces(mut p: ExactParser) {
-    while p.at < p.s.len() && p.s.byte(p.at) == 32 { p.at += 1 }
+    while p.at < p.s.len() {
+        let b = p.s.byte(p.at)
+        if b == 32 || b == 9 { p.at += 1 } else { break }
+    }
 }
 
-fn ExactParser.expr(mut p: ExactParser, depth: u64) -> Option<Exact> {
+fn ExactParser.expr(mut p: ExactParser, depth: u64, lex: Lexicon) -> Option<Exact> {
     if depth > MAX_CALC_DEPTH { return .None }
-    let first = if p.term(depth) is .Some(v) { v } else { return .None }
+    let first = if p.term(depth, lex) is .Some(v) { v } else { return .None }
     let acc = first.e
     while true {
         p.skip_spaces()
         if p.at >= p.s.len() { break }
         let b = p.s.byte(p.at)
-        if b != '+' && b != '-' { break }
-        p.at += 1
-        let right = if p.term(depth) is .Some(v) { v } else { return .None }
+        let add = true
+        if b == '+' {
+            p.at += 1
+            p.ops = true
+        } else if b == '-' {
+            p.at += 1
+            p.ops = true
+            add = false
+        } else if match_slot(p.s, p.at, lex, SLOT_PLUS) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+        } else if match_slot(p.s, p.at, lex, SLOT_MINUS) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            add = false
+        } else {
+            break
+        }
+        let right = if p.term(depth, lex) is .Some(v) { v } else { return .None }
         let rhs = if right.pct {
             if exact_mul(acc, right.e) is .Some(v) { v } else { return .None }
         } else {
             right.e
         }
-        let next = if exact_add(acc, rhs, b == '-') is .Some(v) { v } else { return .None }
+        let next = if exact_add(acc, rhs, !add) is .Some(v) { v } else { return .None }
         acc = next
     }
     .Some(acc)
 }
 
-fn ExactParser.term(mut p: ExactParser, depth: u64) -> Option<XVal> {
+fn ExactParser.term(mut p: ExactParser, depth: u64, lex: Lexicon) -> Option<XVal> {
     if depth > MAX_CALC_DEPTH { return .None }
-    let first = if p.unary(depth) is .Some(v) { v } else { return .None }
+    let first = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
     let acc = first.e
     let pct = first.pct
     let combined = false
@@ -1010,55 +1381,129 @@ fn ExactParser.term(mut p: ExactParser, depth: u64) -> Option<XVal> {
         p.skip_spaces()
         if p.at >= p.s.len() { break }
         let b = p.s.byte(p.at)
-        if b != '*' && b != '/' { break }
-        if b == '/' { return .None }
-        p.at += 1
-        let right = if p.unary(depth) is .Some(v) { v } else { return .None }
-        let next = if exact_mul(acc, right.e) is .Some(v) { v } else { return .None }
-        acc = next
-        combined = true
-        pct = false
+        if b == '*' {
+            p.at += 1
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            acc = if exact_mul(acc, right.e) is .Some(v) { v } else { return .None }
+            combined = true
+            pct = false
+        } else if b == '/' {
+            return .None
+        } else if match_slot(p.s, p.at, lex, SLOT_TIMES) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            acc = if exact_mul(acc, right.e) is .Some(v) { v } else { return .None }
+            combined = true
+            pct = false
+        } else if match_phrase_words(p.s, p.at, "x") is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            acc = if exact_mul(acc, right.e) is .Some(v) { v } else { return .None }
+            combined = true
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_DIVIDED) is .Some(_) {
+            return .None
+        } else if match_phrase_words(p.s, p.at, "over") is .Some(_) {
+            return .None
+        } else if match_phrase_words(p.s, p.at, "mod") is .Some(_) {
+            return .None
+        } else if match_slot(p.s, p.at, lex, SLOT_OF) is .Some(eat) {
+            let matched = p.s[p.at..eat].trim()
+            let av = exact_to_f64(acc)
+            if single_char(fold(matched)) && !(pct || av == 0.5 || av == 0.25) { return .None }
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            acc = if exact_mul(acc, right.e) is .Some(v) { v } else { return .None }
+            combined = true
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_OFF) is .Some(eat) {
+            if !pct { return .None }
+            p.at = eat
+            p.ops = true
+            let right = if p.unary(depth, lex) is .Some(v) { v } else { return .None }
+            let remain = if exact_add(exact_small(1), acc, true) is .Some(v) { v } else { return .None }
+            acc = if exact_mul(right.e, remain) is .Some(v) { v } else { return .None }
+            combined = true
+            pct = false
+        } else {
+            break
+        }
     }
     .Some(XVal { e: acc, pct: if combined { false } else { pct } })
 }
 
-fn ExactParser.unary(mut p: ExactParser, depth: u64) -> Option<XVal> {
+fn ExactParser.unary(mut p: ExactParser, depth: u64, lex: Lexicon) -> Option<XVal> {
     if depth > MAX_CALC_DEPTH { return .None }
     p.skip_spaces()
     if p.at < p.s.len() && p.s.byte(p.at) == '-' {
         p.at += 1
-        let inner = if p.unary(depth + 1) is .Some(v) { v } else { return .None }
+        let inner = if p.unary(depth + 1, lex) is .Some(v) { v } else { return .None }
         let neg = big_neg(inner.e.unscaled)
         return .Some(XVal { e: Exact { unscaled: neg, scale: inner.e.scale }, pct: inner.pct })
     }
-    p.power(depth)
+    p.power(depth, lex)
 }
 
-fn ExactParser.power(mut p: ExactParser, depth: u64) -> Option<XVal> {
+fn ExactParser.power(mut p: ExactParser, depth: u64, lex: Lexicon) -> Option<XVal> {
     if depth > MAX_CALC_DEPTH { return .None }
-    let base = if p.postfix(depth) is .Some(v) { v } else { return .None }
+    let base = if p.postfix(depth, lex) is .Some(v) { v } else { return .None }
     p.skip_spaces()
     if p.at < p.s.len() && p.s.byte(p.at) == '^' {
         p.at += 1
-        let exp = if p.unary(depth + 1) is .Some(v) { v } else { return .None }
+        p.ops = true
+        let exp = if p.unary(depth + 1, lex) is .Some(v) { v } else { return .None }
+        let r = if exact_pow(base.e, exp.e) is .Some(v) { v } else { return .None }
+        return .Some(XVal { e: r, pct: false })
+    }
+    if match_phrase_words(p.s, p.at, "to the power of") is .Some(eat) {
+        p.at = eat
+        p.ops = true
+        let exp = if p.unary(depth + 1, lex) is .Some(v) { v } else { return .None }
         let r = if exact_pow(base.e, exp.e) is .Some(v) { v } else { return .None }
         return .Some(XVal { e: r, pct: false })
     }
     .Some(base)
 }
 
-fn ExactParser.postfix(mut p: ExactParser, depth: u64) -> Option<XVal> {
+fn ExactParser.postfix(mut p: ExactParser, depth: u64, lex: Lexicon) -> Option<XVal> {
     if depth > MAX_CALC_DEPTH { return .None }
-    let prim = if p.primary(depth) is .Some(v) { v } else { return .None }
+    let prim = if p.primary(depth, lex) is .Some(v) { v } else { return .None }
     let e = prim.e
     let pct = prim.pct
     while true {
         p.skip_spaces()
-        if p.at < p.s.len() && p.s.byte(p.at) == '%' {
+        if p.at >= p.s.len() { break }
+        let b = p.s.byte(p.at)
+        if b == '%' {
             p.at += 1
-            let next = if exact_pct(e) is .Some(v) { v } else { return .None }
-            e = next
+            p.ops = true
+            e = if exact_pct(e) is .Some(v) { v } else { return .None }
             pct = true
+        } else if b == '!' {
+            let n = if exact_integer_u32(e) is .Some(v) { v } else { return .None }
+            if n > 170 { return .None }
+            p.at += 1
+            p.ops = true
+            let f = big_factorial(n)
+            if big_bit_len(f) > MAX_EXACT_BITS { return .None }
+            e = Exact { unscaled: f, scale: 0 }
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_SQRT) is .Some(_) {
+            return .None
+        } else if match_slot(p.s, p.at, lex, SLOT_SQUARED) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            e = if exact_pow(e, exact_small(2)) is .Some(v) { v } else { return .None }
+            pct = false
+        } else if match_slot(p.s, p.at, lex, SLOT_CUBED) is .Some(eat) {
+            p.at = eat
+            p.ops = true
+            e = if exact_pow(e, exact_small(3)) is .Some(v) { v } else { return .None }
+            pct = false
         } else {
             break
         }
@@ -1066,18 +1511,30 @@ fn ExactParser.postfix(mut p: ExactParser, depth: u64) -> Option<XVal> {
     .Some(XVal { e, pct })
 }
 
-fn ExactParser.primary(mut p: ExactParser, depth: u64) -> Option<XVal> {
+fn ExactParser.primary(mut p: ExactParser, depth: u64, lex: Lexicon) -> Option<XVal> {
     if depth > MAX_CALC_DEPTH { return .None }
     p.skip_spaces()
     if p.at >= p.s.len() { return .None }
     if p.s.byte(p.at) == '(' {
         p.at += 1
-        let v = if p.expr(depth + 1) is .Some(v) { v } else { return .None }
+        let v = if p.expr(depth + 1, lex) is .Some(v) { v } else { return .None }
         p.skip_spaces()
         if p.at >= p.s.len() || p.s.byte(p.at) != ')' { return .None }
         p.at += 1
         return .Some(XVal { e: v, pct: false })
     }
+    if match_slot(p.s, p.at, lex, SLOT_HALF) is .Some(eat) {
+        p.at = eat
+        return .Some(XVal { e: Exact { unscaled: big_from_u64(5u64), scale: 1 }, pct: false })
+    }
+    if match_slot(p.s, p.at, lex, SLOT_QUARTER) is .Some(eat) {
+        p.at = eat
+        return .Some(XVal { e: Exact { unscaled: big_from_u64(25u64), scale: 2 }, pct: false })
+    }
+    if match_phrase_words(p.s, p.at, "pi") is .Some(_) { return .None }
+    if match_phrase_words(p.s, p.at, "sqrt") is .Some(_) { return .None }
+    if match_slot(p.s, p.at, lex, SLOT_SQRT) is .Some(_) { return .None }
+    if p.at + 3 <= p.s.len() && p.s.byte(p.at) == 0xE2 && p.s.byte(p.at + 1) == 0x88 && p.s.byte(p.at + 2) == 0x9A { return .None }
     let scanned = if scan_number(p.s, p.at) is .Some(v) { v } else { return .None }
     p.at = scanned.end
     let e = if exact_from_scanned(scanned) is .Some(v) { v } else { return .None }
@@ -1085,10 +1542,13 @@ fn ExactParser.primary(mut p: ExactParser, depth: u64) -> Option<XVal> {
 }
 
 fn calc_allowed(s: str) -> bool {
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if is_digit(b) || b == '.' || b == ',' || b == '+' || b == '-' || b == '*' || b == '/' || b == '^' || b == '(' || b == ')' || b == '%' || b == ' ' { continue }
-        return false
+    for c in s.chars() {
+        let n: u32 = c
+        if n < 128 {
+            if (n >= 48 && n <= 57) || (n >= 97 && n <= 122) { continue }
+            if n == 46 || n == 44 || n == 43 || n == 45 || n == 42 || n == 47 || n == 94 || n == 40 || n == 41 || n == 37 || n == 32 || n == 9 || n == 33 { continue }
+            return false
+        }
     }
     true
 }
@@ -1123,7 +1583,8 @@ fn looks_like_date(s: str) -> bool {
     four == 1 && short == 2
 }
 
-/// Phone numbers like 601-234-567 or 123-4567 are not calculations.
+/// Phone numbers like 601-234-567 are not calculations. A two-part code needs at least
+/// 9 digits, so `123-4567` and `100-5000` still calculate.
 fn looks_like_phone(s: str) -> bool {
     for i in 0..s.len() {
         let b = s.byte(i)
@@ -1141,96 +1602,308 @@ fn looks_like_phone(s: str) -> bool {
     parts.len() == 2 && total >= 9 && parts[0].len() >= 3 && parts[1].len() >= 3
 }
 
-fn has_binary_operator(s: str) -> bool {
-    let prev_operand = false
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if is_digit(b) || b == '.' || b == ',' { prev_operand = true }
-        else if b == ' ' { }
-        else if b == '(' { prev_operand = false }
-        else if b == ')' { prev_operand = true }
-        else if b == '%' { return true }
-        else if b == '+' || b == '*' || b == '/' || b == '^' { return true }
-        else if b == '-' {
-            if prev_operand { return true }
-            prev_operand = false
-        }
-    }
-    false
+fn calc_spacing_before_operand(mut out: str) {
+    if out.is_empty() { return }
+    let last = out.byte(out.len() - 1)
+    if last != ' ' && last != '(' && last != '-' && last != 0x9A { out.push(" ") }
 }
 
-fn prettify(expr: str, sep: str) -> str {
+fn calc_push_word_op(mut out: str, op: str) {
+    if !out.is_empty() {
+        let last = out.byte(out.len() - 1)
+        if last != ' ' && last != '(' { out.push(" ") }
+    }
+    out.push(op)
+    out.push(" ")
+}
+
+fn prettify(expr: str, sep: str, lex: Lexicon) -> str {
     let out: str = ""
     let i: u64 = 0
+    let n = expr.len()
     let prev_operand = false
-    while i < expr.len() {
+    while i < n {
+        i = skip_ws_at(expr, i)
+        if i >= n { break }
         let b = expr.byte(i)
-        if b == ' ' {
-            if i + 1 < expr.len() && is_digit(expr.byte(i + 1)) && !out.is_empty() && is_digit(out.byte(out.len() - 1)) {
-                out.push(" ")
+        if is_digit(b) || ((b == '.' || b == ',') && i + 1 < n && is_digit(expr.byte(i + 1))) {
+            let sc = if scan_number(expr, i) is .Some(v) { v } else { return out }
+            calc_spacing_before_operand(mut out)
+            let k = i
+            while k < sc.end {
+                let gl = group_sep_len(expr, k)
+                if gl > 0 {
+                    out.push(" ")
+                    k += gl
+                    continue
+                }
+                let c = expr.byte(k)
+                if c == '.' || c == ',' { out.push(sep) } else { out.push_byte(c) }
+                k += 1
+            }
+            i = sc.end
+            prev_operand = true
+            continue
+        }
+        if b == '(' {
+            if !out.is_empty() {
+                let last = out.byte(out.len() - 1)
+                if last != ' ' && last != '(' && last != '-' && last != 0x9A && !out.ends_with("sqrt") { out.push(" ") }
+            }
+            out.push("(")
+            prev_operand = false
+            i += 1
+            continue
+        }
+        if b == ')' {
+            out.push(")")
+            prev_operand = true
+            i += 1
+            continue
+        }
+        if b == '%' {
+            out.push("%")
+            prev_operand = true
+            i += 1
+            continue
+        }
+        if b == '!' {
+            out.push("!")
+            prev_operand = true
+            i += 1
+            continue
+        }
+        if b == 0xE2 && i + 3 <= n && expr.byte(i + 1) == 0x88 && expr.byte(i + 2) == 0x9A {
+            calc_spacing_before_operand(mut out)
+            out.push("√")
+            prev_operand = false
+            i += 3
+            continue
+        }
+        if b == '+' || b == '-' || b == '*' || b == '/' || b == '^' {
+            if b == '-' && !prev_operand {
+                out.push("-")
+                prev_operand = false
+            } else {
+                let op = if b == '+' { " + " } else if b == '-' { " - " } else if b == '*' { " × " } else if b == '/' { " ÷ " } else { " ^ " }
+                out.push(op)
+                prev_operand = false
             }
             i += 1
             continue
         }
-        if is_digit(b) || b == '.' || b == ',' {
-            while i < expr.len() {
-                let c = expr.byte(i)
-                if is_digit(c) { out.push_byte(c); i += 1 }
-                else if c == '.' || c == ',' { out.push(sep); i += 1 }
-                else { break }
-            }
-            prev_operand = true
-        } else if b == '(' {
-            out.push("(")
+        if match_phrase_words(expr, i, "to the power of") is .Some(eat) {
+            calc_push_word_op(mut out, "to the power of")
             prev_operand = false
-            i += 1
-        } else if b == ')' {
-            out.push(")")
-            prev_operand = true
-            i += 1
-        } else if b == '%' {
-            out.push("%")
-            prev_operand = true
-            i += 1
-        } else if b == '-' && !prev_operand {
-            out.push("-")
-            prev_operand = false
-            i += 1
-        } else {
-            let op = if b == '*' { " × " } else if b == '/' { " ÷ " } else if b == '+' { " + " } else if b == '-' { " - " } else { " ^ " }
-            out.push(op)
-            prev_operand = false
-            i += 1
+            i = eat
+            continue
         }
+        if match_slot(expr, i, lex, SLOT_DIVIDED) is .Some(eat) {
+            calc_push_word_op(mut out, expr[i..eat].trim())
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_phrase_words(expr, i, "divided by") is .Some(eat) {
+            calc_push_word_op(mut out, "divided by")
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_SQRT) is .Some(eat) {
+            calc_spacing_before_operand(mut out)
+            out.push(expr[i..eat].trim())
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_SQUARED) is .Some(eat) {
+            if !out.is_empty() && out.byte(out.len() - 1) != ' ' && out.byte(out.len() - 1) != '(' { out.push(" ") }
+            out.push(expr[i..eat].trim())
+            prev_operand = true
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_CUBED) is .Some(eat) {
+            if !out.is_empty() && out.byte(out.len() - 1) != ' ' && out.byte(out.len() - 1) != '(' { out.push(" ") }
+            out.push(expr[i..eat].trim())
+            prev_operand = true
+            i = eat
+            continue
+        }
+        if match_phrase_words(expr, i, "pi") is .Some(eat) {
+            calc_spacing_before_operand(mut out)
+            out.push("pi")
+            prev_operand = true
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_HALF) is .Some(eat) {
+            calc_spacing_before_operand(mut out)
+            out.push(expr[i..eat].trim())
+            prev_operand = true
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_QUARTER) is .Some(eat) {
+            calc_spacing_before_operand(mut out)
+            out.push(expr[i..eat].trim())
+            prev_operand = true
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_TIMES) is .Some(eat) {
+            calc_push_word_op(mut out, expr[i..eat].trim())
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_PLUS) is .Some(eat) {
+            calc_push_word_op(mut out, expr[i..eat].trim())
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_MINUS) is .Some(eat) {
+            calc_push_word_op(mut out, expr[i..eat].trim())
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_phrase_words(expr, i, "over") is .Some(eat) {
+            calc_push_word_op(mut out, "over")
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_phrase_words(expr, i, "mod") is .Some(eat) {
+            calc_push_word_op(mut out, "mod")
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_OFF) is .Some(eat) {
+            calc_push_word_op(mut out, expr[i..eat].trim())
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_slot(expr, i, lex, SLOT_OF) is .Some(eat) {
+            calc_push_word_op(mut out, expr[i..eat].trim())
+            prev_operand = false
+            i = eat
+            continue
+        }
+        if match_phrase_words(expr, i, "x") is .Some(eat) {
+            calc_push_word_op(mut out, "x")
+            prev_operand = false
+            i = eat
+            continue
+        }
+        break
     }
     out
 }
 
-
-/// Parse and evaluate a calculator expression. Returns the prettified expression and value.
-pub fn eval_calc(query: str, sep: str) -> Option<CalcResult> {
-    let q = query.trim()
+fn eval_core(q: str, sep: str, require_op: bool, lex: Lexicon) -> Option<CalcResult> {
     if q.is_empty() || q.len() > MAX_CALC_LEN { return .None }
-    let normalized = q.replace("×", "*").replace("÷", "/")
-    if !calc_allowed(normalized) { return .None }
-    if !has_binary_operator(normalized) { return .None }
-    if looks_like_date(normalized) || looks_like_phone(normalized) { return .None }
-    let ep = ExactParser { s: normalized.clone(), at: 0 }
-    match ep.expr(0) {
+    if !calc_allowed(q) { return .None }
+    if looks_like_date(q) || looks_like_phone(q) { return .None }
+    let ep = ExactParser { s: q.clone(), at: 0, ops: false }
+    match ep.expr(0, lex) {
         .Some(e) => {
             ep.skip_spaces()
-            if ep.at == ep.s.len() {
+            if ep.at == ep.s.len() && (!require_op || ep.ops) {
                 let v = exact_to_f64(e)
-                let expr = prettify(ep.s, sep)
-                return .Some(CalcResult { expr, value: v, exact: .Some(e) })
+                return .Some(CalcResult { expr: prettify(q, sep, lex), value: v, exact: .Some(e), percent: false })
             }
         }
         .None => {}
     }
-    let p = CalcParser { s: normalized, at: 0 }
-    let v = if p.expr(0) is .Some(v) { v } else { return .None }
+    let p = CalcParser { s: q.clone(), at: 0, ops: false }
+    let v = if p.expr(0, lex) is .Some(v) { v } else { return .None }
     p.skip_spaces()
     if p.at != p.s.len() { return .None }
     if !std.f64.is_finite(v) { return .None }
-    .Some(CalcResult { expr: prettify(p.s, sep), value: v, exact: .None })
+    if require_op && !p.ops { return .None }
+    .Some(CalcResult { expr: prettify(p.s, sep, lex), value: v, exact: .None, percent: false })
+}
+
+fn percent_of(low: str, sep: str, num: str, den: str, lex: Lexicon) -> Option<CalcResult> {
+    let a = num.trim()
+    let b = den.trim()
+    if a.is_empty() || b.is_empty() { return .None }
+    let va = if eval_core(a, sep, false, lex) is .Some(v) { v.value } else { return .None }
+    let vb = if eval_core(b, sep, false, lex) is .Some(v) { v.value } else { return .None }
+    if vb == 0.0 || !std.f64.is_finite(va) || !std.f64.is_finite(vb) { return .None }
+    let frac = va / vb
+    if !std.f64.is_finite(frac) { return .None }
+    if std.f64.abs(frac) > 1.7976931348623157e306 { return .None }
+    .Some(CalcResult { expr: "", value: frac, exact: .None, percent: true })
+}
+
+fn calc_percent_phrase(low: str, display: str, sep: str, lex: Lexicon) -> Option<CalcResult> {
+    let n = low.len()
+    // `<a> is what % of <b>` (English and active languages)
+    let at: u64 = 0
+    while at < n {
+        if match_slot_bounded(low, at, lex, SLOT_IS_WHAT_PCT) is .Some(end) {
+            if percent_of(low, sep, low[0..at], low[end..n], lex) is .Some(r) {
+                return .Some(CalcResult { expr: display.trim().clone(), value: r.value, exact: .None, percent: true })
+            }
+        }
+        at += 1
+    }
+    // `<a> as % of <b>`
+    at = 0
+    while at < n {
+        if match_slot_bounded(low, at, lex, SLOT_AS_PCT) is .Some(end) {
+            if percent_of(low, sep, low[0..at], low[end..n], lex) is .Some(r) {
+                return .Some(CalcResult { expr: display.trim().clone(), value: r.value, exact: .None, percent: true })
+            }
+        }
+        at += 1
+    }
+    // `what % of <b> is <a>`
+    if match_phrase_words(low, 0, "what % of") is .Some(start_end) {
+        let at2 = start_end
+        while at2 < n {
+            if match_phrase_bounded(low, at2, "is") is .Some(end) {
+                if percent_of(low, sep, low[end..n], low[start_end..at2], lex) is .Some(r) {
+                    return .Some(CalcResult { expr: display.trim().clone(), value: r.value, exact: .None, percent: true })
+                }
+            }
+            at2 += 1
+        }
+    }
+    .None
+}
+
+/// Parse and evaluate a calculator expression in English. Returns the prettified expression and value.
+pub fn eval_calc(query: str, sep: str) -> Option<CalcResult> {
+    eval_calc_lang(query, sep, lexicon_english())
+}
+
+/// Parse and evaluate a calculator expression against the active languages.
+pub fn eval_calc_lang(query: str, sep: str, lex: Lexicon) -> Option<CalcResult> {
+    let original = query.trim()
+    if original.is_empty() || original.len() > MAX_CALC_LEN { return .None }
+    let stripped = strip_query_wrappers_lang(query, lex)
+    eval_calc_lang_stripped(stripped, sep, lex)
+}
+
+/// Evaluate `stripped`, which callers already passed through `strip_query_wrappers_lang`.
+pub fn eval_calc_lang_stripped(stripped: str, sep: str, lex: Lexicon) -> Option<CalcResult> {
+    if stripped.is_empty() { return .None }
+    let first = stripped.byte(0)
+    let starts_ok = is_digit(first) || first == '.' || first == ',' || first == '(' || first == '-' || first == '+' || first == '=' || (first == 0xE2 && stripped.len() >= 3) || (slot_may_start(stripped, 0, lex, SLOT_SQRT) && match_slot(stripped, 0, lex, SLOT_SQRT).is_some()) || (slot_may_start(stripped, 0, lex, SLOT_HALF) && match_slot(stripped, 0, lex, SLOT_HALF).is_some()) || (slot_may_start(stripped, 0, lex, SLOT_QUARTER) && match_slot(stripped, 0, lex, SLOT_QUARTER).is_some()) || starts_calc_word(stripped, "pi") || starts_calc_word(stripped, "what")
+    if !starts_ok { return .None }
+    let normalized = stripped.replace("×", "*").replace("÷", "/")
+    let low = lower_text(normalized)
+    if low.is_empty() || low.len() > MAX_CALC_LEN { return .None }
+    if !calc_allowed(low) { return .None }
+    if looks_like_date(low) || looks_like_phone(low) { return .None }
+    let text = stripped
+    if calc_percent_phrase(low, text, sep, lex) is .Some(r) { return .Some(r) }
+    eval_core(low, sep, true, lex)
 }

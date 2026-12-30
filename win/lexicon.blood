@@ -1,0 +1,986 @@
+/// Localized zone, country, currency and unit names loaded from Windows ICU, with a
+/// registry city-list fallback when icu.dll is missing. Everything here runs off the UI thread.
+namespace aorta
+
+const LOAD_SYSTEM32: u32 = 0x800
+const HKEY_LOCAL_MACHINE: u64 = 0x80000002
+const MUI_LANGUAGE_NAME: u32 = 8
+const TZ_REG_ROOT: str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones\\"
+
+struct IcuApi {
+    module: u64
+    get_version: u64
+    open_time_zones: u64
+    open_country_time_zones: u64
+    enum_next: u64
+    enum_close: u64
+    get_canonical: u64
+    get_windows_id: u64
+    open_cal: u64
+    display_name: u64
+    close_cal: u64
+    res_open: u64
+    res_get_by_key: u64
+    res_get_string_by_key: u64
+    res_close: u64
+    curr_get_name: u64
+    curr_get_plural: u64
+    uloc_countries: u64
+    uloc_display_country: u64
+    unumf_open: u64
+    unumf_open_result: u64
+    unumf_format_decimal: u64
+    unumf_to_string: u64
+    unumf_close: u64
+    unumf_close_result: u64
+}
+
+struct IanaZone { iana: str, win: str }
+
+fn cstr_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out.push(0u8)
+    out
+}
+
+fn proc_addr(module: u64, name: str) -> u64 needs { Win } {
+    let bytes = cstr_bytes(name)
+    Win.get_proc(module, bytes)
+}
+
+fn resolve_api(module: u64) -> Option<IcuApi> needs { Win } {
+    let api = IcuApi {
+        module,
+        get_version: proc_addr(module, "u_getVersion"),
+        open_time_zones: proc_addr(module, "ucal_openTimeZones"),
+        open_country_time_zones: proc_addr(module, "ucal_openCountryTimeZones"),
+        enum_next: proc_addr(module, "uenum_next"),
+        enum_close: proc_addr(module, "uenum_close"),
+        get_canonical: proc_addr(module, "ucal_getCanonicalTimeZoneID"),
+        get_windows_id: proc_addr(module, "ucal_getWindowsTimeZoneID"),
+        open_cal: proc_addr(module, "ucal_open"),
+        display_name: proc_addr(module, "ucal_getTimeZoneDisplayName"),
+        close_cal: proc_addr(module, "ucal_close"),
+        res_open: proc_addr(module, "ures_open"),
+        res_get_by_key: proc_addr(module, "ures_getByKey"),
+        res_get_string_by_key: proc_addr(module, "ures_getStringByKey"),
+        res_close: proc_addr(module, "ures_close"),
+        curr_get_name: proc_addr(module, "ucurr_getName"),
+        curr_get_plural: proc_addr(module, "ucurr_getPluralName"),
+        uloc_countries: proc_addr(module, "uloc_getISOCountries"),
+        uloc_display_country: proc_addr(module, "uloc_getDisplayCountry"),
+        unumf_open: proc_addr(module, "unumf_openForSkeletonAndLocale"),
+        unumf_open_result: proc_addr(module, "unumf_openResult"),
+        unumf_format_decimal: proc_addr(module, "unumf_formatDecimal"),
+        unumf_to_string: proc_addr(module, "unumf_resultToString"),
+        unumf_close: proc_addr(module, "unumf_close"),
+        unumf_close_result: proc_addr(module, "unumf_closeResult"),
+    }
+    if api.get_version == 0 || api.open_time_zones == 0 || api.open_country_time_zones == 0
+        || api.enum_next == 0 || api.enum_close == 0 || api.get_canonical == 0 || api.get_windows_id == 0
+        || api.open_cal == 0 || api.display_name == 0 || api.close_cal == 0
+        || api.res_open == 0 || api.res_get_by_key == 0 || api.res_get_string_by_key == 0 || api.res_close == 0
+        || api.curr_get_name == 0 || api.curr_get_plural == 0 || api.uloc_countries == 0 || api.uloc_display_country == 0
+        || api.unumf_open == 0 || api.unumf_open_result == 0 || api.unumf_format_decimal == 0
+        || api.unumf_to_string == 0 || api.unumf_close == 0 || api.unumf_close_result == 0 {
+        return .None
+    }
+    .Some(api)
+}
+
+fn cstr_ptr(ptr: u64) -> str needs { Win } {
+    if ptr == 0 { return "" }
+    let out: str = ""
+    let one: [u8; 1] = [0]
+    let i: u64 = 0
+    while i < 128 {
+        let _ = Win.read_u8(mut one, ptr + i, 1)
+        if one[0] == 0 { break }
+        out.push_byte(one[0])
+        i += 1
+    }
+    out
+}
+
+fn u16_slice_str(buf: [u16], n: i32) -> str {
+    if n <= 0 { return "" }
+    let k = n.to_u64()
+    let lim = if k > buf.len() { buf.len() } else { k }
+    std.utf16.utf16_to_utf8_lossy(buf[0..lim])
+}
+
+fn icu_ptr_str(ptr: u64, len: i32) -> str needs { Win } {
+    if ptr == 0 || len <= 0 { return "" }
+    let k = if len > 512 { 512i32 } else { len }
+    let buf: [u16; 512] = [0; 512]
+    let _ = Win.read_u16(mut buf, ptr, k.to_u64() * 2)
+    u16_slice_str(buf, k)
+}
+
+fn canonical_id(api: IcuApi, id: str) -> str needs { Win } {
+    if id.is_empty() { return "" }
+    let w = wide(id)
+    let st: [i32; 1] = [0]
+    let sys: [u8; 1] = [0]
+    let buf: [u16; 128] = [0; 128]
+    let n = Win.icu_get_canonical(api.get_canonical, w, id.len().to_i32(), mut buf, 128, mut sys, mut st)
+    if st[0] > 0 || n <= 0 { return "" }
+    u16_slice_str(buf, n)
+}
+
+fn windows_id_for(api: IcuApi, id: str) -> str needs { Win } {
+    if id.is_empty() { return "" }
+    let w = wide(id)
+    let st: [i32; 1] = [0]
+    let buf: [u16; 128] = [0; 128]
+    let n = Win.icu_get_windows_id(api.get_windows_id, w, id.len().to_i32(), mut buf, 128, mut st)
+    if st[0] > 0 || n <= 0 { return "" }
+    u16_slice_str(buf, n)
+}
+
+fn zone_key(iana: str) -> str {
+    let out: str = ""
+    for i in 0..iana.len() {
+        let b = iana.byte(i)
+        if b == '/' { out.push(":") } else { out.push_byte(b) }
+    }
+    out
+}
+
+fn id_city(iana: str) -> str {
+    let start: u64 = 0
+    for i in 0..iana.len() {
+        if iana.byte(i) == '/' { start = i + 1 }
+    }
+    let part = iana[start..iana.len()]
+    let out: str = ""
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        if b == '_' { out.push(" ") } else { out.push_byte(b) }
+    }
+    out
+}
+
+struct ZoneStrings { bundle: u64, zone_strings: u64 }
+
+fn open_zone_strings(api: IcuApi, pkg: str, loc: str) -> ZoneStrings needs { Win } {
+    let st: [i32; 1] = [0]
+    let bundle = Win.icu_res_open(api.res_open, cstr_bytes(pkg), cstr_bytes(loc), mut st)
+    if bundle == 0 || st[0] > 0 {
+        if bundle != 0 { Win.icu_res_close(api.res_close, bundle) }
+        return ZoneStrings { bundle: 0, zone_strings: 0 }
+    }
+    let st2: [i32; 1] = [0]
+    let zs = Win.icu_res_get_by_key(api.res_get_by_key, bundle, cstr_bytes("zoneStrings"), 0, mut st2)
+    if zs == 0 || st2[0] > 0 {
+        if zs != 0 { Win.icu_res_close(api.res_close, zs) }
+        Win.icu_res_close(api.res_close, bundle)
+        return ZoneStrings { bundle: 0, zone_strings: 0 }
+    }
+    ZoneStrings { bundle, zone_strings: zs }
+}
+
+fn close_zone_strings(api: IcuApi, z: ZoneStrings) needs { Win } {
+    if z.zone_strings != 0 { Win.icu_res_close(api.res_close, z.zone_strings) }
+    if z.bundle != 0 { Win.icu_res_close(api.res_close, z.bundle) }
+}
+
+fn zone_city_in(zs: u64, api: IcuApi, iana: str) -> str needs { Win } {
+    if zs == 0 { return "" }
+    let st: [i32; 1] = [0]
+    let res = Win.icu_res_get_by_key(api.res_get_by_key, zs, cstr_bytes(zone_key(iana)), 0, mut st)
+    if res == 0 || st[0] > 0 {
+        if res != 0 { Win.icu_res_close(api.res_close, res) }
+        return ""
+    }
+    let len: [i32; 1] = [0]
+    let st2: [i32; 1] = [0]
+    let sp = Win.icu_res_get_string_by_key(api.res_get_string_by_key, res, cstr_bytes("ec"), mut len, mut st2)
+    let out = if sp != 0 && st2[0] <= 0 && len[0] > 0 { icu_ptr_str(sp, len[0]) } else { "" }
+    Win.icu_res_close(api.res_close, res)
+    out
+}
+
+fn strip_leading_number(s: str) -> str {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if (b >= '0' && b <= '9') || b == '.' || b == ',' || b == '-' || b == '+' || b == 39 || b == 32 || b == 9 {
+            i += 1
+            continue
+        }
+        if b == 0xC2 && i + 1 < n && s.byte(i + 1) == 0xA0 { i += 2; continue }
+        if b == 0xE2 && i + 2 < n && s.byte(i + 1) == 0x80 && (s.byte(i + 2) == 0xAF || s.byte(i + 2) == 0x89) { i += 3; continue }
+        break
+    }
+    s[i..n].trim().clone()
+}
+
+fn unit_value_form(api: IcuApi, fmt: u64, value: str) -> str needs { Win } {
+    let st: [i32; 1] = [0]
+    let res = Win.icu_unumf_open_result(api.unumf_open_result, mut st)
+    if res == 0 || st[0] > 0 { return "" }
+    let v = cstr_bytes(value)
+    let st2: [i32; 1] = [0]
+    Win.icu_unumf_format_decimal(api.unumf_format_decimal, fmt, v, value.len().to_i32(), res, mut st2)
+    let buf: [u16; 128] = [0; 128]
+    let st3: [i32; 1] = [0]
+    let n = if st2[0] <= 0 { Win.icu_unumf_to_string(api.unumf_to_string, res, mut buf, 128, mut st3) } else { 0 }
+    Win.icu_unumf_close_result(api.unumf_close_result, res)
+    if st3[0] > 0 || n <= 0 { return "" }
+    strip_leading_number(u16_slice_str(buf, n))
+}
+
+fn last_word_of(form: str) -> str {
+    let words: Vec<str> = []
+    for part in form.split(" ") {
+        let t = part.trim()
+        if !t.is_empty() { words.push(t.clone()) }
+    }
+    if words.len() > 1 { words[words.len() - 1].clone() } else { "" }
+}
+
+fn open_unit_formatter(api: IcuApi, skeleton: str, loc_c: Vec<u8>) -> u64 needs { Win } {
+    let sk = wide(skeleton)
+    let st: [i32; 1] = [0]
+    let f = Win.icu_unumf_open(api.unumf_open, sk, skeleton.len().to_i32(), loc_c, mut st)
+    if f == 0 || st[0] > 0 {
+        if f != 0 { Win.icu_unumf_close(api.unumf_close, f) }
+        return 0
+    }
+    f
+}
+
+fn unit_icu_id(key: str) -> str {
+    match key {
+        "km" => "length-kilometer", "m" => "length-meter", "cm" => "length-centimeter", "mm" => "length-millimeter",
+        "mi" => "length-mile", "ft" => "length-foot", "in" => "length-inch", "yd" => "length-yard", "nmi" => "length-nautical-mile",
+        "kg" => "mass-kilogram", "g" => "mass-gram", "mg" => "mass-milligram", "lb" => "mass-pound", "oz" => "mass-ounce",
+        "t" => "mass-ton", "st" => "mass-stone",
+        "c" => "temperature-celsius", "f" => "temperature-fahrenheit", "k" => "temperature-kelvin",
+        "l" => "volume-liter", "ml" => "volume-milliliter", "floz" => "volume-fluid-ounce", "gal" => "volume-gallon",
+        "qt" => "volume-quart", "pt" => "volume-pint", "cup" => "volume-cup",
+        "m2" => "area-square-meter", "km2" => "area-square-kilometer", "cm2" => "area-square-centimeter", "mi2" => "area-square-mile",
+        "ft2" => "area-square-foot", "in2" => "area-square-inch", "ha" => "area-hectare", "acre" => "area-acre",
+        "kmh" => "speed-kilometer-per-hour", "mph" => "speed-mile-per-hour", "ms" => "speed-meter-per-second", "kn" => "speed-knot",
+        "tms" => "duration-millisecond", "s" => "duration-second", "min" => "duration-minute", "h" => "duration-hour", "day" => "duration-day", "wk" => "duration-week",
+        "b" => "digital-byte", "kb" => "digital-kilobyte", "mb" => "digital-megabyte", "gb" => "digital-gigabyte", "tb" => "digital-terabyte", "pb" => "digital-petabyte",
+        "kib" => "digital-kibibyte", "mib" => "digital-mebibyte", "gib" => "digital-gibibyte", "tib" => "digital-tebibyte", "pib" => "digital-pebibyte",
+        _ => "",
+    }
+}
+
+fn noun_first(lang: str) -> bool {
+    lang == "pl" || lang == "fr" || lang == "es" || lang == "it" || lang == "pt" || lang == "ro" || lang == "cs" || lang == "el" || lang == "ja" || lang == "zh"
+}
+
+fn bare_currency_word(form: str, code: str, lang: str, region_code: str) -> str {
+    let words: Vec<str> = []
+    for part in form.split(" ") {
+        let t = part.trim()
+        if !t.is_empty() { words.push(t.clone()) }
+    }
+    if words.is_empty() { return "" }
+    if words.len() == 1 { return words[0].clone() }
+    let want_first = if lang == "ru" || lang == "uk" {
+        code != region_code
+    } else {
+        noun_first(lang)
+    }
+    if want_first { words[0].clone() } else { words[words.len() - 1].clone() }
+}
+
+fn collect_currencies(api: IcuApi, lex: Lexicon, region_code: str, mut entries: Vec<(str, str)>) needs { Win } {
+    let codes = iso_codes()
+    for code in codes {
+        let cw = wide(code)
+        for loc in lex.icu_locales {
+            let loc_c = cstr_bytes(loc)
+            let forms: Vec<str> = []
+            let choice: [u8; 1] = [0]
+            let len: [i32; 1] = [0]
+            let st: [i32; 1] = [0]
+            let p = Win.icu_curr_get_name(api.curr_get_name, cw, loc_c, 1, mut choice, mut len, mut st)
+            if p != 0 && st[0] <= 0 && len[0] > 0 {
+                let name = icu_ptr_str(p, len[0])
+                if !name.is_empty() {
+                    entries.push((name.clone(), code.clone()))
+                    forms.push(name)
+                }
+            }
+            for plural in ["one", "few", "many", "other"] {
+                let len2: [i32; 1] = [0]
+                let st2: [i32; 1] = [0]
+                let choice_pl: [u8; 1] = [0]
+                let pl_c = cstr_bytes(plural)
+                let pp = Win.icu_curr_get_plural(api.curr_get_plural, cw, loc_c, mut choice_pl, pl_c, mut len2, mut st2)
+                if pp != 0 && st2[0] <= 0 && len2[0] > 0 {
+                    let name = icu_ptr_str(pp, len2[0])
+                    if !name.is_empty() {
+                        let dup = false
+                        for old in forms {
+                            if old == name { dup = true; break }
+                        }
+                        if !dup {
+                            entries.push((name.clone(), code.clone()))
+                            forms.push(name)
+                        }
+                    }
+                }
+            }
+            if code == "USD" || code == "GBP" || code == "CHF" || code == region_code {
+                let lang = base_language(loc)
+                for form in forms {
+                    let bare = bare_currency_word(form, code, lang, region_code)
+                    if !bare.is_empty() { entries.push((bare, code.clone())) }
+                }
+            }
+        }
+    }
+}
+
+/// Unit names ICU's formatter omits but people commonly type.
+fn collect_unit_aliases(lang: str, key: str, mut entries: Vec<(str, str)>) {
+    if lang == "pl" && key == "day" {
+        entries.push(("dzień", key.clone()))
+        entries.push(("dnia", key.clone()))
+        entries.push(("dni", key.clone()))
+    }
+}
+
+fn collect_units(api: IcuApi, lex: Lexicon, mut entries: Vec<(str, str)>) needs { Win } {
+    let count = unit_count()
+    for idx in 0..count {
+        let key = unit_key_at(idx)
+        let iid = unit_icu_id(key)
+        if iid.is_empty() { continue }
+        for loc in lex.icu_locales {
+            let loc_c = cstr_bytes(loc)
+            let full_skel = "measure-unit/$iid unit-width-full-name"
+            let full = open_unit_formatter(api, full_skel, loc_c)
+            if full != 0 {
+                for v in ["1", "2", "5", "1.5"] {
+                    let form = unit_value_form(api, full, v)
+                    if !form.is_empty() {
+                        // Only temperatures use a bare last word ("Celsius"); other units'
+                        // last words collide with unrelated units ("Stunde", "heure").
+                        let tail = if key == "c" || key == "f" || key == "k" { last_word_of(form.clone()) } else { "" }
+                        entries.push((form, key.clone()))
+                        if !tail.is_empty() { entries.push((tail, key.clone())) }
+                    }
+                }
+                Win.icu_unumf_close(api.unumf_close, full)
+            }
+            let short_skel = "measure-unit/$iid unit-width-short"
+            let short = open_unit_formatter(api, short_skel, loc_c)
+            if short != 0 {
+                let sym = unit_value_form(api, short, "1")
+                if !sym.is_empty() { entries.push((sym, key.clone())) }
+                Win.icu_unumf_close(api.unumf_close, short)
+            }
+            collect_unit_aliases(base_language(loc), key, mut entries)
+        }
+    }
+}
+
+fn collect_countries(api: IcuApi, lex: Lexicon, mut entries: Vec<(str, str)>) needs { Win } {
+    let ptr = Win.icu_uloc_countries(api.uloc_countries)
+    if ptr == 0 { return }
+    let i: u64 = 0
+    while i < 300 {
+        let word: [u64; 1] = [0]
+        let _ = Win.read_u64(mut word, ptr + i * 8, 8)
+        if word[0] == 0 { break }
+        let code = cstr_ptr(word[0])
+        i += 1
+        if code.len() != 2 { continue }
+        let st: [i32; 1] = [0]
+        let en = Win.icu_open_country_time_zones(api.open_country_time_zones, cstr_bytes(code), mut st)
+        if en == 0 || st[0] > 0 {
+            if en != 0 { Win.icu_enum_close(api.enum_close, en) }
+            continue
+        }
+        let wins: Vec<str> = []
+        while true {
+            st[0] = 0
+            let len: [i32; 1] = [0]
+            let p = Win.icu_enum_next(api.enum_next, en, mut len, mut st)
+            if p == 0 || st[0] > 0 { break }
+            let id = cstr_ptr(p)
+            if id.is_empty() { continue }
+            let canon = canonical_id(api, id)
+            if canon.is_empty() { continue }
+            let win = windows_id_for(api, canon)
+            if win.is_empty() { continue }
+            let dup = false
+            for old in wins {
+                if old == win { dup = true; break }
+            }
+            if !dup { wins.push(win) }
+        }
+        Win.icu_enum_close(api.enum_close, en)
+        if wins.len() != 1 { continue }
+        let win = wins[0].clone()
+        for loc in lex.icu_locales {
+            let lang = base_language(loc)
+            let lid = "${lang}_${code}"
+            let st2: [i32; 1] = [0]
+            let buf: [u16; 128] = [0; 128]
+            let n = Win.icu_uloc_display_country(api.uloc_display_country, cstr_bytes(lid), cstr_bytes(loc), mut buf, 128, mut st2)
+            if n > 0 && st2[0] <= 0 {
+                let name = u16_slice_str(buf, n)
+                if !name.is_empty() { entries.push((name, win.clone())) }
+            }
+        }
+    }
+}
+
+fn collect_zones(api: IcuApi, pkg: str, lex: Lexicon, mut city_entries: Vec<(str, str)>, mut name_entries: Vec<(str, str)>) needs { Win } {
+    let st: [i32; 1] = [0]
+    let en = Win.icu_open_time_zones(api.open_time_zones, mut st)
+    if en == 0 || st[0] > 0 {
+        if en != 0 { Win.icu_enum_close(api.enum_close, en) }
+        return
+    }
+    let seen: Set<str> = Set.new()
+    let zones: Vec<IanaZone> = []
+    while true {
+        st[0] = 0
+        let len: [i32; 1] = [0]
+        let p = Win.icu_enum_next(api.enum_next, en, mut len, mut st)
+        if p == 0 || st[0] > 0 { break }
+        let id = cstr_ptr(p)
+        if id.is_empty() { continue }
+        let canon = canonical_id(api, id)
+        if canon.is_empty() { continue }
+        if canon.starts_with("Etc/") || !canon.contains("/") { continue }
+        if !seen.insert(canon.clone()) { continue }
+        let win = windows_id_for(api, canon)
+        if win.is_empty() { continue }
+        zones.push(IanaZone { iana: canon, win })
+    }
+    Win.icu_enum_close(api.enum_close, en)
+    if zones.is_empty() { return }
+
+    for loc in lex.icu_locales {
+        let loc_c = cstr_bytes(loc)
+        let zs = open_zone_strings(api, pkg, loc)
+        for zone in zones {
+            let city = zone_city_in(zs.zone_strings, api, zone.iana)
+            if !city.is_empty() { city_entries.push((city, zone.win.clone())) }
+            st[0] = 0
+            let cal = Win.icu_open_cal(api.open_cal, wide(zone.iana), zone.iana.len().to_i32(), loc_c, 1, mut st)
+            if cal == 0 || st[0] > 0 {
+                if cal != 0 { Win.icu_close_cal(api.close_cal, cal) }
+                continue
+            }
+            for typ in [0i32, 2] {
+                let st2: [i32; 1] = [0]
+                let buf: [u16; 128] = [0; 128]
+                let n = Win.icu_display_name(api.display_name, cal, typ, loc_c, mut buf, 128, mut st2)
+                if n > 0 && st2[0] <= 0 {
+                    let name = u16_slice_str(buf, n)
+                    if !name.is_empty() { name_entries.push((name, zone.win.clone())) }
+                }
+            }
+            Win.icu_close_cal(api.close_cal, cal)
+        }
+        close_zone_strings(api, zs)
+    }
+    for zone in zones {
+        let city = id_city(zone.iana)
+        if !city.is_empty() { city_entries.push((city, zone.win.clone())) }
+    }
+}
+
+fn resolve_indirect(proc: u64, raw: str) -> str needs { Win } {
+    if proc == 0 || raw.is_empty() { return "" }
+    let src = wide(raw)
+    let out: [u16; 1024] = [0; 1024]
+    let hr = Win.sh_indirect(proc, src, mut out, 1024, 0)
+    if hr >= 0 { narrow(out) } else { "" }
+}
+
+fn reg_zone_display(zone_key: str, indirect: u64) -> str needs { Win } {
+    let sub = "$TZ_REG_ROOT$zone_key"
+    let key: [u64; 1] = [0]
+    if Win.reg_open(HKEY_LOCAL_MACHINE, wide(sub), 0, KEY_READ, mut key) != 0 { return "" }
+    let mui: [u16; 2048] = [0; 2048]
+    let mkind: [u32; 1] = [0]
+    let mbytes: [u32; 1] = [4096]
+    let ms = Win.reg_query(key[0], wide("MUI_Display"), 0, mut mkind, mut mui, mut mbytes)
+    let disp: [u16; 2048] = [0; 2048]
+    let dkind: [u32; 1] = [0]
+    let dbytes: [u32; 1] = [4096]
+    let ds = Win.reg_query(key[0], wide(""), 0, mut dkind, mut disp, mut dbytes)
+    let _ = Win.reg_close(key[0])
+    if ms == 0 {
+        let raw = narrow(mui)
+        if raw.starts_with("@") {
+            let resolved = resolve_indirect(indirect, raw)
+            if !resolved.is_empty() { return resolved }
+        } else if !raw.is_empty() {
+            return raw
+        }
+    }
+    if ds == 0 { return narrow(disp) }
+    ""
+}
+
+fn fallback_lexicon(move lex: Lexicon) -> Lexicon needs { Win } {
+    let module = Win.load_library_ex(wide("shlwapi.dll"), 0, LOAD_SYSTEM32)
+    let indirect = if module != 0 { proc_addr(module, "SHLoadIndirectString") } else { 0 }
+    let cities: Vec<(str, str)> = []
+    let i: u32 = 0
+    while i < 500 {
+        let d: [DynamicZoneInfo; 1] = [empty_dynamic_zone_info()]
+        let r = Win.enum_dynamic_tz(i, mut d)
+        if r != 0 { break }
+        let key = narrow(d[0].key_name)
+        if !key.is_empty() {
+            let display = reg_zone_display(key, indirect)
+            for city in parse_zone_display_cities(display) {
+                cities.push((city.clone(), key.clone()))
+            }
+        }
+        i += 1
+    }
+    if module != 0 { let _ = Win.free_library(module) }
+    let city_table = make_name_table(lex, 0, cities)
+    let empty_names: Vec<(str, str)> = []
+    let names = make_name_table(lex, 0, empty_names)
+    let empty_cur: Vec<(str, str)> = []
+    let currencies = make_name_table(lex, 1, empty_cur)
+    let empty_units: Vec<(str, str)> = []
+    let units = make_name_table(lex, 2, empty_units)
+    let out = lex
+    out.zone_cities = city_table
+    out.zone_names = names
+    out.currencies = currencies
+    out.units = units
+    out
+}
+
+/// Active languages: display language, then region format language if different, then English.
+pub fn active_languages() -> Vec<str> needs { Win } {
+    let out: Vec<str> = []
+    let count: [u32; 1] = [0]
+    let buf: [u16; 512] = [0; 512]
+    let size: [u32; 1] = [512]
+    let ok = Win.preferred_ui_languages(MUI_LANGUAGE_NAME, mut count, mut buf, mut size)
+    if ok != 0 && count[0] > 0 {
+        let first = narrow(buf)
+        if !first.is_empty() { out.push(first) }
+    }
+    if out.is_empty() {
+        let langid = Win.default_ui_language()
+        if langid != 0 {
+            let lbuf: [u16; 128] = [0; 128]
+            let n = Win.lcid_to_locale_name(langid.to_u32(), mut lbuf, 128, 0)
+            if n > 0 {
+                let tag = narrow(lbuf)
+                if !tag.is_empty() { out.push(tag) }
+            }
+        }
+    }
+    let rbuf: [u16; 128] = [0; 128]
+    let rn = Win.user_default_locale(mut rbuf, 128)
+    if rn > 0 {
+        let rtag = narrow(rbuf)
+        let rbase = base_language(rtag)
+        let seen = false
+        for old in out {
+            if base_language(old) == rbase { seen = true; break }
+        }
+        if !seen && !rbase.is_empty() { out.push(rtag) }
+    }
+    let en = false
+    for old in out {
+        if base_language(old) == "en" { en = true; break }
+    }
+    if !en { out.push("en") }
+    out
+}
+
+pub fn language_key() -> str needs { Win } {
+    let out: str = ""
+    for tag in active_languages() {
+        if !out.is_empty() { out.push("|") }
+        out.push(tag)
+    }
+    out
+}
+
+fn build_with_icu(api: IcuApi, move lex: Lexicon, region_code: str) -> Lexicon needs { Win } {
+    let ver: [u8; 4] = [0; 4]
+    Win.icu_get_version(api.get_version, mut ver)
+    let major = ver[0].to_u64()
+    let pkg = "icudt$major"
+    pkg.push("l-zone")
+    let city_entries: Vec<(str, str)> = []
+    let name_entries: Vec<(str, str)> = []
+    let cur_entries: Vec<(str, str)> = []
+    let unit_entries: Vec<(str, str)> = []
+    collect_zones(api, pkg, lex, mut city_entries, mut name_entries)
+    collect_countries(api, lex, mut name_entries)
+    collect_currencies(api, lex, region_code, mut cur_entries)
+    collect_units(api, lex, mut unit_entries)
+    let city_table = make_name_table(lex, 0, city_entries)
+    let name_table = make_name_table(lex, 0, name_entries)
+    let cur_table = make_name_table(lex, 1, cur_entries)
+    let unit_table = make_name_table(lex, 2, unit_entries)
+    let out = lex
+    out.zone_cities = city_table
+    out.zone_names = name_table
+    out.currencies = cur_table
+    out.units = unit_table
+    out
+}
+
+/// Cache file format version and bounds. Bump the version whenever the generated
+/// tables change shape or content; a different, future or older version is ignored.
+const LEXICON_CACHE_NAME: str = "lexicon.cache"
+const LEXICON_CACHE_VERSION: u32 = 1
+const LEXICON_CACHE_MAX_BYTES: u64 = 2u64 * 1024u64 * 1024u64
+const LEXICON_CACHE_MAX_STR: u64 = 512u64 * 1024u64
+const LEXICON_CACHE_MAX_LIST: u64 = 65536u64
+const WIN_VERSION_KEY: str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"
+
+fn cache_push_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+    out.push(((v >> 16) & 0xFF).to_u8())
+    out.push(((v >> 24) & 0xFF).to_u8())
+}
+
+fn cache_push_u64(mut out: Vec<u8>, v: u64) {
+    cache_push_u32(mut out, (v & 0xFFFFFFFFu64).to_u32())
+    cache_push_u32(mut out, (v >> 32).to_u32())
+}
+
+fn cache_push_str(mut out: Vec<u8>, s: str) {
+    cache_push_u32(mut out, s.len().to_u32())
+    for i in 0..s.len() { out.push(s.byte(i)) }
+}
+
+fn cache_push_strs(mut out: Vec<u8>, v: Vec<str>) {
+    cache_push_u32(mut out, v.len().to_u32())
+    for s in v { cache_push_str(mut out, s) }
+}
+
+fn cache_push_table(mut out: Vec<u8>, t: NameTable) {
+    cache_push_str(mut out, t.blob)
+    cache_push_u32(mut out, t.offsets.len().to_u32())
+    for i in 0..t.offsets.len() { cache_push_u32(mut out, t.offsets[i]) }
+    cache_push_u32(mut out, t.values.len().to_u32())
+    for i in 0..t.values.len() { cache_push_u32(mut out, t.values[i]) }
+    cache_push_strs(mut out, t.targets)
+    cache_push_u32(mut out, t.max_words)
+}
+
+fn cache_hash(b: [u8]) -> u64 {
+    let h: u64 = 0xCBF29CE484222325u64
+    for i in 0..b.len() {
+        h = h ^ b[i].to_u64()
+        h = std.u64.wrapping_mul(h, 0x100000001B3u64)
+    }
+    h
+}
+
+fn cache_push_lexicon(mut out: Vec<u8>, lex: Lexicon) {
+    cache_push_strs(mut out, lex.locales)
+    cache_push_strs(mut out, lex.icu_locales)
+    cache_push_u32(mut out, lex.phrases.len().to_u32())
+    for row in lex.phrases {
+        cache_push_str(mut out, row.lang)
+        cache_push_u32(mut out, row.cells.len().to_u32())
+        for cell in row.cells {
+            cache_push_u32(mut out, cell.len().to_u32())
+            for form in cell { cache_push_str(mut out, form) }
+        }
+    }
+    cache_push_str(mut out, lex.wrapper_firsts)
+    cache_push_u32(mut out, lex.slot_firsts.len().to_u32())
+    for i in 0..lex.slot_firsts.len() { cache_push_u64(mut out, lex.slot_firsts[i]) }
+    cache_push_u32(mut out, lex.slot_lasts.len().to_u32())
+    for i in 0..lex.slot_lasts.len() { cache_push_u64(mut out, lex.slot_lasts[i]) }
+    cache_push_table(mut out, lex.zone_cities)
+    cache_push_table(mut out, lex.zone_names)
+    cache_push_table(mut out, lex.currencies)
+    cache_push_table(mut out, lex.units)
+}
+
+fn cache_take_u32(b: [u8], mut at: u64) -> Option<u32> {
+    if at + 4 > b.len() { return .None }
+    let v = b[at].to_u32() | (b[at + 1].to_u32() << 8)
+        | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+    at += 4
+    .Some(v)
+}
+
+fn cache_take_u64(b: [u8], mut at: u64) -> Option<u64> {
+    let lo = cache_take_u32(b, mut at) ?? { return .None }
+    let hi = cache_take_u32(b, mut at) ?? { return .None }
+    .Some(lo.to_u64() | (hi.to_u64() << 32))
+}
+
+fn cache_take_str(b: [u8], mut at: u64) -> Option<str> {
+    let n = cache_take_u32(b, mut at) ?? { return .None }
+    let len = n.to_u64()
+    if len > LEXICON_CACHE_MAX_STR || at + len > b.len() { return .None }
+    let s = try { std.bytes.to_str(b[at..at + len])? } catch { std.Malformed { .. } => return .None }
+    at += len
+    .Some(s)
+}
+
+fn cache_take_strs(b: [u8], mut at: u64, max_count: u64) -> Option<Vec<str>> {
+    let n = cache_take_u32(b, mut at) ?? { return .None }
+    if n.to_u64() > max_count { return .None }
+    let out: Vec<str> = Vec.with_capacity(n.to_u64())
+    for _ in 0..n.to_u64() {
+        let s = cache_take_str(b, mut at) ?? { return .None }
+        out.push(move s)
+    }
+    .Some(out)
+}
+
+fn cache_take_u32s(b: [u8], mut at: u64, max_count: u64) -> Option<Vec<u32>> {
+    let n = cache_take_u32(b, mut at) ?? { return .None }
+    if n.to_u64() > max_count { return .None }
+    let out: Vec<u32> = Vec.with_capacity(n.to_u64())
+    for _ in 0..n.to_u64() {
+        let v = cache_take_u32(b, mut at) ?? { return .None }
+        out.push(v)
+    }
+    .Some(out)
+}
+
+fn cache_take_u64s(b: [u8], mut at: u64, max_count: u64) -> Option<Vec<u64>> {
+    let n = cache_take_u32(b, mut at) ?? { return .None }
+    if n.to_u64() > max_count { return .None }
+    let out: Vec<u64> = Vec.with_capacity(n.to_u64())
+    for _ in 0..n.to_u64() {
+        let v = cache_take_u64(b, mut at) ?? { return .None }
+        out.push(v)
+    }
+    .Some(out)
+}
+
+fn cache_take_table(b: [u8], mut at: u64) -> Option<NameTable> {
+    let blob = cache_take_str(b, mut at) ?? { return .None }
+    let offsets = cache_take_u32s(b, mut at, LEXICON_CACHE_MAX_LIST) ?? { return .None }
+    let values = cache_take_u32s(b, mut at, LEXICON_CACHE_MAX_LIST) ?? { return .None }
+    let targets = cache_take_strs(b, mut at, LEXICON_CACHE_MAX_LIST) ?? { return .None }
+    let max_words = cache_take_u32(b, mut at) ?? { return .None }
+    if offsets.len() == 0 {
+        if values.len() != 0 || targets.len() != 0 || !blob.is_empty() || max_words != 0 { return .None }
+        return .Some(NameTable {})
+    }
+    if offsets.len() != values.len() + 1 { return .None }
+    if offsets[0] != 0 || offsets[offsets.len() - 1].to_u64() != blob.len() { return .None }
+    for i in 0..offsets.len() {
+        let off = offsets[i].to_u64()
+        if off > blob.len() || !blob.is_char_boundary(off) { return .None }
+    }
+    for i in 0..values.len() {
+        if offsets[i + 1] <= offsets[i] { return .None }
+        if values[i].to_u64() >= targets.len() { return .None }
+    }
+    for i in 0..values.len().saturating_sub(1) {
+        let a0 = offsets[i].to_u64()
+        let a1 = offsets[i + 1].to_u64()
+        let b0 = offsets[i + 1].to_u64()
+        let b1 = offsets[i + 2].to_u64()
+        if !cache_key_before(blob, a0, a1, b0, b1) { return .None }
+    }
+    if max_words > 64 { return .None }
+    .Some(NameTable { blob: move blob, offsets: move offsets, values: move values, targets: move targets, max_words })
+}
+
+/// Strict byte-wise key ordering check for cached NameTable keys.
+fn cache_key_before(blob: str, a0: u64, a1: u64, b0: u64, b1: u64) -> bool {
+    let n = a1 - a0
+    let m = b1 - b0
+    let lim = if n < m { n } else { m }
+    for k in 0..lim {
+        let x = blob.byte(a0 + k)
+        let y = blob.byte(b0 + k)
+        if x != y { return x < y }
+    }
+    n < m
+}
+
+fn cache_parse_lexicon(payload: [u8]) -> Option<Lexicon> {
+    let at: u64 = 0
+    let locales = cache_take_strs(payload, mut at, 16) ?? { return .None }
+    let icu_locales = cache_take_strs(payload, mut at, 16) ?? { return .None }
+    if locales.is_empty() || icu_locales.is_empty() { return .None }
+    let phrase_count = cache_take_u32(payload, mut at) ?? { return .None }
+    if phrase_count > 64 { return .None }
+    let phrases: Vec<PhraseRow> = Vec.with_capacity(phrase_count.to_u64())
+    for _ in 0..phrase_count.to_u64() {
+        let lang = cache_take_str(payload, mut at) ?? { return .None }
+        if lang.trim().is_empty() { return .None }
+        let cell_count = cache_take_u32(payload, mut at) ?? { return .None }
+        if cell_count != 24 { return .None }
+        let cells: Vec<Vec<str>> = Vec.with_capacity(24)
+        for _ in 0..24u64 {
+            let form_count = cache_take_u32(payload, mut at) ?? { return .None }
+            if form_count > 4096 { return .None }
+            let forms: Vec<str> = Vec.with_capacity(form_count.to_u64())
+            for _ in 0..form_count.to_u64() {
+                let form = cache_take_str(payload, mut at) ?? { return .None }
+                if form.is_empty() { return .None }
+                let is_blank = form.trim().is_empty()
+                let trimmed_len = form.trim().len()
+                if is_blank || trimmed_len != form.len() { return .None }
+                forms.push(move form)
+            }
+            cells.push(move forms)
+        }
+        phrases.push(PhraseRow { lang: move lang, cells: move cells })
+    }
+    let wrapper_firsts = cache_take_str(payload, mut at) ?? { return .None }
+    let slot_firsts = cache_take_u64s(payload, mut at, 64) ?? { return .None }
+    let slot_lasts = cache_take_u64s(payload, mut at, 64) ?? { return .None }
+    if slot_firsts.len() != SLOT_COUNT || slot_lasts.len() != SLOT_COUNT { return .None }
+    let zone_cities = cache_take_table(payload, mut at) ?? { return .None }
+    let zone_names = cache_take_table(payload, mut at) ?? { return .None }
+    let currencies = cache_take_table(payload, mut at) ?? { return .None }
+    let units = cache_take_table(payload, mut at) ?? { return .None }
+    if at != payload.len() { return .None }
+    .Some(Lexicon {
+        locales: move locales, icu_locales: move icu_locales, phrases: move phrases,
+        wrapper_firsts: move wrapper_firsts, slot_firsts: move slot_firsts, slot_lasts: move slot_lasts,
+        zone_cities: zone_cities, zone_names: zone_names, currencies: currencies, units: units,
+    })
+}
+
+fn windows_build_key() -> str needs { Win } {
+    let key: [u64; 1] = [0]
+    if Win.reg_open(HKEY_LOCAL_MACHINE, wide(WIN_VERSION_KEY), 0, KEY_READ, mut key) != 0 { return "" }
+    let build_buf: [u16; 64] = [0; 64]
+    let build_kind: [u32; 1] = [0]
+    let build_bytes: [u32; 1] = [128]
+    let build = if Win.reg_query(key[0], wide("CurrentBuildNumber"), 0, mut build_kind, mut build_buf, mut build_bytes) == 0 { narrow(build_buf) } else { "" }
+    let ubr_val: [u32; 1] = [0]
+    let ubr_kind: [u32; 1] = [0]
+    let ubr_bytes: [u32; 1] = [4]
+    let has_ubr = Win.reg_query_dword(key[0], wide("UBR"), 0, mut ubr_kind, mut ubr_val, mut ubr_bytes) == 0
+    let _ = Win.reg_close(key[0])
+    if build.is_empty() { return "" }
+    if has_ubr { build.push("."); build.push("${ubr_val[0]}") }
+    build
+}
+
+fn icu_version_key(api: IcuApi) -> u32 needs { Win } {
+    let ver: [u8; 4] = [0; 4]
+    Win.icu_get_version(api.get_version, mut ver)
+    (ver[0].to_u32() << 24) | (ver[1].to_u32() << 16) | (ver[2].to_u32() << 8) | ver[3].to_u32()
+}
+
+fn tags_language_key(tags: Vec<str>) -> str {
+    let out: str = ""
+    for tag in tags {
+        if !out.is_empty() { out.push("|") }
+        out.push(tag)
+    }
+    out
+}
+
+fn read_lexicon_cache(folder: str, lang_key: str, region_code: str, build: str, icu_version: u32) -> Option<Lexicon> needs { std.sys.Fs } {
+    if folder.is_empty() { return .None }
+    let path = "$folder\\$LEXICON_CACHE_NAME"
+    let raw = try { std.sys.Fs.read_regular_bounded(path, LEXICON_CACHE_MAX_BYTES)?.into_vec() } catch { std.sys.IoError { .. } => return .None }
+    let b: [u8] = raw.view_of()
+    let magic = "AORLEX01"
+    if b.len() < 8 { return .None }
+    for i in 0..8u64 { if b[i] != magic.byte(i) { return .None } }
+    let at: u64 = 8
+    let version = cache_take_u32(b, mut at) ?? { return .None }
+    if version != LEXICON_CACHE_VERSION { return .None }
+    let file_lang = cache_take_str(b, mut at) ?? { return .None }
+    let file_region = cache_take_str(b, mut at) ?? { return .None }
+    let file_build = cache_take_str(b, mut at) ?? { return .None }
+    let file_icu = cache_take_u32(b, mut at) ?? { return .None }
+    if file_lang != lang_key || file_region != region_code || file_build != build || file_icu != icu_version { return .None }
+    let payload_len = cache_take_u32(b, mut at) ?? { return .None }
+    let stored_hash = cache_take_u64(b, mut at) ?? { return .None }
+    if payload_len.to_u64() != b.len() - at { return .None }
+    let payload: [u8] = b[at..b.len()]
+    if cache_hash(payload) != stored_hash { return .None }
+    cache_parse_lexicon(payload)
+}
+
+fn save_lexicon_cache(folder: str, lang_key: str, region_code: str, build: str, icu_version: u32, lex: Lexicon) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    let payload: Vec<u8> = Vec.with_capacity(65536)
+    cache_push_lexicon(mut payload, lex)
+    if payload.len() > LEXICON_CACHE_MAX_BYTES - 64 { return }
+    let out: Vec<u8> = Vec.with_capacity(payload.len() + 128)
+    let magic = "AORLEX01"
+    for i in 0..8u64 { out.push(magic.byte(i)) }
+    cache_push_u32(mut out, LEXICON_CACHE_VERSION)
+    cache_push_str(mut out, lang_key)
+    cache_push_str(mut out, region_code)
+    cache_push_str(mut out, build)
+    cache_push_u32(mut out, icu_version)
+    cache_push_u32(mut out, payload.len().to_u32())
+    let payload_view = payload.view_of()
+    cache_push_u64(mut out, cache_hash(payload_view))
+    for i in 0..payload.len() { out.push(payload[i]) }
+    let path = "$folder\\$LEXICON_CACHE_NAME"
+    let ok = try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(path, out.view_of())?; true } catch { std.sys.IoError { .. } => false }
+    let _ = ok
+}
+
+/// Load localized names with an on-disk cache of the finished tables. The cache is keyed
+/// by language list, region currency, Windows build, ICU version and this format version;
+/// a missing, malformed, truncated or mismatched file is ignored and rebuilt atomically.
+pub fn load_lexicon_cached(folder: str, tags: Vec<str>, region_code: str) -> Lexicon needs { Win, std.sys.Fs } {
+    let lang_key = tags_language_key(tags)
+    let module = Win.load_library_ex(wide("icu.dll"), 0, LOAD_SYSTEM32)
+    let api_opt: Option<IcuApi> = if module != 0 { resolve_api(module) } else { .None }
+    let icu_version = match api_opt {
+        .Some(api) => icu_version_key(api),
+        .None => 0u32,
+    }
+    let build = windows_build_key()
+    if read_lexicon_cache(folder, lang_key.clone(), region_code.clone(), build.clone(), icu_version) is .Some(lex) {
+        if module != 0 { let _ = Win.free_library(module) }
+        return lex
+    }
+    let lex = lexicon_for(tags)
+    let out = if module == 0 {
+        fallback_lexicon(move lex)
+    } else {
+        match api_opt {
+            .Some(api) => build_with_icu(api, move lex, region_code.clone()),
+            .None => fallback_lexicon(move lex),
+        }
+    }
+    if module != 0 { let _ = Win.free_library(module) }
+    save_lexicon_cache(folder, lang_key, region_code, build, icu_version, out)
+    out
+}
+
+/// Registry city-list fallback used when icu.dll is missing or unusable.
+pub fn load_lexicon_fallback(tags: Vec<str>, region_code: str) -> Lexicon needs { Win } {
+    fallback_lexicon(lexicon_for(tags))
+}
+
+/// Load localized names for the given locale tags from ICU, or fall back to registry city lists.
+pub fn load_lexicon(tags: Vec<str>, region_code: str) -> Lexicon needs { Win } {
+    let module = Win.load_library_ex(wide("icu.dll"), 0, LOAD_SYSTEM32)
+    if module == 0 { return load_lexicon_fallback(tags, region_code) }
+    let lex = lexicon_for(tags)
+    let api_opt = resolve_api(module)
+    let out = match api_opt {
+        .Some(api) => build_with_icu(api, move lex, region_code),
+        .None => fallback_lexicon(move lex),
+    }
+    let _ = Win.free_library(module)
+    out
+}

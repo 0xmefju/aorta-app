@@ -1,0 +1,173 @@
+/// Undo/redo history for the launcher's search box: snapshots of the text and selection,
+/// grouped user edits, a 100-step bound and an in-memory redo stack. Pure; the caller injects
+/// the clock and applies the returned snapshots.
+namespace aorta
+
+/// At most this many undoable steps are kept; the oldest is dropped first.
+pub const HISTORY_LIMIT: u64 = 100
+/// Edits further apart than this pause always start a new step.
+pub const GROUP_PAUSE_MS: u64 = 1000
+
+/// How an edit may group with the previous one. Single edits never group.
+@derive(Copy, Eq, Show)
+pub enum EditKind { Typing, Backspace, Delete, Single }
+
+/// Text and selection (UTF-16 code unit positions, as the edit reports them). When start and
+/// end are equal they are the caret position.
+pub struct EditSnapshot {
+    text: str
+    start: u64
+    end: u64
+}
+
+struct EditStep {
+    before: EditSnapshot
+    after: EditSnapshot
+    kind: EditKind
+    at_ms: u64
+}
+
+pub struct EditHistory {
+    steps: Vec<EditStep>
+    /// Number of applied steps: 0 is the state before the first retained step.
+    at: u64
+    group_open: bool
+    /// A snapshot held while an IME composition is in progress.
+    held: Option<EditSnapshot>
+}
+
+pub fn history_new() -> EditHistory {
+    EditHistory { steps: [], at: 0, group_open: false, held: .None }
+}
+
+/// Start over with no undo or redo steps, as when the launcher opens.
+pub fn history_reset(mut h: EditHistory) {
+    h.steps.clear()
+    h.at = 0
+    h.group_open = false
+    h.held = .None
+}
+
+fn same_snapshot(a: EditSnapshot, b: EditSnapshot) -> bool {
+    a.text == b.text && a.start == b.start && a.end == b.end
+}
+
+fn has_separator(text: str, from: u64, to: u64) -> bool {
+    for i in from..to {
+        let c = text.byte(i)
+        if c == ' ' || c == '/' || c == '\\' { return true }
+    }
+    false
+}
+
+/// Whether the bytes inserted or removed between the two texts touch a space or path separator.
+fn touches_separator(before: EditSnapshot, after: EditSnapshot) -> bool {
+    let a = before.text
+    let b = after.text
+    let na = a.len()
+    let nb = b.len()
+    let prefix: u64 = 0
+    while prefix < na && prefix < nb && a.byte(prefix) == b.byte(prefix) { prefix += 1 }
+    let suffix: u64 = 0
+    while suffix < na - prefix && suffix < nb - prefix && a.byte(na - 1 - suffix) == b.byte(nb - 1 - suffix) { suffix += 1 }
+    if prefix < na - suffix && has_separator(a, prefix, na - suffix) { return true }
+    if prefix < nb - suffix && has_separator(b, prefix, nb - suffix) { return true }
+    false
+}
+
+fn within_pause(last_ms: u64, now_ms: u64) -> bool {
+    now_ms >= last_ms && now_ms - last_ms < GROUP_PAUSE_MS
+}
+
+/// Record a text change from `before` to `after`. `now_ms` is injected by the caller.
+/// Typing, Backspace and Delete continue the current step when the kind and caret position
+/// match, the pause has not elapsed and the edit stays away from a space or path separator.
+/// Selection edits and Single edits are always their own step. A new edit drops redo steps,
+/// and the oldest steps fall off beyond HISTORY_LIMIT.
+pub fn history_record(mut h: EditHistory, move before: EditSnapshot, move after: EditSnapshot, kind: EditKind, now_ms: u64) {
+    if before.text == after.text {
+        if before.start != after.start || before.end != after.end { h.group_open = false }
+        return
+    }
+    let step_kind: EditKind = if kind is .Single || before.start != before.end { .Single } else { kind }
+    let boundary = touches_separator(before, after)
+    let can_group = h.group_open && h.at > 0 && h.at == h.steps.len() &&
+        h.steps[h.at - 1].kind == step_kind &&
+        within_pause(h.steps[h.at - 1].at_ms, now_ms) &&
+        same_snapshot(h.steps[h.at - 1].after, before)
+    if can_group {
+        let top = h.at - 1
+        h.steps[top].after = after
+        h.steps[top].at_ms = now_ms
+        h.group_open = step_kind != .Single && !boundary
+        return
+    }
+    h.steps.truncate(h.at)
+    h.steps.push(EditStep { before, after, kind: step_kind, at_ms: now_ms })
+    h.at = h.steps.len()
+    h.group_open = step_kind != .Single && !boundary
+    if h.steps.len() > HISTORY_LIMIT {
+        let _ = h.steps.try_remove(0)
+        h.at -= 1
+    }
+}
+
+/// The caret or selection moved without changing the text: any typing group has ended.
+pub fn history_moved(mut h: EditHistory) {
+    h.group_open = false
+}
+
+/// Remember the state before an IME composition; recording stays off until commit.
+pub fn history_hold(mut h: EditHistory, move snapshot: EditSnapshot) {
+    h.held = .Some(snapshot)
+    h.group_open = false
+}
+
+/// Finish an IME composition: the whole composition is one step from the held snapshot.
+pub fn history_commit(mut h: EditHistory, move after: EditSnapshot, now_ms: u64) -> bool {
+    let held = h.held.take()
+    match held {
+        .Some(before) => {
+            history_record(mut h, move before, after, .Single, now_ms)
+            true
+        }
+        .None => false,
+    }
+}
+
+pub fn history_can_undo(h: EditHistory) -> bool { h.at > 0 }
+
+pub fn history_can_redo(h: EditHistory) -> bool { h.at < h.steps.len() }
+
+/// Step back one change and return the snapshot to restore, or none at the start.
+pub fn history_undo(mut h: EditHistory) -> Option<EditSnapshot> {
+    if h.at == 0 { return .None }
+    h.at -= 1
+    h.group_open = false
+    .Some(h.steps[h.at].before.clone())
+}
+
+/// Step forward one undone change and return the snapshot to restore, or none at the end.
+pub fn history_redo(mut h: EditHistory) -> Option<EditSnapshot> {
+    if h.at >= h.steps.len() { return .None }
+    let snap = h.steps[h.at].after.clone()
+    h.at += 1
+    h.group_open = false
+    .Some(snap)
+}
+
+/// What Ctrl+Z/Y means with the modifiers the caller read: `true` is redo, `false` is undo,
+/// and none means the key is not a history shortcut. Alt is excluded so AltGr+Z/Y still
+/// types its character on layouts that use it.
+pub fn history_shortcut(key: u32, ctrl: bool, alt: bool, shift: bool) -> Option<bool> {
+    if !ctrl || alt { return .None }
+    if key == 0x59 { return .Some(true) }
+    if key == 0x5A { return .Some(shift) }
+    .None
+}
+
+/// The number of retained steps (undo + redo), for tests and diagnostics.
+pub fn history_steps(h: EditHistory) -> u64 { h.steps.len() }
+
+/// The number of steps currently applied, for tests and diagnostics.
+pub fn history_position(h: EditHistory) -> u64 { h.at }

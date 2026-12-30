@@ -1,16 +1,70 @@
 /// Installed apps, classic and from the Store, as the Start menu knows them.
 namespace aorta
 
-pub fn installed_apps() -> Vec<App> needs { Win, Com } {
-    let apps: Vec<App> = []
+pub fn installed_apps() -> Vec<App> needs { Win, Com, std.sys.Fs } {
+    installed_apps_until({ => false })
+}
+
+/// The app list scan, stopping promptly when `jobs` closes.
+pub fn installed_apps_jobs(jobs: std.sync.Channel<Job>) -> Vec<App> needs { Win, Com, std.sys.Fs } {
+    installed_apps_until({ => jobs.is_closed() })
+}
+
+/// Full scan using the shortcut display-name cache in `folder` when `use_cache` is set;
+/// saves updated names. A deep scan ignores the cache and rewrites it.
+pub fn installed_apps_cached_jobs(folder: str, jobs: std.sync.Channel<Job>, use_cache: bool) -> Vec<App> needs { Win, Com, std.sys.Fs } {
+    let hr = Win.com_start(0, 0)
+    let should_end = hr >= 0
+    let lang_key = language_key()
+    let build = windows_build_key()
+    let cached = if use_cache { load_shortcut_names(folder, lang_key.clone(), build.clone()) } else { [] }
+    let (out, names) = collect_installed_apps_impl({ => jobs.is_closed() }, cached)
+    if should_end { Win.com_end() }
+    if !jobs.is_closed() && !folder.is_empty() {
+        save_shortcut_names(folder, lang_key, build, names)
+    }
+    out
+}
+
+fn installed_apps_until(is_closed: () -> bool) -> Vec<App> needs { Win, Com, std.sys.Fs } {
+    let hr = Win.com_start(0, 0)
+    let should_end = hr >= 0
+    let out = collect_installed_apps(is_closed)
+    if should_end { Win.com_end() }
+    out
+}
+
+fn collect_installed_apps(is_closed: () -> bool) -> Vec<App> needs { Win, Com, std.sys.Fs } {
+    let none: Vec<ShortcutName> = []
+    let (apps, _) = collect_installed_apps_impl(is_closed, none)
+    apps
+}
+
+fn collect_installed_apps_impl(is_closed: () -> bool, cached_shortcuts: Vec<ShortcutName>) -> (Vec<App>, Vec<ShortcutName>) needs { Win, Com, std.sys.Fs } {
+    let raw: Vec<App> = []
+    if is_closed() {
+        let none: Vec<ShortcutName> = []
+        return (raw, none)
+    }
     let folder: [u64; 1] = [0]
-    if Win.known_item(APPS_FOLDER, 0, 0, SHELL_ITEM, mut folder) < 0 { return apps }
+    if Win.known_item(APPS_FOLDER, 0, 0, SHELL_ITEM, mut folder) < 0 {
+        let none: Vec<ShortcutName> = []
+        return (raw, none)
+    }
     defer release(folder[0])
     let list: [u64; 1] = [0]
-    if Com.bind(method(folder[0], 3), folder[0], 0, ENUM_ITEMS_HANDLER, ENUM_SHELL_ITEMS, mut list) < 0 { return apps }
+    if Com.bind(method(folder[0], 3), folder[0], 0, ENUM_ITEMS_HANDLER, ENUM_SHELL_ITEMS, mut list) < 0 {
+        let none: Vec<ShortcutName> = []
+        return (raw, none)
+    }
     defer release(list[0])
     let seen: Set<str> = Set.new()
     while true {
+        if is_closed() {
+            raw.clear()
+            let none: Vec<ShortcutName> = []
+            return (raw, none)
+        }
         let item: [u64; 1] = [0]
         let got: [u32; 1] = [0]
         if Com.next(method(list[0], 3), list[0], 1, mut item, mut got) != 0 || got[0] == 0 { break }
@@ -22,10 +76,396 @@ pub fn installed_apps() -> Vec<App> needs { Win, Com } {
         let folded = fold(name)
         let sig = name_mask(folded)
         let target = app_target(id)
-        apps.push(App { folded: move folded, id: move id, name: move name, target: move target, sig })
+        raw.push(App { folded: move folded, id: move id, name: move name, target: move target, sig })
     }
-    stable_sort_by(mut apps, { a, b => a.folded.cmp(b.folded) })
-    apps
+    if is_closed() {
+        raw.clear()
+        let none: Vec<ShortcutName> = []
+        return (raw, none)
+    }
+    stable_sort_by(mut raw, { a, b => a.folded.cmp(b.folded) })
+
+    let windows_dir = if loc_known_folder(FOLDER_WINDOWS) is .Some(p) { p } else { "" }
+    let system_dir = if loc_known_folder(FOLDER_SYSTEM) is .Some(p) { p } else { "" }
+    let shortcut_aliases: Vec<(u64, str)> = []
+    let (shortcuts, names) = start_menu_shortcuts_scan(start_menu_roots(), is_closed, cached_shortcuts)
+    if is_closed() {
+        raw.clear()
+        return (raw, names)
+    }
+    for s in shortcuts {
+        if shortcut_alias(s.path, s.localized) is .Some(stem) {
+            let matched: Option<u64> = .None
+            if shortcut_app_index(raw, s.localized, "") is .Some(i) {
+                matched = .Some(i)
+            } else if shortcut_ambiguous(raw, s.localized) {
+                if shortcut_target(s.path) is .Some(t) {
+                    if shortcut_app_index(raw, s.localized, t) is .Some(i) { matched = .Some(i) }
+                }
+            }
+            if matched is .Some(i) {
+                shortcut_aliases.push((i, stem))
+                if shortcut_target(s.path) is .Some(t) {
+                    if system_app_alias(t, windows_dir, system_dir) is .Some(name) {
+                        shortcut_aliases.push((i, name))
+                    }
+                }
+            }
+        }
+    }
+
+    let apps: Vec<App> = Vec.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        if is_closed() {
+            apps.clear()
+            return (apps, names)
+        }
+        let a = raw[i]
+        let candidates: Vec<str> = []
+        for name in inbox_app_names(a.id) { candidates.push(name.clone()) }
+        for name in system_app_names(a.id, windows_dir, system_dir) { candidates.push(name.clone()) }
+        for pair in shortcut_aliases {
+            if pair.0 == i { candidates.push(pair.1.clone()) }
+        }
+        let aliases = normalize_aliases(a.name, candidates)
+        let sig = app_mask(a.folded, aliases)
+        apps.push(App { id: a.id.clone(), name: a.name.clone(), folded: a.folded.clone(), aliases, target: a.target.clone(), sig })
+    }
+    (apps, names)
+}
+
+const FOLDER_PROGRAMS: [u64; 2] = [0x44c32e2ba77f5d77, 0x514a0501a6aba2a6]
+const FOLDER_COMMON_PROGRAMS: [u64; 2] = [0x49f26afe0139d44e, 0xb8ffe6caaf3d9086]
+const FOLDER_SYSTEM: [u64; 2] = [0x4e5d02e71ac14e77, 0xb79851aeb12e44b7]
+const APP_HIDDEN: u32 = 2
+const APP_SYSTEM: u32 = 4
+const APP_DIRECTORY: u32 = 0x10
+const APP_REPARSE: u32 = 0x400
+const APP_NO_FILE: i64 = -1
+
+struct ShortcutEntry { path: str, localized: str }
+
+fn start_menu_roots() -> Vec<str> needs { Win } {
+    let out: Vec<str> = []
+    for id in [FOLDER_PROGRAMS, FOLDER_COMMON_PROGRAMS] {
+        let path: Option<str> = if loc_known_cheap(id) is .Some(p) {
+            .Some(p)
+        } else if loc_known_folder(id) is .Some(p) {
+            .Some(p)
+        } else {
+            .None
+        }
+        if path is .Some(p) {
+            if !p.is_empty() && !out.contains(p.clone()) { out.push(p) }
+        }
+    }
+    out
+}
+
+fn shortcut_display(path: str) -> str needs { Win, Com } {
+    let item: [u64; 1] = [0]
+    if Win.shell_item(wide(path), 0, SHELL_ITEM, mut item) < 0 || item[0] == 0 { return "" }
+    let text = item_name(item[0], 0)
+    release(item[0])
+    text.trim().clone()
+}
+
+fn start_menu_shortcuts(is_closed: () -> bool) -> Vec<ShortcutEntry> needs { Win, Com, std.sys.Fs } {
+    start_menu_shortcuts_in(start_menu_roots(), is_closed)
+}
+
+fn start_menu_shortcuts_in(move dirs: Vec<str>, is_closed: () -> bool) -> Vec<ShortcutEntry> needs { Win, Com, std.sys.Fs } {
+    let none: Vec<ShortcutName> = []
+    let (out, _) = start_menu_shortcuts_scan(dirs, is_closed, none)
+    out
+}
+
+const STAMP_SEED: u64 = 0xCBF29CE484222325u64
+const STAMP_PRIME: u64 = 0x100000001B3u64
+const APP_REPO_KEY: str = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages"
+const APPS_FULL_AGE: u64 = 86400u64
+
+fn stamp_u64(h: u64, v: u64) -> u64 {
+    std.u64.wrapping_mul(h ^ v, STAMP_PRIME)
+}
+
+fn stamp_str(h: u64, s: str) -> u64 {
+    let x = h
+    for i in 0..s.len() {
+        x = std.u64.wrapping_mul(x ^ s.byte(i).to_u64(), STAMP_PRIME)
+    }
+    x
+}
+
+fn find_time(data: [u16]) -> u64 {
+    data[10].to_u64() | (data[11].to_u64() << 16) | (data[12].to_u64() << 32) | (data[13].to_u64() << 48)
+}
+
+fn find_size(data: [u16]) -> u64 {
+    data[16].to_u64() | (data[17].to_u64() << 16) | (data[14].to_u64() << 32) | (data[15].to_u64() << 48)
+}
+
+fn entry_stamp(data: [u16]) -> u64 {
+    stamp_u64(stamp_u64(STAMP_SEED, find_time(data)), find_size(data))
+}
+
+const SHORTCUT_CONTENT_MAX: u64 = 256u64 * 1024u64
+
+/// Content stamp of one small Start Menu file; zero when it cannot be read.
+fn content_stamp(path: str) -> u64 needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded(path, SHORTCUT_CONTENT_MAX)?.into_vec() } catch { std.sys.IoError { .. } => return 0u64 }
+    let n = raw.len()
+    let bytes: [u8] = raw.view_of()
+    let h = cache_hash(bytes)
+    stamp_u64(stamp_u64(STAMP_SEED, h), n)
+}
+
+fn start_menu_shortcuts_scan(move dirs: Vec<str>, is_closed: () -> bool, cached: Vec<ShortcutName>) -> (Vec<ShortcutEntry>, Vec<ShortcutName>) needs { Win, Com, std.sys.Fs } {
+    let out: Vec<ShortcutEntry> = []
+    let names: Vec<ShortcutName> = []
+    let at: u64 = 0
+    let data: [u16; 296] = [0; 296]
+    while at < dirs.len() && !is_closed() {
+        let dir = dirs[at].clone()
+        let folder_desktop_ini = content_stamp("$dir\\desktop.ini")
+        // FindExInfoBasic and FIND_FIRST_EX_LARGE_FETCH, like the file index scan.
+        let h = Win.find_first(wide("$dir\\*"), 1, mut data, 0, 0, 2)
+        if h != APP_NO_FILE {
+            loop {
+                if is_closed() { break }
+                let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
+                let folder = attributes & APP_DIRECTORY != 0
+                let dot = (data[22] == 46 && data[23] == 0) || (data[22] == 46 && data[23] == 46 && data[24] == 0)
+                if !dot && attributes & (APP_HIDDEN | APP_SYSTEM) == 0 {
+                    let name = narrow(data[22..282])
+                    let path = "$dir\\$name"
+                    if folder {
+                        if attributes & APP_REPARSE == 0 { dirs.push(path.clone()) }
+                    } else if lower_str(name).ends_with(".lnk") {
+                        let stamp = stamp_u64(stamp_u64(entry_stamp(data[0..296]), content_stamp(path.clone())), folder_desktop_ini)
+                        let display = ""
+                        let found = false
+                        for i in 0..cached.len() {
+                            if cached[i].path == path && cached[i].stamp == stamp && !cached[i].display.is_empty() {
+                                display = cached[i].display.clone()
+                                found = true
+                                break
+                            }
+                        }
+                        if !found { display = shortcut_display(path.clone()) }
+                        if !display.is_empty() {
+                            out.push(ShortcutEntry { path: path.clone(), localized: display.clone() })
+                            names.push(ShortcutName { path: path, stamp: stamp, display: display })
+                        }
+                    }
+                }
+                if Win.find_next(h, mut data) == 0 { break }
+            }
+            let _ = Win.find_close(h)
+        }
+        at += 1
+    }
+    (out, names)
+}
+
+fn start_menu_tree_stamp(is_closed: () -> bool) -> (u64, bool) needs { Win } {
+    start_menu_tree_stamp_in(start_menu_roots(), is_closed)
+}
+
+fn utf16_fold_ascii(c: u32) -> u32 {
+    if c >= 65u32 && c <= 90u32 { c + 32u32 } else { c }
+}
+
+fn utf16_eq_ascii(data: [u8], off: u64, units: u64, ascii: str) -> bool {
+    if units != ascii.len() { return false }
+    let i = 0u64
+    while i < units {
+        let c = utf16_fold_ascii(std.bytes.load_u16_le(data, off + i * 2u64).to_u32())
+        if c != ascii.byte(i).to_u32() { return false }
+        i += 1
+    }
+    true
+}
+
+const TREE_BUFFER: u64 = 65536u64
+const DIR_FULL_INFO: u32 = 14u32
+
+/// Hash the Start Menu tree from directory entries, including NTFS ChangeTime so a
+/// same-size edit with its mtime restored still invalidates the stamp. Also reports
+/// whether any folder in the tree is a reparse point, which makes the stamp untrusted.
+fn start_menu_tree_stamp_in(move dirs: Vec<str>, is_closed: () -> bool) -> (u64, bool) needs { Win } {
+    let h = STAMP_SEED
+    let reparse = false
+    for i in 0..dirs.len() {
+        h = stamp_str(h, "R")
+        h = stamp_str(h, dirs[i])
+        let attrs = Win.file_attributes(wide(dirs[i]))
+        if attrs != INVALID_ATTRIBUTES && attrs & APP_REPARSE != 0 { reparse = true }
+    }
+    let at: u64 = 0
+    let data: [u8; 65536] = [0; 65536]
+    let name_buf: [u16; 260] = [0; 260]
+    while at < dirs.len() && !is_closed() {
+        let dir = dirs[at].clone()
+        h = stamp_str(h, "D")
+        h = stamp_str(h, dir)
+        let dh = Win.create_file(wide(dir.clone()), 0x1, 7, 0, 3, 0x02000000, 0)
+        if dh != 0 && dh != u64.MAX {
+            while !is_closed() {
+                let r = Win.file_info_ex(dh, DIR_FULL_INFO, mut data, TREE_BUFFER.to_u32())
+                if r == 0 { break }
+                let off = 0u64
+                let valid = true
+                let end_batch = false
+                while valid && !end_batch && off + 68u64 <= TREE_BUFFER {
+                    let next = std.bytes.load_u32_le(data, off)
+                    let write_time = std.bytes.load_u64_le(data, off + 24u64)
+                    let change_time = std.bytes.load_u64_le(data, off + 32u64)
+                    let size = std.bytes.load_u64_le(data, off + 40u64)
+                    let attributes = std.bytes.load_u32_le(data, off + 56u64)
+                    let name_bytes = std.bytes.load_u32_le(data, off + 60u64).to_u64()
+                    let name_off = off + 68u64
+                    if name_bytes == 0u64 || name_bytes % 2u64 != 0u64 || name_off + name_bytes > TREE_BUFFER {
+                        valid = false
+                        break
+                    }
+                    let units = name_bytes / 2u64
+                    let dot = (units == 1u64 && std.bytes.load_u16_le(data, name_off) == 46u16)
+                        || (units == 2u64 && std.bytes.load_u16_le(data, name_off) == 46u16 && std.bytes.load_u16_le(data, name_off + 2u64) == 46u16)
+                    if !dot {
+                        let is_ini = utf16_eq_ascii(data, name_off, units, "desktop.ini")
+                        if is_ini || attributes & (APP_HIDDEN | APP_SYSTEM) == 0 {
+                            h = stamp_str(h, "E")
+                            h = stamp_u64(h, units)
+                            let ui = 0u64
+                            while ui < units {
+                                h = stamp_u64(h, std.bytes.load_u16_le(data, name_off + ui * 2u64).to_u64())
+                                ui += 1
+                            }
+                            h = stamp_u64(h, attributes.to_u64())
+                            h = stamp_u64(h, write_time)
+                            h = stamp_u64(h, size)
+                            h = stamp_u64(h, change_time)
+                            if attributes & APP_DIRECTORY != 0 {
+                                if attributes & APP_REPARSE != 0 {
+                                    reparse = true
+                                } else {
+                                    let k = 0u64
+                                    while k < units && k < 260u64 {
+                                        name_buf[k] = std.bytes.load_u16_le(data, name_off + k * 2u64)
+                                        k += 1
+                                    }
+                                    let name = narrow(name_buf[0..k])
+                                    dirs.push("$dir\\$name")
+                                }
+                            }
+                        }
+                    }
+                    if next == 0u32 {
+                        end_batch = true
+                    } else if next < 68u32 {
+                        valid = false
+                    } else {
+                        let step = next.to_u64()
+                        if off + step > TREE_BUFFER { valid = false } else { off += step }
+                    }
+                }
+                if !valid { break }
+            }
+            let _ = Win.close_handle(dh)
+        }
+        at += 1
+    }
+    (h, reparse)
+}
+
+/// Store package installs/updates add or remove a versioned folder under WindowsApps and
+/// rewrite the per-user package repository key. Both are cheap enough for the open check.
+fn store_repo_stamp() -> u64 needs { Win, std.sys.Fs } {
+    let reg = 0u64
+    let key: [u64; 1] = [0]
+    if Win.reg_open(HKCU, wide(APP_REPO_KEY), 0, KEY_READ, mut key) == 0 {
+        let cls: [u16; 256] = [0; 256]
+        let cls_len: [u32; 1] = [256]
+        let subkeys: [u32; 1] = [0]
+        let max_sub: [u32; 1] = [0]
+        let max_cls: [u32; 1] = [0]
+        let values: [u32; 1] = [0]
+        let max_vn: [u32; 1] = [0]
+        let max_vd: [u32; 1] = [0]
+        let security: [u32; 1] = [0]
+        let last: [u64; 1] = [0]
+        let r = Win.reg_query_info(key[0], mut cls, mut cls_len, 0u64, mut subkeys, mut max_sub, mut max_cls, mut values, mut max_vn, mut max_vd, mut security, mut last)
+        let _ = Win.reg_close(key[0])
+        if r == 0 {
+            reg = stamp_u64(stamp_u64(stamp_u64(STAMP_SEED, last[0]), subkeys[0].to_u64()), values[0].to_u64())
+        }
+    }
+    let apps_dir = if loc_known_cheap(FOLDER_PROGRAM_FILES) is .Some(pf) {
+        file_stamp_or_zero("$pf\\WindowsApps")
+    } else {
+        0u64
+    }
+    stamp_u64(stamp_u64(STAMP_SEED, reg), apps_dir)
+}
+
+/// Scan outcome for the saved app list.
+pub const APPS_SCAN_NONE: u8 = 0
+pub const APPS_SCAN_CHECK: u8 = 1
+pub const APPS_SCAN_DEEP: u8 = 2
+const APP_REPARSE_AGE: u64 = 300u64
+
+fn apps_fingerprint_from_tree(tree: u64) -> u64 needs { Win, std.sys.Fs } {
+    let h = STAMP_SEED
+    h = stamp_str(h, "aorta-apps-state-2")
+    h = stamp_str(h, language_key())
+    h = stamp_str(h, windows_build_key())
+    h = stamp_u64(h, tree)
+    h = stamp_u64(h, store_repo_stamp())
+    h
+}
+
+/// Cheap fingerprint of everything that changes installed apps: Start Menu entries,
+/// the per-user package repository key and the display language.
+pub fn apps_fingerprint() -> u64 needs { Win, std.sys.Fs } {
+    let (tree, _) = start_menu_tree_stamp({ => false })
+    apps_fingerprint_from_tree(tree)
+}
+
+fn apps_state_is_fresh(state: AppsState, stamp: u64, now: u64) -> bool {
+    state.stamp == stamp && now >= state.checked && now - state.checked <= APPS_FULL_AGE
+}
+
+/// Decide whether the app list must be rescanned: NONE, a cache-using CHECK, or a DEEP
+/// scan (daily safety net or clock rollback) that ignores and rewrites shortcut names.
+pub fn apps_scan_mode(folder: str) -> u8 needs { Win, std.sys.Fs } {
+    if folder.is_empty() { return APPS_SCAN_CHECK }
+    let state = match load_apps_state(folder) {
+        .Some(s) => s,
+        .None => return APPS_SCAN_CHECK,
+    }
+    let apps_fp = apps_file_fingerprint("$folder\\apps.tsv") ?? { return APPS_SCAN_CHECK }
+    let aliases_fp = apps_file_fingerprint("$folder\\app-aliases.tsv") ?? { return APPS_SCAN_CHECK }
+    if apps_fp.0 == 0 { return APPS_SCAN_CHECK }
+    if state.apps_len != apps_fp.0 || state.apps_hash != apps_fp.1 { return APPS_SCAN_CHECK }
+    if state.aliases_len != aliases_fp.0 || state.aliases_hash != aliases_fp.1 { return APPS_SCAN_CHECK }
+    let now = now_seconds()
+    if now < state.checked { return APPS_SCAN_DEEP }
+    if now - state.checked > APPS_FULL_AGE { return APPS_SCAN_DEEP }
+    let (tree_stamp, has_reparse) = start_menu_tree_stamp({ => false })
+    apps_scan_tree_decision(state, now, tree_stamp, has_reparse)
+}
+
+/// Reparse points hide their targets from the stamp, so trust the saved state only for
+/// five minutes before forcing a cache-using rescan.
+fn apps_scan_tree_decision(state: AppsState, now: u64, tree_stamp: u64, has_reparse: bool) -> u8 needs { Win, std.sys.Fs } {
+    if !apps_state_is_fresh(state, apps_fingerprint_from_tree(tree_stamp), now) { return APPS_SCAN_CHECK }
+    if has_reparse && now - state.checked > APP_REPARSE_AGE { return APPS_SCAN_CHECK }
+    APPS_SCAN_NONE
+}
+
+pub fn apps_scan_needed(folder: str) -> bool needs { Win, std.sys.Fs } {
+    apps_scan_mode(folder) != APPS_SCAN_NONE
 }
 
 fn item_name(item: u64, kind: u32) -> str needs { Win, Com } {
@@ -44,4 +484,238 @@ pub fn load_icon(target: str, size: u32) -> u64 needs { Win, Com } {
     // SIIGBF_ICONONLY
     if Com.image(method(factory[0], 3), factory[0], square, 4, mut bitmap) < 0 { return 0 }
     bitmap[0]
+}
+
+/// A cached icon rebuilt into a fresh bitmap, plus the stamps needed to tell freshness.
+pub struct CachedIcon { bitmap: u64, stamp: u64, made: u64 }
+
+const ICON_CACHE_VERSION: u32 = 1
+const ICON_CACHE_MAX_BYTES: u64 = 300000u64
+const ICON_MAX_DIM: u32 = 256u32
+const ICON_CACHE_MAX_FILES: u64 = 512u64
+const ICON_CACHE_PRUNE_TO: u64 = 400u64
+const ICON_MAX_AGE: u64 = 7u64 * 86400u64
+
+fn hex_u64(v: u64) -> str {
+    let out: str = ""
+    for i in 0..16u64 {
+        let shift = (15u64 - i) * 4u64
+        let d = ((v >> shift) & 0xF).to_u8()
+        if d < 10 { out.push_byte(48u8 + d) } else { out.push_byte(87u8 + d) }
+    }
+    out
+}
+
+fn icon_cache_key(target: str, size: u32) -> u64 {
+    let h = stamp_str(STAMP_SEED, target)
+    stamp_u64(h, size.to_u64())
+}
+
+fn icon_cache_file(folder: str, target: str, size: u32) -> str {
+    "$folder\\icons\\ic-${hex_u64(icon_cache_key(target, size))}.bin"
+}
+
+fn try_file_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn file_stamp_or_zero(path: str) -> u64 needs { std.sys.Fs } {
+    if try_file_stat(path) is .Some(st) {
+        let modified = st.modified.ns.to_u64()
+        let changed = st.changed.ns.to_u64()
+        return stamp_u64(stamp_u64(stamp_u64(STAMP_SEED, modified), st.len), changed)
+    }
+    0u64
+}
+
+fn icon_id_path(id: str) -> Option<str> needs { Win } {
+    let brace = id.find("\\") ?? 0
+    if brace == 0 || brace >= id.len() { return .None }
+    let guid = lower_str(id[0..brace].clone())
+    let rest = id[brace..id.len()].clone()
+    let base: Option<str> = if guid == "{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}" {
+        if loc_first_env(["SystemRoot", "windir"]) is .Some(root) { .Some("$root\\System32") } else { .None }
+    } else if guid == "{d65231b0-b2f1-4857-a4ce-a8e7c6ea7d27}" {
+        if loc_first_env(["SystemRoot", "windir"]) is .Some(root) { .Some("$root\\SysWOW64") } else { .None }
+    } else if guid == "{6d809377-6af0-444b-8957-a3773f02200e}" || guid == "{905e63b6-c1bf-494e-b29c-65d332d7321a}" {
+        loc_known_cheap(FOLDER_PROGRAM_FILES)
+    } else if guid == "{7c5a40ef-a0fb-4bfc-874a-c0f2e0b9fa8e}" {
+        loc_known_cheap(FOLDER_PROGRAM_FILES_X86)
+    } else if guid == "{f38bf404-1d43-42f2-9305-67de0b28fc23}" {
+        loc_known_cheap(FOLDER_WINDOWS)
+    } else if guid == "{374de290-123f-4565-9164-39c4925e467b}" {
+        loc_known_cheap(FOLDER_DOWNLOADS)
+    } else if guid == "{fdd39ad0-238f-46af-adb4-6c85480369c7}" {
+        loc_known_cheap(FOLDER_DOCUMENTS)
+    } else if guid == "{b4bfcc3a-db2c-424c-b029-7fe99a87c641}" {
+        loc_known_cheap(FOLDER_DESKTOP)
+    } else {
+        .None
+    }
+    if base is .Some(b) { .Some("$b$rest") } else { .None }
+}
+
+/// Stamp of the non-file application universe: package repository changes and Windows build.
+pub fn icon_apps_stamp() -> u64 needs { Win, std.sys.Fs } {
+    let h = stamp_u64(STAMP_SEED, store_repo_stamp())
+    stamp_str(h, windows_build_key())
+}
+
+/// A cached icon is fresh while its target stamp matches, it is under the 7-day hard
+/// limit, and no daily/tray deep check has asked for all icons to be rechecked since.
+pub fn icon_entry_fresh(made: u64, now: u64, recheck_at: u64) -> bool {
+    made > 0 && now >= made && now - made <= ICON_MAX_AGE && made > recheck_at
+}
+
+/// A change stamp for an icon target where cheap: file time and size for path targets,
+/// the package repository stamp for Store and shell application ids.
+pub fn icon_target_stamp(target: str, apps_stamp: u64) -> u64 needs { Win, std.sys.Fs } {
+    let prefix = "shell:AppsFolder\\"
+    let id = if target.starts_with(prefix) { target[prefix.len()..target.len()].clone() } else { target.clone() }
+    if id.len() >= 3 && id.byte(1) == ':' && id.byte(2) == '\\' {
+        let c = id.byte(0)
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { return file_stamp_or_zero(id) }
+    }
+    if id.starts_with("%") {
+        if expand_variables(id.clone(), { name => loc_env_var(name) }) is .Some(p) { return file_stamp_or_zero(p) }
+        return apps_stamp
+    }
+    if id.starts_with("{") {
+        if icon_id_path(id) is .Some(p) { return file_stamp_or_zero(p) }
+    }
+    apps_stamp
+}
+
+struct IconPixels { w: u32, h: u32, px: Vec<u32> }
+
+fn dib_info(w: i32, h: i32) -> [u32; 11] {
+    [40, w.to_u32(), h.to_u32(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0, 0]
+}
+
+fn icon_pixels_from_bitmap(bmp: u64) -> Option<IconPixels> needs { Win } {
+    if bmp == 0 { return .None }
+    let bm: [u32; 8] = [0; 8]
+    if Win.get_object(bmp, 32, mut bm) < 24 { return .None }
+    let w = bm[1].to_i32()
+    let h = bm[2].to_i32()
+    if w <= 0 || h <= 0 || w > ICON_MAX_DIM.to_i32() || h > ICON_MAX_DIM.to_i32() { return .None }
+    let count = w.to_u64() * h.to_u64()
+    let pixels: Vec<u32> = Vec.filled<u32>(count, 0)
+    let info = dib_info(w, h)
+    let screen = Win.screen_dc(0)
+    let dc = Win.memory_dc(screen)
+    let _ = Win.release_dc(0, screen)
+    if dc == 0 { return .None }
+    let got = Win.get_dibits(dc, bmp, 0, h.to_u32(), mut pixels, mut info, 0)
+    let _ = Win.delete_dc(dc)
+    if got != h { return .None }
+    .Some(IconPixels { w: w.to_u32(), h: h.to_u32(), px: pixels })
+}
+
+fn icon_bitmap_from_pixels(w: u32, h: u32, px: Vec<u32>) -> u64 needs { Win } {
+    if w == 0 || h == 0 || w > ICON_MAX_DIM || h > ICON_MAX_DIM { return 0 }
+    if px.len() != w.to_u64() * h.to_u64() { return 0 }
+    let info = dib_info(w.to_i32(), h.to_i32())
+    let bits: [u64; 1] = [0]
+    let bmp = Win.dib_section(0, info, 0, mut bits, 0, 0)
+    if bmp == 0 || bits[0] == 0 {
+        if bmp != 0 { let _ = Win.delete_object(bmp) }
+        return 0
+    }
+    let view = px.view_of()
+    let _ = Win.copy_u32(bits[0], view, px.len() * 4)
+    bmp
+}
+
+/// Read a cached icon and rebuild its bitmap; None when missing, malformed or stale format.
+pub fn icon_cache_read(folder: str, target: str, size: u32) -> Option<CachedIcon> needs { Win, std.sys.Fs } {
+    if folder.is_empty() { return .None }
+    let path = icon_cache_file(folder, target.clone(), size)
+    let raw = try { std.sys.Fs.read_regular_bounded(path, ICON_CACHE_MAX_BYTES)?.into_vec() } catch { std.sys.IoError { .. } => return .None }
+    let b: [u8] = raw.view_of()
+    let magic = "AORIC001"
+    if b.len() < 8 { return .None }
+    for i in 0..8u64 { if b[i] != magic.byte(i) { return .None } }
+    let at: u64 = 8
+    let version = cache_take_u32(b, mut at) ?? { return .None }
+    if version != ICON_CACHE_VERSION { return .None }
+    let plen = cache_take_u32(b, mut at) ?? { return .None }
+    let stored_hash = cache_take_u64(b, mut at) ?? { return .None }
+    if plen.to_u64() != b.len() - at { return .None }
+    let payload: [u8] = b[at..b.len()]
+    if cache_hash(payload) != stored_hash { return .None }
+    let p: u64 = 0
+    let file_target = cache_take_str(payload, mut p) ?? { return .None }
+    let file_size = cache_take_u32(payload, mut p) ?? { return .None }
+    let stamp = cache_take_u64(payload, mut p) ?? { return .None }
+    let made = cache_take_u64(payload, mut p) ?? { return .None }
+    let w = cache_take_u32(payload, mut p) ?? { return .None }
+    let h = cache_take_u32(payload, mut p) ?? { return .None }
+    if file_target != target || file_size != size { return .None }
+    if w == 0 || h == 0 || w > ICON_MAX_DIM || h > ICON_MAX_DIM { return .None }
+    let count = w.to_u64() * h.to_u64()
+    if count * 4 != payload.len() - p { return .None }
+    let px: Vec<u32> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let v = cache_take_u32(payload, mut p) ?? { return .None }
+        px.push(v)
+    }
+    if p != payload.len() { return .None }
+    let bitmap = icon_bitmap_from_pixels(w, h, px)
+    if bitmap == 0 { return .None }
+    .Some(CachedIcon { bitmap: bitmap, stamp: stamp, made: made })
+}
+
+fn prune_icon_cache(folder: str) needs { std.sys.Fs } {
+    let dir = "$folder\\icons"
+    let list = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    let count: u64 = 0
+    for e in list {
+        if e.kind == .File && e.name.starts_with("ic-") && e.name.ends_with(".bin") { count += 1 }
+    }
+    if count <= ICON_CACHE_MAX_FILES { return }
+    let entries: Vec<(i64, str)> = []
+    for e in list {
+        if e.kind != .File || !e.name.starts_with("ic-") || !e.name.ends_with(".bin") { continue }
+        let path = "$dir\\${e.name}"
+        if try_file_stat(path.clone()) is .Some(st) { entries.push((st.modified.ns, path)) }
+    }
+    if entries.len() <= ICON_CACHE_MAX_FILES { return }
+    entries.sort_by { a, b => a.0.cmp(b.0) }
+    let remove_count = entries.len() - ICON_CACHE_PRUNE_TO
+    for i in 0..remove_count {
+        let _ = try { std.sys.Fs.remove(entries[i].1.clone())?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+/// Store a shell-extracted icon bitmap in the disk cache, atomically, when small enough.
+pub fn icon_cache_store(folder: str, target: str, size: u32, stamp: u64, bmp: u64) -> bool needs { Win, std.sys.Fs } {
+    if folder.is_empty() || bmp == 0 { return false }
+    let pixels = icon_pixels_from_bitmap(bmp) ?? { return false }
+    if pixels.w == 0 || pixels.h == 0 || pixels.w > ICON_MAX_DIM || pixels.h > ICON_MAX_DIM { return false }
+    let payload: Vec<u8> = []
+    cache_push_str(mut payload, target)
+    cache_push_u32(mut payload, size)
+    cache_push_u64(mut payload, stamp)
+    cache_push_u64(mut payload, now_seconds())
+    cache_push_u32(mut payload, pixels.w)
+    cache_push_u32(mut payload, pixels.h)
+    for i in 0..pixels.px.len() { cache_push_u32(mut payload, pixels.px[i]) }
+    if payload.len() > ICON_CACHE_MAX_BYTES - 64 { return false }
+    let out: Vec<u8> = Vec.with_capacity(payload.len() + 64)
+    let magic = "AORIC001"
+    for i in 0..8u64 { out.push(magic.byte(i)) }
+    cache_push_u32(mut out, ICON_CACHE_VERSION)
+    cache_push_u32(mut out, payload.len().to_u32())
+    let pv = payload.view_of()
+    cache_push_u64(mut out, cache_hash(pv))
+    for i in 0..payload.len() { out.push(payload[i]) }
+    let path = icon_cache_file(folder, target, size)
+    let ok = try {
+        std.sys.Fs.make_dir_all("$folder\\icons")?
+        std.sys.Fs.write_atomic(path, out.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok { prune_icon_cache(folder) }
+    ok
 }

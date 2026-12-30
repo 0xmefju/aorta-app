@@ -30,8 +30,35 @@ fn in_words(list: str, code: str) -> bool {
     false
 }
 
+pub fn iso_codes() -> Vec<str> {
+    let out: Vec<str> = []
+    for w in ISO_CODES.split(" ") {
+        if !w.is_empty() { out.push(w.clone()) }
+    }
+    out
+}
+
 pub fn is_iso(code: str) -> bool { in_words(ISO_CODES, code) }
 pub fn is_curated_coin(code: str) -> bool { in_words(COIN_CODES, code) }
+
+/// Whether a folded word equals an ISO code (folded names are lower-case).
+pub fn is_iso_folded(s: str) -> bool {
+    if s.len() != 3 { return false }
+    for i in 0..3 {
+        let b = s.byte(i)
+        if b < 'a' || b > 'z' { return false }
+    }
+    is_iso(upper_ascii(s))
+}
+
+pub fn is_curated_coin_folded(s: str) -> bool {
+    if s.len() < 3 || s.len() > 12 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b < 'a' || b > 'z') && (b < '0' || b > '9') { return false }
+    }
+    is_curated_coin(upper_ascii(s))
+}
 
 @derive(Copy, Eq, Show)
 pub enum CurrencyKind { Fiat, Crypto }
@@ -83,30 +110,65 @@ fn is_ticker(s: str) -> bool {
 }
 
 fn upper_ascii(s: str) -> str {
-    let out: str = ""
+    let out = std.text.with_capacity(s.len())
     for i in 0..s.len() {
         let b = s.byte(i)
+        if b >= 128 {
+            let wide: str = ""
+            for c in s.chars() {
+                let n: u32 = c
+                if n >= 97 && n <= 122 { wide.push_byte((n - 32).to_u8()) } else { std.text.push_char(mut wide, c) }
+            }
+            return wide
+        }
         if b >= 'a' && b <= 'z' { out.push_byte(b - 32) } else { out.push_byte(b) }
     }
     out
 }
 
 fn symbol_prefix(s: str) -> Option<(u64, str)> {
-    if s.starts_with("$") { return .Some((1, "USD")) }
-    if s.starts_with("€") { return .Some((3, "EUR")) }
-    if s.starts_with("£") { return .Some((2, "GBP")) }
-    if s.starts_with("¥") { return .Some((2, "JPY")) }
-    if s.starts_with("₿") { return .Some((3, "BTC")) }
-    if s.starts_with("zł") || s.starts_with("Zł") || s.starts_with("ZŁ") { return .Some((3, "PLN")) }
-    if s.starts_with("zl") || s.starts_with("ZL") || s.starts_with("Zl") || s.starts_with("zL") { return .Some((2, "PLN")) }
+    if s.is_empty() { return .None }
+    let b = s.byte(0)
+    if b == '$' { return .Some((1, "USD")) }
+    if b == 0xE2 && s.len() >= 3 {
+        if s.byte(1) == 0x82 && s.byte(2) == 0xAC { return .Some((3, "EUR")) }
+        if s.byte(1) == 0x82 && s.byte(2) == 0xBF { return .Some((3, "BTC")) }
+    }
+    if b == 0xC2 && s.len() >= 2 {
+        if s.byte(1) == 0xA3 { return .Some((2, "GBP")) }
+        if s.byte(1) == 0xA5 { return .Some((2, "JPY")) }
+    }
+    if b == 'z' || b == 'Z' {
+        if s.len() >= 3 && s.byte(1) == 0xC5 && (s.byte(2) == 0x82 || s.byte(2) == 0x81) { return .Some((3, "PLN")) }
+        if s.len() >= 2 && (s.byte(1) == 'l' || s.byte(1) == 'L') { return .Some((2, "PLN")) }
+    }
     .None
 }
 
-/// Turn a currency token, symbol or common name into an upper-case code. `allow_ambiguous`
-/// admits "pound(s)" as GBP, which only makes sense when the target is a currency.
-/// Turn a currency token, symbol or common name into an upper-case code. `allow_ambiguous`
-/// admits "pound(s)" as GBP, which only makes sense when the target is a currency.
-pub fn currency_code(s: str, allow_ambiguous: bool) -> Option<str> {
+/// Whether a `CURRENCY_DATA` segment equals a folded name, ignoring ASCII case.
+fn currency_segment_eq(seg: str, norm: str) -> bool {
+    let b: [u8] = seg
+    let ascii = true
+    for c in b {
+        if c >= 128 {
+            ascii = false
+            break
+        }
+    }
+    if ascii {
+        if b.len() != norm.len() { return false }
+        for i in 0..b.len() {
+            let c = b[i]
+            let lc = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+            if lc != norm.byte(i) { return false }
+        }
+        return true
+    }
+    norm_words(seg) == norm
+}
+
+/// English static currency names and symbols; no ticker fallback.
+pub fn currency_static_code(s: str, allow_ambiguous: bool) -> Option<str> {
     let raw = s.trim()
     let norm = norm_words(raw)
     if norm.is_empty() { return .None }
@@ -118,17 +180,33 @@ pub fn currency_code(s: str, allow_ambiguous: bool) -> Option<str> {
         let eq = card_find_byte(b, i, 61)
         if eq >= n { break }
         let end = card_find_byte(b, eq + 1, 10)
-        let bar = card_find_byte(b, eq + 1, 124)
         let code = CURRENCY_DATA[i..eq]
-        let p = if bar < end { bar + 1 } else { end }
+        let p = eq + 1
         while p < end {
             let next = card_find_byte(b, p, 124)
             let stop = if next < end { next } else { end }
-            if CURRENCY_DATA[p..stop] == norm { return .Some(code.clone()) }
+            if currency_segment_eq(CURRENCY_DATA[p..stop], norm) { return .Some(code.clone()) }
             p = if next < end { next + 1 } else { end }
         }
         i = end + 1
     }
+    .None
+}
+
+/// Turn a currency token, symbol or common name into an upper-case code. `allow_ambiguous`
+/// admits "pound(s)" as GBP, which only makes sense when the target is a currency.
+pub fn currency_code(s: str, allow_ambiguous: bool) -> Option<str> {
+    currency_code_lang(s, allow_ambiguous, lexicon_english())
+}
+
+/// English names win; then localized ICU names; a ticker only as the last resort.
+pub fn currency_code_lang(s: str, allow_ambiguous: bool, lex: Lexicon) -> Option<str> {
+    let raw = s.trim()
+    if raw.is_empty() { return .None }
+    if currency_static_code(raw, allow_ambiguous) is .Some(c) { return .Some(c) }
+    let norm = norm_words(raw)
+    if norm.is_empty() { return .None }
+    if lookup_name(lex.currencies, norm) is .Some(c) { return .Some(c) }
     if is_ticker(raw) { return .Some(upper_ascii(raw)) }
     .None
 }
@@ -137,10 +215,14 @@ pub struct ParsedMoney { value: f64, code: str, auto_ok: bool }
 
 /// Parse an amount with its currency on either side: `50 usd`, `50usd`, `$50`, `50 zł`.
 pub fn parse_amount_currency(s: str, target_context: bool) -> Option<ParsedMoney> {
+    parse_amount_currency_lang(s, target_context, lexicon_english())
+}
+
+pub fn parse_amount_currency_lang(s: str, target_context: bool, lex: Lexicon) -> Option<ParsedMoney> {
     let text = s.trim()
     if text.is_empty() { return .None }
     if symbol_prefix(text) is .Some(pre) {
-        let rest = text[pre.0..].trim()
+        let rest = text[skip_blank_at(text, pre.0)..].trim()
         let (v, used) = if parse_amount(rest) is .Some(p) { p } else { return .None }
         if !rest[used..].trim().is_empty() { return .None }
         let code = pre.1
@@ -148,14 +230,14 @@ pub fn parse_amount_currency(s: str, target_context: bool) -> Option<ParsedMoney
         return .Some(ParsedMoney { value: v, code, auto_ok })
     }
     let (v, used) = if parse_amount(text) is .Some(p) { p } else { return .None }
-    let rest = text[used..].trim()
+    let rest = text[skip_blank_at(text, used)..].trim()
     if rest.is_empty() { return .None }
-    let code = if currency_code(rest, target_context) is .Some(c) { c } else { return .None }
+    let code = if currency_code_lang(rest, target_context, lex) is .Some(c) { c } else { return .None }
     let auto_ok = is_iso(code) || is_curated_coin(code)
     .Some(ParsedMoney { value: v, code, auto_ok })
 }
 
-pub struct QuerySplit { left: str, target: str, has_connector: bool }
+pub struct QuerySplit { left: str, target: str, has_connector: bool, connector: str = "", locative: bool = false }
 
 fn split_last_token(s: str) -> Option<(str, str)> {
     let text = s.trim()
@@ -170,28 +252,36 @@ fn split_last_token(s: str) -> Option<(str, str)> {
     .Some((left, right))
 }
 
-fn parse_space_target(q: str) -> Option<(f64, str, str)> {
+fn parse_space_target_lang(q: str, lex: Lexicon) -> Option<(f64, str, str)> {
+    if symbol_prefix(q) is .Some(pre) {
+        let after = q[skip_blank_at(q, pre.0)..].trim()
+        let (v, used) = if parse_amount(after) is .Some(p) { p } else { return .None }
+        let rest = after[skip_blank_at(after, used)..].trim()
+        if rest.is_empty() { return .None }
+        let to = if currency_code_lang(rest, true, lex) is .Some(c) { c } else { return .None }
+        return .Some((v, pre.1, to))
+    }
     let (v, used) = if parse_amount(q) is .Some(p) { p } else { return .None }
-    let rest = q[used..].trim()
+    let rest = q[skip_blank_at(q, used)..].trim()
     if split_last_token(rest) is .Some(parts) {
-        let from = if currency_code(parts.0, true) is .Some(c) { c } else { return .None }
-        let to = if currency_code(parts.1, true) is .Some(c) { c } else { return .None }
+        let from = if currency_code_lang(parts.0, true, lex) is .Some(c) { c } else { return .None }
+        let to = if currency_code_lang(parts.1, true, lex) is .Some(c) { c } else { return .None }
         return .Some((v, from, to))
     }
     .None
 }
 
-fn is_connector(tok: str) -> bool {
-    let t = fold(tok)
-    t == "to" || t == "in" || t == "na"
-}
-
 fn is_space_byte(b: u8) -> bool { b == 32 || b == 9 }
 
-/// Split `<left> to|in|na <target>`. The rightmost connector that has text on both sides wins,
-/// so `10 in to cm` keeps `in` as the unit. A trailing connector or a one-letter connector
-/// prefix leaves an empty target so the caller can keep showing the amount-only conversion.
+/// Split `<left> <connector> <target>`. The rightmost connector with text on both sides wins.
 pub fn split_target(q: str) -> QuerySplit {
+    split_target_lang(q, lexicon_english())
+}
+
+pub fn split_target_lang(q: str, lex: Lexicon) -> QuerySplit {
+    if !q.contains(" ") && !q.contains("\t") {
+        return QuerySplit { left: q.trim(), target: "", has_connector: false }
+    }
     let spans: Vec<(u64, u64)> = []
     let n = q.len()
     let i: u64 = 0
@@ -207,20 +297,22 @@ pub fn split_target(q: str) -> QuerySplit {
         while j > 0 {
             if j + 1 < spans.len() {
                 let (a, b) = spans[j]
-                if is_connector(q[a..b]) {
+                let tok = q[a..b]
+                let kind = connector_kind(tok, lex)
+                if kind != 0 {
                     let left = q[0..spans[j].0].trim()
                     let target = q[spans[j].1..n].trim()
-                    return QuerySplit { left, target, has_connector: true }
+                    return QuerySplit { left, target, has_connector: true, connector: tok.clone(), locative: kind == 2 }
                 }
             }
             j -= 1
         }
         let (a, b) = spans[spans.len() - 1]
-        let last = fold(q[a..b])
-        let trailing = is_connector(q[a..b]) || last == "t" || last == "i" || last == "n"
+        let tok = q[a..b]
+        let trailing = connector_kind(tok, lex) != 0 || connector_prefix(tok, lex)
         if trailing {
             let left = q[0..a].trim()
-            return QuerySplit { left, target: "", has_connector: true }
+            return QuerySplit { left, target: "", has_connector: true, connector: tok.clone(), locative: false }
         }
     }
     QuerySplit { left: q.trim(), target: "", has_connector: false }
@@ -356,7 +448,14 @@ fn explicit_money(m: ParsedMoney, to: str, rates: RatesState, loc: Locale, now: 
             let target_known = is_iso(to) || is_curated_coin(to)
             if !target_known && m.auto_ok { .Fallback } else { .Reject }
         }
-        _ => .Card(pending_money_card(m.value, m.code, to, rates, loc.decimal)),
+        _ => {
+            let target_known = is_iso(to) || is_curated_coin(to)
+            if !target_known {
+                if m.auto_ok { .Fallback } else { .Reject }
+            } else {
+                .Card(pending_money_card(m.value, m.code, to, rates, loc.decimal))
+            }
+        }
     }
 }
 
@@ -368,27 +467,45 @@ fn auto_money(m: ParsedMoney, rates: RatesState, loc: Locale, now: u64) -> Optio
     }
 }
 
-/// The one card a query asks for, if any. Priority: explicit units, explicit money, amount-only
-/// units, amount-only money, then the calculator.
+/// The one card a query asks for in English. Priority: explicit units, time zones, explicit
+/// money, amount-only units, amount-only money, then the calculator.
 pub fn build_card(query: str, rates: RatesState, loc: Locale, now: u64) -> Option<Card> {
-    let q = query.trim()
+    build_card_tz_lang(query, rates, loc, now, lexicon_english(), { id, _ => standard_offset_for_zone_id(id) })
+}
+
+/// Like `build_card`, with the Windows time zone offset lookup injected (English).
+pub fn build_card_tz(query: str, rates: RatesState, loc: Locale, now: u64, tz_lookup: |str, u64| -> i64 from { tz_lookup }) -> Option<Card> {
+    build_card_tz_lang(query, rates, loc, now, lexicon_english(), tz_lookup)
+}
+
+/// The one card a query asks for with the active languages and localized names.
+pub fn build_card_lang(query: str, rates: RatesState, loc: Locale, now: u64, lex: Lexicon) -> Option<Card> {
+    build_card_tz_lang(query, rates, loc, now, lex, { id, _ => standard_offset_for_zone_id(id) })
+}
+
+/// Like `build_card_lang`, with the Windows time zone offset lookup injected.
+pub fn build_card_tz_lang(query: str, rates: RatesState, loc: Locale, now: u64, lex: Lexicon, tz_lookup: |str, u64| -> i64 from { tz_lookup }) -> Option<Card> {
+    let q = strip_query_wrappers_lang(query, lex)
     if q.is_empty() { return .None }
-    let sp = split_target(q)
+    let sp = split_target_lang(q, lex)
 
     // 1. Explicit unit conversion. Two recognised but incompatible units show no card.
     if sp.has_connector && !sp.target.is_empty() {
-        if parse_amount_unit(sp.left) is .Some(fu) {
-            if find_unit(sp.target) is .Some(tu) {
+        if parse_amount_unit_lang(sp.left, lex) is .Some(fu) {
+            if find_unit_lang(sp.target, lex) is .Some(tu) {
                 if fu.unit.category != tu.category { return .None }
                 return unit_card(fu.value, fu.unit, tu, loc.decimal)
             }
         }
     }
 
+    // 1b. Time zones, before currency tickers can take `1 pst to utc` as a coin pair.
+    if timezone_card_lang(q, loc, now, lex, tz_lookup) is .Some(c) { return .Some(c) }
+
     // 2. Explicit currency or crypto conversion.
     if sp.has_connector && !sp.target.is_empty() {
-        if parse_amount_currency(sp.left, true) is .Some(lm) {
-            if currency_code(sp.target, true) is .Some(tc) {
+        if parse_amount_currency_lang(sp.left, true, lex) is .Some(lm) {
+            if currency_code_lang(sp.target, true, lex) is .Some(tc) {
                 match explicit_money(lm, tc, rates, loc, now) {
                     .Card(c) => return .Some(c),
                     .Fallback => {}
@@ -400,33 +517,39 @@ pub fn build_card(query: str, rates: RatesState, loc: Locale, now: u64) -> Optio
 
     // 2b. Space-separated target: `50 usd pln`.
     if !sp.has_connector {
-        if parse_space_target(q) is .Some(st) {
-            let auto_ok = is_iso(st.1) || is_curated_coin(st.1)
+        if parse_space_target_lang(q, lex) is .Some(st) {
+            let from_known = is_iso(st.1) || is_curated_coin(st.1)
+            let to_known = is_iso(st.2) || is_curated_coin(st.2)
+            let auto_ok = from_known
             let pm = ParsedMoney { value: st.0, code: st.1, auto_ok }
             match explicit_money(pm, st.2, rates, loc, now) {
                 .Card(c) => return .Some(c),
                 .Fallback => {}
-                .Reject => return .None,
+                .Reject => {
+                    // Two ordinary words after an amount are not a currency pair; let the
+                    // calculator try localized multi-word phrases such as `5 zum quadrat`.
+                    if from_known || to_known { return .None }
+                }
             }
         }
     }
 
     // 3. Amount-only unit conversion (including a connector with no usable target yet).
     if !sp.has_connector {
-        if parse_amount_unit(q) is .Some(fu) {
+        if parse_amount_unit_lang(q, lex) is .Some(fu) {
             if default_unit(fu.unit) is .Some(to) {
                 if unit_card(fu.value, fu.unit, to, loc.decimal) is .Some(c) { return .Some(c) }
             }
         }
     } else {
         if sp.target.is_empty() {
-            if parse_amount_unit(q) is .Some(fu) {
+            if parse_amount_unit_lang(q, lex) is .Some(fu) {
                 if default_unit(fu.unit) is .Some(to) {
                     if unit_card(fu.value, fu.unit, to, loc.decimal) is .Some(c) { return .Some(c) }
                 }
             }
         }
-        if parse_amount_unit(sp.left) is .Some(fu) {
+        if parse_amount_unit_lang(sp.left, lex) is .Some(fu) {
             if default_unit(fu.unit) is .Some(to) {
                 if unit_card(fu.value, fu.unit, to, loc.decimal) is .Some(c) { return .Some(c) }
             }
@@ -435,29 +558,31 @@ pub fn build_card(query: str, rates: RatesState, loc: Locale, now: u64) -> Optio
 
     // 4. Amount-only currency or crypto: only fiat ISO codes and well-known coins.
     if !sp.has_connector {
-        if parse_amount_currency(q, false) is .Some(m) && m.auto_ok {
+        if parse_amount_currency_lang(q, false, lex) is .Some(m) && m.auto_ok {
             if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
         } else {
             // Incomplete space-separated target: `50 usd p` keeps showing the region conversion.
-            if split_last_token(q) is .Some(parts) && parts.1.len() <= 2 {
-                if parse_amount_currency(parts.0, false) is .Some(m) && m.auto_ok {
-                    if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
+            if q.contains(" ") || q.contains("\t") {
+                if split_last_token(q) is .Some(parts) && parts.1.len() <= 2 {
+                    if parse_amount_currency_lang(parts.0, false, lex) is .Some(m) && m.auto_ok {
+                        if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
+                    }
                 }
             }
         }
     } else {
         if sp.target.is_empty() {
-            if parse_amount_currency(q, false) is .Some(m) && m.auto_ok {
+            if parse_amount_currency_lang(q, false, lex) is .Some(m) && m.auto_ok {
                 if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
             }
         }
-        if parse_amount_currency(sp.left, false) is .Some(m) && m.auto_ok {
+        if parse_amount_currency_lang(sp.left, false, lex) is .Some(m) && m.auto_ok {
             if auto_money(m, rates, loc, now) is .Some(c) { return .Some(c) }
         }
     }
 
-    // 5. Calculator.
-    if eval_calc(q, loc.decimal) is .Some(c) {
+    // 5. Calculator (q is already wrapper-free).
+    if eval_calc_lang_stripped(q, loc.decimal, lex) is .Some(c) {
         return .Some(calc_card(c, loc.decimal))
     }
     .None

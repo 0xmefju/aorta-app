@@ -1,7 +1,7 @@
 /// Aorta: a keyboard launcher for Windows.
 Package {
     name: "aorta"
-    version: "0.3.2"
+    version: "0.4.0"
     entry: "aorta.main"
     unloaded: ["installer/build.blood"]
     windows: Windows { icon: "assets/aorta.ico", product: "Aorta", description: "Aorta" }
@@ -9,32 +9,38 @@ Package {
         symbols: [
             "@indirect", "aorta_window", "aorta_edit", "memcpy",
             "RegisterClassW", "CreateWindowExW", "DefWindowProcW", "CallWindowProcW", "ShowWindow", "IsWindowVisible", "SetWindowPos", "FindWindowW", "RegisterWindowMessageW",
-            "GetMessageW", "TranslateMessage", "DispatchMessageW", "PostMessageW", "SendMessageW", "SetForegroundWindow", "AllowSetForegroundWindow", "SetFocus", "GetFocus", "GetCaretPos", "GetKeyState", "SetTimer", "KillTimer", "SystemParametersInfoW",
+            "GetMessageW", "TranslateMessage", "DispatchMessageW", "PostMessageW", "SendMessageW", "SetForegroundWindow", "AllowSetForegroundWindow", "SetFocus", "GetFocus", "GetCaretPos", "GetKeyState", "SetKeyboardState", "SetTimer", "KillTimer", "SystemParametersInfoW",
             "ValidateRect", "InvalidateRect", "BeginPaint", "EndPaint", "GetUpdateRect", "GetClientRect", "GetParent", "GetDpiForWindow", "SetProcessDpiAwarenessContext", "GetCursorPos", "MonitorFromPoint", "GetMonitorInfoW", "LoadCursorW", "LoadImageW", "GetSystemMetrics", "MessageBeep",
-            "RegisterHotKey", "UnregisterHotKey", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "Shell_NotifyIconW", "GetModuleHandleW", "GetCurrentProcess", "GetGuiResources", "GetLastError", "CreateMutexW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetPropW", "GetPropW", "RemovePropW",
-            "GetDC", "ReleaseDC", "CreateCompatibleDC", "CreateCompatibleBitmap", "DeleteDC", "DeleteObject", "SelectObject", "BitBlt", "AlphaBlend", "CreateFontW", "SaveDC", "RestoreDC", "IntersectClipRect",
+            "RegisterHotKey", "UnregisterHotKey", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "EndMenu", "Shell_NotifyIconW", "GetModuleHandleW", "GetCurrentProcess", "GetGuiResources", "GetLastError", "CreateMutexW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetPropW", "GetPropW", "RemovePropW",
+            "GetDC", "ReleaseDC", "GetObjectW", "GetDIBits", "CreateCompatibleDC", "CreateCompatibleBitmap", "DeleteDC", "DeleteObject", "SelectObject", "BitBlt", "AlphaBlend", "CreateFontW", "SaveDC", "RestoreDC", "IntersectClipRect",
             "SetCapture", "ReleaseCapture", "GetCapture", "TrackMouseEvent",
             "CreateDIBSection", "CreateRoundRectRgn", "SetWindowRgn", "GetWindowRect",
-            "AddFontMemResourceEx", "RemoveFontMemResourceEx", "aorta_font_data", "aorta_font_size", "aorta_ofl_data", "aorta_ofl_size",
+            "AddFontMemResourceEx", "RemoveFontMemResourceEx", "aorta_font_data", "aorta_font_free", "aorta_font_size", "aorta_ofl_data", "aorta_ofl_size",
             "SetTextColor", "SetBkColor", "SetBkMode", "SetDCBrushColor", "GetStockObject", "FillRect", "DrawTextW", "GetTextMetricsW", "GetTextFaceW", "HideCaret",
             "GdiplusStartup", "GdipCreateFromHDC", "GdipDeleteGraphics", "GdipSetSmoothingMode", "GdipCreateSolidFill", "GdipDeleteBrush", "GdipCreatePath", "GdipAddPathArc", "GdipClosePathFigure", "GdipFillPath", "GdipFillRectangle", "GdipSetClipRect", "GdipResetClip", "GdipDeletePath",
             "GdipCreateLineBrush", "GdipSetPenBrushFill", "GdipCreatePathGradientFromPath", "GdipSetPathGradientCenterColor", "GdipSetPathGradientSurroundColorsWithCount", "GdipGetPointCount",
             "GdipCreatePen1", "GdipSetPenLineCap197819", "GdipSetPenLineJoin", "GdipAddPathLine", "GdipDrawPath", "GdipDeletePen",
-            "DwmSetWindowAttribute", "GetSystemTimeAsFileTime", "GetSystemTimePreciseAsFileTime", "GetProcessTimes", "PeekMessageW", "Sleep", "FindFirstFileExW", "FindNextFileW", "FindClose",
+            "DwmSetWindowAttribute", "GetSystemTimeAsFileTime", "PeekMessageW", "Sleep", "FindFirstFileExW", "FindNextFileW", "FindClose",
             "CoInitializeEx", "CoUninitialize", "CoTaskMemFree", "SHGetKnownFolderItem", "SHGetKnownFolderPath", "SHCreateItemFromParsingName", "ShellExecuteW",
-            "GetLocaleInfoEx", "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
+            "GetLocaleInfoEx", "LoadLibraryExW", "GetProcAddress", "FreeLibrary", "GetUserPreferredUILanguages", "GetUserDefaultUILanguage", "LCIDToLocaleName", "GetUserDefaultLocaleName",
+            "aorta_sh_indirect", "aorta_icu_get_version", "aorta_icu_open_time_zones", "aorta_icu_open_country_time_zones", "aorta_icu_enum_next", "aorta_icu_enum_close",
+            "aorta_icu_get_canonical", "aorta_icu_get_windows_id", "aorta_icu_open_cal", "aorta_icu_display_name", "aorta_icu_close_cal",
+            "aorta_icu_res_open", "aorta_icu_res_get_by_key", "aorta_icu_res_get_string_by_key", "aorta_icu_res_close",
+            "aorta_icu_curr_get_name", "aorta_icu_curr_get_plural", "aorta_icu_uloc_countries", "aorta_icu_uloc_display_country",
+            "aorta_icu_unumf_open", "aorta_icu_unumf_open_result", "aorta_icu_unumf_format_decimal",
+            "aorta_icu_unumf_to_string", "aorta_icu_unumf_close", "aorta_icu_unumf_close_result", "GetDriveTypeW", "GetFileAttributesW", "GetFileInformationByHandleEx", "SetThreadErrorMode", "GetEnvironmentVariableW", "GetLongPathNameW", "EnumDynamicTimeZoneInformation", "GetDynamicTimeZoneInformation", "GetTimeZoneInformationForYear", "SystemTimeToTzSpecificLocalTime", "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
             "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSetTimeouts", "WinHttpSendRequest", "WinHttpReceiveResponse", "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle",
             "GetModuleFileNameW", "GetCurrentProcessId", "CompareStringOrdinal", "OpenProcess", "QueryFullProcessImageNameW", "TerminateProcess", "WaitForSingleObject", "CloseHandle", "GetWindowThreadProcessId", "MessageBoxW",
             "MoveFileExW", "DeleteFileW", "RemoveDirectoryW", "CreateFileW", "WriteFile",
-            "RegOpenKeyExW", "RegCreateKeyExW", "RegQueryValueExW", "RegSetValueExW", "RegDeleteValueW", "RegDeleteKeyW", "RegDeleteTreeW", "RegCloseKey",
-            "CoCreateInstance", "GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerQueryValueW",
+            "RegOpenKeyExW", "RegCreateKeyExW", "RegQueryInfoKeyW", "RegQueryValueExW", "RegSetValueExW", "RegDeleteValueW", "RegDeleteKeyW", "RegDeleteTreeW", "RegCloseKey",
+            "CoCreateInstance", "GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerQueryValueW", "aorta_text_warm_arm", "aorta_text_warm_disarm", "aorta_text_warm_start", "aorta_text_warm_wait",
         ]
         windows: Link {
-            c_sources: ["assets/fonts/aorta_font.c"]
+            c_sources: ["assets/fonts/aorta_font.c", "assets/icu_calls.c", "assets/warm.c"]
             // libvcruntime supplies the vcruntime helpers (memcpy, __C_specific_handler, ...)
             // statically instead of importing VCRUNTIME140.dll, which clean Windows 10/11 lacks.
             // It precedes Clang's implicit -lvcruntime; the UCRT stays dynamic (api-ms-win-crt-*).
-            libs: ["user32", "gdi32", "gdiplus", "msimg32", "dwmapi", "shell32", "ole32", "kernel32", "winhttp", "advapi32", "version", "libvcruntime"]
+            libs: ["user32", "gdi32", "gdiplus", "msimg32", "dwmapi", "shell32", "ole32", "kernel32", "mincore", "winhttp", "advapi32", "version", "libvcruntime"]
             // Blood's ld_flags reject /DEPENDENTLOADFLAG; assets/fonts/aorta_font.c sets the same
             // DependentLoadFlags in the load config.
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:winhttp.dll", "-Wl,/DELAYLOAD:shell32.dll", "-Wl,/DELAYLOAD:ole32.dll", "-Wl,/DELAYLOAD:msimg32.dll", "-Wl,/DELAYLOAD:gdiplus.dll", "-Wl,/DELAYLOAD:advapi32.dll", "-Wl,/DELAYLOAD:version.dll"]

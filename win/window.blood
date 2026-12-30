@@ -20,6 +20,41 @@ pub const APP_CARET: u32 = 0x8009
 pub const APP_CAPTURE_LOST: u32 = 0x800A
 const TRAY_CALLBACK: u32 = 0x8100
 const QUIT_WAIT_MS: u32 = 3000
+/// The most UTF-16 code units the search edit holds, enforced with EM_SETLIMITTEXT so typed and
+/// pasted text never exceeds what query_of reads.
+pub const QUERY_LIMIT: u64 = 512
+
+/// Bits in the window's extra window memory for messages the window procedure saw while a
+/// foreign modal loop (a menu of its own) dispatched them here. The main loop handles them when
+/// its modal call returns.
+pub const PENDING_CHANGED: u64 = 1
+pub const PENDING_DEACTIVATED: u64 = 2
+pub const PENDING_HIDE: u64 = 4
+pub const PENDING_TRAY_OPEN: u64 = 8
+pub const PENDING_TRAY_MENU: u64 = 16
+pub const PENDING_NEWS: u64 = 32
+pub const PENDING_SHOW: u64 = 64
+pub const PENDING_TASKBAR: u64 = 128
+pub const PENDING_QUIT: u64 = 256
+pub const PENDING_CARET: u64 = 512
+pub const PENDING_CAPTURE_LOST: u64 = 1024
+pub const PENDING_HOTKEY: u64 = 2048
+pub const PENDING_TIMER_CARET: u64 = 4096
+pub const PENDING_TIMER_SCROLL: u64 = 8192
+/// Offset of the pending bitmask in the WNDCLASSW extra window bytes (cbWndExtra = 8).
+const PENDING_SLOT: i32 = 0
+
+fn note_pending(h: u64, bit: u64) needs { Win } {
+    let old = Win.window_long(h, PENDING_SLOT)
+    let _ = Win.set_window_long(h, PENDING_SLOT, old | bit.to_i64())
+}
+
+/// Take and clear the pending bits recorded by the window procedure.
+pub fn take_pending(h: u64) -> u64 needs { Win } {
+    let bits = Win.window_long(h, PENDING_SLOT).to_u64()
+    if bits != 0 { let _ = Win.set_window_long(h, PENDING_SLOT, 0) }
+    bits
+}
 
 const DC_BRUSH: i32 = 18
 const USER_DATA: i32 = -21
@@ -38,6 +73,35 @@ fn on_window_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
         let _ = Win.back_colour(w, colours.1)
         let _ = Win.brush_colour(w, colours.1)
         return Win.stock(DC_BRUSH).to_i64()
+    }
+    // Messages that normally wait in the queue are dispatched here by a menu's own modal loop.
+    // Record what it consumed so the main loop can handle it when the modal call returns.
+    if m == APP_CHANGED { note_pending(h, PENDING_CHANGED); return 0 }
+    if m == APP_DEACTIVATED { note_pending(h, PENDING_DEACTIVATED); return 0 }
+    if m == APP_HIDE { note_pending(h, PENDING_HIDE); return 0 }
+    if m == APP_TRAY {
+        let event = l & 0xFFFF
+        if event == 0x202 { note_pending(h, PENDING_TRAY_OPEN) }
+        if event == 0x205 { note_pending(h, PENDING_TRAY_MENU) }
+        return 0
+    }
+    if m == APP_NEWS { note_pending(h, PENDING_NEWS); return 0 }
+    if m == APP_SHOW { note_pending(h, PENDING_SHOW); return 0 }
+    if m == APP_TASKBAR {
+        if w == Win.message_id(wide("TaskbarCreated")).to_u64() { note_pending(h, PENDING_TASKBAR) }
+        return 0
+    }
+    if m == APP_QUIT {
+        note_pending(h, PENDING_QUIT)
+        let _ = Win.end_menu()
+        return 0
+    }
+    if m == APP_CARET { note_pending(h, PENDING_CARET); return 0 }
+    if m == APP_CAPTURE_LOST { note_pending(h, PENDING_CAPTURE_LOST); return 0 }
+    if m == 0x312 { note_pending(h, PENDING_HOTKEY); return 0 }
+    if m == 0x113 {
+        if w == SCROLL_TIMER { note_pending(h, PENDING_TIMER_SCROLL) } else { note_pending(h, PENDING_TIMER_CARET) }
+        return 0
     }
     if m == 0x111 && (w >> 16) & 0xFFFF == 0x300 { let _ = Win.post(h, APP_CHANGED, 0, 0) }
     if m == 0x06 && w & 0xFFFF == 0 { let _ = Win.post(h, APP_DEACTIVATED, 0, 0) }
@@ -62,7 +126,7 @@ fn app_icon(width: i32) -> u64 needs { Win } {
     Win.image(Win.module(0), 1, 1, Win.metric(width), Win.metric(width + 1), 0x8000)
 }
 
-pub fn create_window() -> u64 needs { Win } { create_window_named(CLASS_NAME, "Aorta") }
+pub fn create_window() -> u64 needs { Win } { let h = create_window_named(CLASS_NAME, "Aorta"); let _ = Win.text_warm_arm(); h }
 
 /// Remember the theme, accent and glass mode on the window itself; the window procedures stay stateless.
 pub fn set_theme_data(h: u64, theme: Theme, accent: Accent, glass: Glass) needs { Win } {
@@ -77,7 +141,9 @@ pub fn create_window_named(class_name: str, title: str) -> u64 needs { Win } {
     let name = wide(class_name)
     defer keep(name)
     let module = Win.module(0)
-    let class: [u64; 9] = [0, Win.window_proc().raw(), 0, module, app_icon(11), Win.cursor(0, 32512), 0, 0, Win.address(name, name, 0)]
+    // cbClsExtra is the low half of word 2 and cbWndExtra the high half: 8 bytes for the
+    // window's pending-notice bitmask.
+    let class: [u64; 9] = [0, Win.window_proc().raw(), 8u64 << 32, module, app_icon(11), Win.cursor(0, 32512), 0, 0, Win.address(name, name, 0)]
     let _ = Win.register_class(class)
     // WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP | WS_CLIPCHILDREN.
     let h = Win.create(0x88, name, wide(title), 0x82000000, 0, 0, 10, 10, 0, 0, module, 0)
@@ -92,17 +158,175 @@ pub fn create_window_named(class_name: str, title: str) -> u64 needs { Win } {
 /// It is subclassed only to paint its selection with the theme accent instead of the system colour.
 pub fn create_edit(parent: u64) -> u64 needs { Win } {
     let h = Win.create(0, wide("EDIT"), wide(""), 0x50000080, 0, 0, 10, 10, parent, 1, Win.module(0), 0)
+    let _ = Win.send(h, 0xC5, QUERY_LIMIT, 0)
     let old = Win.set_window_long(h, -4, Win.edit_proc().raw().to_i64()).to_u64()
     create_caret_state(h, old)
     h
 }
 
-/// Clear the query and put the caret at the start without gliding from its old place.
+/// Snapshot the edit and stop history recording until the matching finish call.
+pub fn edit_history_pause(edit: u64) -> EditSnapshot needs { Win } {
+    let snap = edit_snapshot(edit)
+    edit_set_history_off(edit, true)
+    snap
+}
+
+/// Resume history recording and add one step from `before` to the current edit state.
+pub fn edit_history_finish(edit: u64, move before: EditSnapshot, kind: EditKind) needs { Win } {
+    edit_set_history_off(edit, false)
+    let after = edit_snapshot(edit)
+    edit_history_record(edit, move before, move after, kind)
+}
+
+fn history_now_ms() -> u64 { std.perf.now_ns() / 1000000 }
+
+/// Text and selection of the edit, in the same UTF-16 code units the edit uses.
+pub fn edit_snapshot(edit: u64) -> EditSnapshot needs { Win } {
+    let len = Win.send(edit, 0x0E, 0, 0).to_u64()
+    let text = if len > 0 {
+        let buf: Vec<u16> = Vec.filled<u16>(len + 1, 0)
+        let slice = buf.items.slice_mut(0, len + 1)
+        let _ = Win.read_text(edit, 0x0D, len + 1, mut slice)
+        narrow(buf.view_of())
+    } else {
+        ""
+    }
+    let sel = Win.send(edit, 0xB0, 0, 0)
+    let start = std.num.min((sel & 0xFFFF).to_u64(), len)
+    let end = std.num.min(((sel >> 16) & 0xFFFF).to_u64(), len)
+    EditSnapshot { text, start, end }
+}
+
+fn edit_history_record(edit: u64, move before: EditSnapshot, move after: EditSnapshot, kind: EditKind) needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return }
+    let now_ms = history_now_ms()
+    let _ = std.hot.try_with_box_mut<EditHistory, bool>(raw, { mut h => {
+        history_record(mut h, move before, move after, kind, now_ms)
+        true
+    } })
+}
+
+/// Forget all undo and redo steps, as when the launcher opens with an empty box.
+pub fn edit_history_reset(edit: u64) needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return }
+    let _ = std.hot.try_with_box_mut<EditHistory, bool>(raw, { mut h => {
+        history_reset(mut h)
+        true
+    } })
+}
+
+fn edit_history_moved(edit: u64) needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return }
+    let _ = std.hot.try_with_box_mut<EditHistory, bool>(raw, { mut h => {
+        history_moved(mut h)
+        true
+    } })
+}
+
+fn edit_history_hold(edit: u64, move snap: EditSnapshot) needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return }
+    let _ = std.hot.try_with_box_mut<EditHistory, bool>(raw, { mut h => {
+        history_hold(mut h, move snap)
+        true
+    } })
+}
+
+fn edit_history_commit(edit: u64, move after: EditSnapshot) needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return }
+    let now_ms = history_now_ms()
+    let _ = std.hot.try_with_box_mut<EditHistory, bool>(raw, { mut h => history_commit(mut h, move after, now_ms) })
+}
+
+/// Whether the launcher history has a step to undo (also answers EM_CANUNDO).
+pub fn edit_history_can_undo(edit: u64) -> bool needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return false }
+    let r = std.hot.try_with_box_mut<EditHistory, bool>(raw, { h => history_can_undo(h) })
+    if r is .Some(v) { v } else { false }
+}
+
+pub fn edit_history_can_redo(edit: u64) -> bool needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return false }
+    let r = std.hot.try_with_box_mut<EditHistory, bool>(raw, { h => history_can_redo(h) })
+    if r is .Some(v) { v } else { false }
+}
+
+/// Restore one history snapshot without recording it as a new step.
+fn apply_edit_snapshot(edit: u64, snap: EditSnapshot) needs { Win } {
+    let units = wide(snap.text)
+    let _ = Win.send(edit, 0x000B, 0, 0)
+    edit_set_history_off(edit, true)
+    edit_set_quiet(edit, true)
+    let _ = Win.send(edit, 0xB1, 0, -1)
+    let _ = Win.send_text(edit, 0xC2, 0, units)
+    let _ = Win.send(edit, 0xB1, snap.start, snap.end.to_i64())
+    edit_set_quiet(edit, false)
+    edit_set_history_off(edit, false)
+    let _ = Win.send(edit, 0x000B, 1, 0)
+    snap_caret(edit)
+    repaint_edit(edit)
+}
+
+/// Step the edit back through the launcher history, never the native toggle.
+pub fn edit_history_undo(edit: u64) -> bool needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return false }
+    let step: Option<Option<EditSnapshot>> = std.hot.try_with_box_mut<EditHistory, Option<EditSnapshot>>(raw, { mut h => history_undo(mut h) })
+    if step is .Some(found) {
+        if found is .Some(snap) {
+            apply_edit_snapshot(edit, snap)
+            return true
+        }
+    }
+    false
+}
+
+pub fn edit_history_redo(edit: u64) -> bool needs { Win } {
+    let raw = edit_history_handle(edit)
+    if raw == 0 { return false }
+    let step: Option<Option<EditSnapshot>> = std.hot.try_with_box_mut<EditHistory, Option<EditSnapshot>>(raw, { mut h => history_redo(mut h) })
+    if step is .Some(found) {
+        if found is .Some(snap) {
+            apply_edit_snapshot(edit, snap)
+            return true
+        }
+    }
+    false
+}
+
+/// Clear the query as one history step and put the caret at the start without gliding from its old place.
 pub fn clear_edit(edit: u64) needs { Win } {
+    let before = edit_history_pause(edit)
     snap_caret(edit)
     let _ = Win.send(edit, 0xB1, 0, 0)
     let _ = Win.send_text(edit, 0x0C, 0, wide(""))
     snap_caret(edit)
+    edit_history_finish(edit, move before, .Single)
+}
+
+/// Replace the whole query in one history step: select all, EM_REPLACESEL without a native
+/// undo entry, then put the caret at the end with nothing selected. Redraw stays off so
+/// select-all never flashes, and the edit's direct repaint runs once with the final text and caret.
+pub fn replace_edit_text(edit: u64, text: str) needs { Win } {
+    let before = edit_history_pause(edit)
+    let units = wide(text)
+    let _ = Win.send(edit, 0x000B, 0, 0)
+    edit_set_quiet(edit, true)
+    let _ = Win.send(edit, 0xB1, 0, -1)
+    let _ = Win.send_text(edit, 0xC2, 0, units)
+    let len = Win.send(edit, 0x0E, 0, 0).to_u64()
+    let _ = Win.send(edit, 0xB1, len, len.to_i64())
+    edit_set_quiet(edit, false)
+    let _ = Win.send(edit, 0x000B, 1, 0)
+    edit_history_finish(edit, move before, .Single)
+    snap_caret(edit)
+    repaint_edit(edit)
 }
 
 /// Messages that make the edit repaint, change its text, selection, focus or scroll.
@@ -178,6 +402,72 @@ fn repaint_edit(h: u64) needs { Win } {
     }
 }
 
+/// Messages whose native handling may change the edit text, selection or caret.
+fn edit_history_message(m: u32, w: u64) -> bool {
+    match m {
+        0x0007 | 0x000C | 0x00B1 | 0x00C2 | 0x0100 | 0x0102 |
+        0x0201 | 0x0202 | 0x0203 | 0x0204 | 0x0205 | 0x0206 | 0x0207 | 0x0208 |
+        0x0300 | 0x0302 | 0x0303 => true,
+        0x0200 => w & 1 != 0,
+        _ => false,
+    }
+}
+
+/// Classify one text change and record it, or note a caret/selection move without a text change.
+fn edit_history_change(h: u64, move before: EditSnapshot, m: u32, w: u64) needs { Win } {
+    let after = edit_snapshot(h)
+    if before.text != after.text {
+        // Right-click context menu commands run nested inside this message and are already
+        // recorded through their own messages; recording the outer snapshot again would add a
+        // duplicate step and destroy the redo stack after a menu Undo.
+        if m >= 0x0204 && m <= 0x0208 {
+            if before.start != after.start || before.end != after.end { edit_history_moved(h) }
+            return
+        }
+        let kind: EditKind = if m == 0x0102 {
+            let ctrl = Win.key_state(0x11) < 0
+            if w == 0x08 {
+                if ctrl { .Single } else { .Backspace }
+            } else if w == 0x7F {
+                if ctrl { .Single } else { .Delete }
+            } else if w < 0x20 {
+                .Single
+            } else {
+                .Typing
+            }
+        } else if m == 0x0100 {
+            let key = w & 0xFFFF
+            let ctrl = Win.key_state(0x11) < 0
+            if key == 0x08 && !ctrl {
+                .Backspace
+            } else if key == 0x2E && !ctrl {
+                .Delete
+            } else {
+                .Single
+            }
+        } else {
+            .Single
+        }
+        edit_history_record(h, move before, move after, kind)
+    } else if before.start != after.start || before.end != after.end {
+        edit_history_moved(h)
+    }
+}
+
+/// Repaint and caret handling shared by every message that reached the native edit.
+fn finish_edit_message(h: u64, m: u32, w: u64, r: i64) -> i64 needs { Win } {
+    if edit_composing(h) || edit_quiet(h) {
+        let _ = Win.hide_caret(h)
+        return r
+    }
+    if m == 0x07 { for _ in 0..8u64 { let _ = Win.hide_caret(h) } } else { let _ = Win.hide_caret(h) }
+    if edit_repaints(m, w) {
+        let same = if edit_state_only(m) { edit_visual_same(h) } else { false }
+        if edit_repaint_needed(m, w, same) { repaint_edit(h) }
+    }
+    r
+}
+
 /// Windows calls this directly, so it holds no state: the original procedure lives on the control.
 @c_fn("aorta_edit")
 fn on_edit_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
@@ -215,6 +505,8 @@ fn on_edit_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
         return 0
     }
     if m == 0x10D {
+        let before = edit_snapshot(h)
+        edit_history_hold(h, move before)
         edit_set_composing(h, true)
         let r = Win.call_window_proc(old, h, m, w, l)
         let _ = Win.hide_caret(h)
@@ -223,21 +515,54 @@ fn on_edit_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
     if m == 0x10E {
         let r = Win.call_window_proc(old, h, m, w, l)
         edit_set_composing(h, false)
+        let after = edit_snapshot(h)
+        edit_history_commit(h, move after)
         let _ = Win.hide_caret(h)
         repaint_edit(h)
         return r
     }
+    // Undo and redo always come from the launcher history, never the native toggle.
+    if m == 0x304 || m == 0xC7 || (m == 0x111 && ((w & 0xFFFF) == 0xC7 || (w & 0xFFFF) == 0x304)) {
+        if edit_composing(h) { return 0 }
+        return if edit_history_undo(h) { 1 } else { 0 }
+    }
+    if m == 0x454 || (m == 0x111 && (w & 0xFFFF) == 0x454) {
+        if edit_composing(h) { return 0 }
+        return if edit_history_redo(h) { 1 } else { 0 }
+    }
+    if m == 0xC6 { return if edit_history_can_undo(h) { 1 } else { 0 } }
+    if m == 0x455 { return if edit_history_can_redo(h) { 1 } else { 0 } }
+    // The edit's context menu can send Cut/Copy/Paste/Delete as WM_COMMAND; route them
+    // through the messages our history tracks.
+    if m == 0x111 {
+        let cmd = w & 0xFFFF
+        if cmd == 0x300 || cmd == 0x301 || cmd == 0x302 || cmd == 0x303 {
+            return Win.send(h, cmd.to_u32(), 0, 0)
+        }
+    }
+    // Ctrl+Z and Ctrl+Y arrive as control WM_CHARs if a keydown was not swallowed first.
+    if m == 0x102 && (w == 0x1A || w == 0x19) {
+        if edit_composing(h) { return 0 }
+        if w == 0x1A { let _ = edit_history_undo(h) } else { let _ = edit_history_redo(h) }
+        return 0
+    }
+    if m == 0x100 {
+        let key = (w & 0xFFFF).to_u32()
+        if history_shortcut(key, Win.key_state(0x11) < 0, Win.key_state(0x12) < 0, Win.key_state(0x10) < 0) is .Some(redo) {
+            if edit_composing(h) { return 0 }
+            if redo { let _ = edit_history_redo(h) } else { let _ = edit_history_undo(h) }
+            return 0
+        }
+    }
+    let tracked = !edit_history_off(h) && !edit_composing(h) && edit_history_message(m, w)
+    if tracked {
+        let before = edit_snapshot(h)
+        let r = Win.call_window_proc(old, h, m, w, l)
+        edit_history_change(h, move before, m, w)
+        return finish_edit_message(h, m, w, r)
+    }
     let r = Win.call_window_proc(old, h, m, w, l)
-    if edit_composing(h) {
-        let _ = Win.hide_caret(h)
-        return r
-    }
-    if m == 0x07 { for _ in 0..8u64 { let _ = Win.hide_caret(h) } } else { let _ = Win.hide_caret(h) }
-    if edit_repaints(m, w) {
-        let same = if edit_state_only(m) { edit_visual_same(h) } else { false }
-        if edit_repaint_needed(m, w, same) { repaint_edit(h) }
-    }
-    r
+    finish_edit_message(h, m, w, r)
 }
 
 priv fn keep<T>(_v: T) {}

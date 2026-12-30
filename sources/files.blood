@@ -27,15 +27,24 @@ fn is_noise(folder: str) -> bool {
 fn root_folders() -> Vec<str> needs { Win } {
     let out: Vec<str> = []
     for id in ROOTS {
-        let at: [u64; 1] = [0]
-        let status = Win.known_path(id, 0, 0, mut at)
-        let path = taken(at[0])
-        if status >= 0 && !path.is_empty() && !out.contains(path) { out.push(move path) }
+        let path: Option<str> = if loc_known_cheap(id) is .Some(p) {
+            .Some(p)
+        } else {
+            let at: [u64; 1] = [0]
+            let status = Win.known_path(id, 0, 0, mut at)
+            let p = taken(at[0])
+            if status >= 0 && !p.is_empty() { .Some(p) } else { .None }
+        }
+        if path is .Some(p) {
+            if !p.is_empty() && !out.contains(p.clone()) { out.push(p) }
+        }
     }
     out
 }
 
-pub fn index_files(jobs: std.sync.Channel<Job>) -> FileIndex needs { Win } { index_from(root_folders(), jobs) }
+pub fn index_files(jobs: std.sync.Channel<Job>) -> FileIndex needs { Win } {
+    index_from(root_folders(), { => jobs.is_closed() })
+}
 
 const COMPACT_LIMIT: u64 = 16384
 
@@ -76,20 +85,21 @@ fn push_name(units: [u16], mut out: Vec<u8>) -> (u32, u32) {
     (start, end)
 }
 
-/// Walk folder by folder, so that a cut at the limit loses the deepest files. Stops when `jobs`
-/// closes, which is how the program ends.
-fn index_from(move roots: Vec<str>, jobs: std.sync.Channel<Job>) -> FileIndex needs { Win } {
+/// Walk folder by folder, so that a cut at the limit loses the deepest files. Stops when
+/// `is_closed` reports cancellation, both between folders and inside a large folder.
+fn index_from(move roots: Vec<str>, is_closed: () -> bool) -> FileIndex needs { Win } {
     let index = FileIndex { dirs: move roots, entries: [], names: [], sigs: [], packed: [], offsets: [] }
     index.offsets.push(0u32)
     let root_count = index.dirs.len()
     let data: [u16; 296] = [0; 296]
     let at: u64 = 0
-    while at < index.dirs.len() && !jobs.is_closed() {
+    while at < index.dirs.len() && !is_closed() {
         let dir = index.dirs[at].clone()
         // FindExInfoBasic and FIND_FIRST_EX_LARGE_FETCH.
         let h = Win.find_first(wide("$dir\\*"), 1, mut data, 0, 0, 2)
         if h != NO_FILE {
             loop {
+                if is_closed() { break }
                 let attributes = data[0].to_u32() | (data[1].to_u32() << 16)
                 let folder = attributes & DIRECTORY != 0
                 let dot = (data[22] == 46 && data[23] == 0) || (data[22] == 46 && data[23] == 46 && data[24] == 0)

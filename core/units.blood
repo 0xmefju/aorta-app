@@ -25,7 +25,7 @@ fn find_byte_from(b: [u8], from: u64, ch: u8) -> u64 {
     i
 }
 
-fn unit_key_at(idx: u64) -> str {
+pub fn unit_key_at(idx: u64) -> str {
     let b: [u8] = UNIT_TEXT
     let start = UNIT_ROW_OFFSETS[idx].to_u64()
     let p1 = find_byte_from(b, start, 124)
@@ -64,6 +64,7 @@ fn unit_def(key: str) -> Option<UnitDef> {
     .None
 }
 
+/// English unit names, symbols and aliases; localized names come after it.
 pub fn find_unit(s: str) -> Option<UnitDef> {
     let key = norm_words(s)
     let b: [u8] = UNIT_ALIASES
@@ -79,6 +80,16 @@ pub fn find_unit(s: str) -> Option<UnitDef> {
     .None
 }
 
+pub fn find_unit_lang(s: str, lex: Lexicon) -> Option<UnitDef> {
+    let key = norm_words(s)
+    if key.is_empty() { return .None }
+    if find_unit(key) is .Some(u) { return .Some(u) }
+    if lookup_name(lex.units, key) is .Some(k) { return unit_def(k) }
+    .None
+}
+
+pub fn unit_count() -> u64 { 55 }
+
 pub fn default_unit(u: UnitDef) -> Option<UnitDef> { unit_def(u.default_target) }
 
 /// Convert `v` from `from` to `to`, or nothing when the units measure different things.
@@ -93,9 +104,17 @@ pub struct UnitAmount { value: f64, unit: UnitDef }
 
 pub fn parse_amount_unit(s: str) -> Option<UnitAmount> {
     let (v, used) = if parse_amount(s) is .Some(p) { p } else { return .None }
-    let rest = s[used..].trim()
+    let rest = s[skip_blank_at(s, used)..].trim()
     if rest.is_empty() { return .None }
     let u = if find_unit(rest) is .Some(u) { u } else { return .None }
+    .Some(UnitAmount { value: v, unit: u })
+}
+
+pub fn parse_amount_unit_lang(s: str, lex: Lexicon) -> Option<UnitAmount> {
+    let (v, used) = if parse_amount(s) is .Some(p) { p } else { return .None }
+    let rest = s[skip_blank_at(s, used)..].trim()
+    if rest.is_empty() { return .None }
+    let u = if find_unit_lang(rest, lex) is .Some(u) { u } else { return .None }
     .Some(UnitAmount { value: v, unit: u })
 }
 

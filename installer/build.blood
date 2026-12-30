@@ -95,10 +95,13 @@ priv fn run_build() -> u8
     let blood_cmd = std.sys.command("blood")
     std.sys.arg(mut blood_cmd, "build")
     std.sys.arg(mut blood_cmd, "--release")
+    // Size build: measured user paths stay within about 1 ms of opt 2 and are faster than before the optimization work.
     std.sys.arg(mut blood_cmd, "--opt")
-    std.sys.arg(mut blood_cmd, "2")
+    std.sys.arg(mut blood_cmd, "z")
     std.sys.arg(mut blood_cmd, "--lto")
     std.sys.arg(mut blood_cmd, "full")
+    // Drop crash source locations from the release only (smaller exe, same code).
+    std.sys.arg(mut blood_cmd, "--strip-blame")
     std.sys.arg(mut blood_cmd, "-o")
     std.sys.arg(mut blood_cmd, "dist/aorta.exe")
     std.sys.in_dir(mut blood_cmd, root)

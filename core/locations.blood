@@ -1,0 +1,545 @@
+/// Named locations and typed paths: aliases, expansion, recognition and ranking helpers. Pure.
+namespace aorta
+
+/// A named folder resolved at runtime. `display` is Windows' system-language display name
+/// (empty when there is none); `english` and environment variable names stay matching aliases.
+pub struct Location {
+    path: str
+    english: str
+    display: str = ""
+    variables: Vec<str> = []
+    extra: Vec<str> = []
+    /// The name to show: the system-language display name when there is one, else the English one.
+    name: str = ""
+    /// Folded aliases, ready for `score_prepared`.
+    aliases: Vec<str> = []
+    /// `path_key(path)`, for dedupe checks and suggestions.
+    key: str = ""
+}
+
+/// A normalised absolute path recognised from typed text.
+pub struct TypedPath { path: str, root: str, network: bool, trailing: bool = false }
+
+/// A resolved typed path row before search ranks it.
+pub struct TypedPathHit { path: str, name: str, detail: str, folder: bool, highlight: str = "" }
+
+/// A typed path after probing: its possibly expanded long path and what it is.
+pub struct TypedProbe { path: str, kind: PathKind, enumerable: bool = false }
+
+/// One folder entry read for path completion, with the attributes that filter it.
+pub struct DirEntry { name: str, folder: bool, hidden: bool = false, system: bool = false }
+
+/// One bounded folder enumeration and whether it stopped at the enumeration bound.
+pub struct DirEnumeration { entries: Vec<DirEntry> = [], bound_hit: bool = false }
+
+/// A typed path split for completion: the folder to list and the partial name being typed.
+pub struct CompletionQuery { parent: str, partial: str, listing: bool }
+
+/// The exact row for a typed path and the sibling rows that complete it.
+pub struct TypedPathResults { exact: Option<TypedPathHit> = .None, siblings: Vec<TypedPathHit> = [] }
+
+/// Caches typed path results so each query change probes and enumerates only when it changes.
+pub struct TypedPathCache {
+    query: str = ""
+    results: TypedPathResults = TypedPathResults { exact: .None, siblings: [] }
+}
+
+/// At most this many sibling completions are shown for a typed path.
+pub const COMPLETION_LIMIT: u64 = 30
+/// Each folder enumeration stops after this many entries so a huge folder cannot stall typing.
+pub const ENUMERATION_LIMIT: u64 = 2000
+
+@derive(Copy, Eq, Show)
+pub enum PathKind { Missing, File, Folder }
+
+/// GetDriveTypeW values that change whether the UI thread may touch the path.
+pub const DRIVE_UNKNOWN: u32 = 0
+pub const DRIVE_NO_ROOT_DIR: u32 = 1
+pub const DRIVE_REMOTE: u32 = 4
+
+/// Typed paths always sort ahead of ordinary results.
+pub const TYPED_PATH_SCORE: u32 = 5000
+/// Sibling folders and files of a typed path sort next, folders first.
+pub const COMPLETION_FOLDER_SCORE: u32 = 4900
+pub const COMPLETION_FILE_SCORE: u32 = 4800
+
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+fn push_alias(mut aliases: Vec<str>, text: str) {
+    if text.is_empty() { return }
+    let folded = fold(text)
+    if folded.is_empty() { return }
+    for i in 0..aliases.len() {
+        if aliases[i] == folded { return }
+    }
+    aliases.push(move folded)
+}
+
+fn build_aliases(english: str, display: str, variables: Vec<str>, extra: Vec<str>) -> Vec<str> {
+    let aliases: Vec<str> = []
+    push_alias(mut aliases, english)
+    if !display.is_empty() { push_alias(mut aliases, display) }
+    for e in extra { push_alias(mut aliases, e) }
+    for v in variables {
+        push_alias(mut aliases, v)
+        if !v.is_empty() {
+            let wrapped = "%$v%"
+            push_alias(mut aliases, wrapped)
+        }
+    }
+    aliases
+}
+
+pub fn make_location(path: str, english: str, display: str, variables: Vec<str>, extra: Vec<str>) -> Location {
+    let d = display.trim().clone()
+    let aliases = build_aliases(english, d, variables, extra)
+    let name = if d.is_empty() { english.clone() } else { d.clone() }
+    let key = path_key(path)
+    Location { path: path.clone(), english: english.clone(), display: d, variables: variables.clone(), extra: extra.clone(), name: name, aliases: aliases, key: key }
+}
+
+pub fn location_name(l: Location) -> str {
+    if !l.name.is_empty() { return l.name.clone() }
+    if !l.display.is_empty() { return l.display.clone() }
+    l.english.clone()
+}
+
+pub fn location_key(l: Location) -> str {
+    if !l.key.is_empty() { return l.key.clone() }
+    path_key(l.path)
+}
+
+/// Whether `key` (a `path_key`) is one of the named locations.
+pub fn has_location_path(locations: Vec<Location>, key: str) -> bool {
+    for l in locations {
+        if !l.key.is_empty() {
+            if l.key == key { return true }
+        } else if path_key(l.path) == key {
+            return true
+        }
+    }
+    false
+}
+
+pub fn location_score_prepared(q: [u8], words: [u64], l: Location) -> u32 {
+    let best: u32 = 0
+    if l.aliases.is_empty() {
+        let aliases = build_aliases(l.english, l.display, l.variables, l.extra)
+        for a in aliases {
+            let ab: [u8] = a
+            let s = score_prepared(q, words, ab, false)
+            if s > best { best = s }
+        }
+    } else {
+        for a in l.aliases {
+            let ab: [u8] = a
+            let s = score_prepared(q, words, ab, false)
+            if s > best { best = s }
+        }
+    }
+    if best == 1100 { best + EXACT_LIFT } else { best }
+}
+
+/// Fold the query and score it against every alias of a named location.
+pub fn match_location(query: str, l: Location) -> u32 {
+    let q = fold(query)
+    let qb: [u8] = q
+    let space = false
+    for b in qb {
+        if b == 32 {
+            space = true
+            break
+        }
+    }
+    let words: Vec<u64> = if space { split_words(q) } else { [] }
+    location_score_prepared(qb, words, l)
+}
+
+/// Strip matching outer single or double quotes and surrounding whitespace.
+fn clean_query(query: str) -> str {
+    let t = query.trim()
+    if t.len() >= 2 {
+        let a = t.byte(0)
+        let b = t.byte(t.len() - 1)
+        if (a == 34 && b == 34) || (a == 39 && b == 39) {
+            return t[1..t.len() - 1].trim().clone()
+        }
+    }
+    t.clone()
+}
+
+/// Expand every complete `%NAME%` once, case-insensitively, through `lookup`. Unterminated
+/// percent signs stay literal; an unknown or malformed variable fails. Values are not rescanned.
+pub fn expand_variables(text: str, lookup: |str| -> Option<str>) -> Option<str> {
+    let b: [u8] = text
+    let n = b.len()
+    let out = std.text.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if b[i] != 37 {
+            let start = i
+            while i < n && b[i] != 37 { i += 1 }
+            out.push(text[start..i])
+            continue
+        }
+        let j = i + 1
+        while j < n && b[j] != 37 { j += 1 }
+        if j >= n {
+            out.push(text[i..n])
+            i = n
+            continue
+        }
+        let name = text[i + 1..j]
+        if name.is_empty() { return .None }
+        let bad = false
+        for k in 0..name.len() {
+            let c = name.byte(k)
+            if c == 92 || c == 47 || c == 34 || c == 39 || c < 32 { bad = true; break }
+        }
+        if bad { return .None }
+        let lowered = lower_str(name)
+        let value = lookup(lowered) ?? { return .None }
+        if value.is_empty() { return .None }
+        out.push(value)
+        i = j + 1
+    }
+    .Some(out)
+}
+
+fn is_ascii_letter(c: u8) -> bool { (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+
+fn bad_path_char(c: u8) -> bool {
+    c < 32 || c == 34 || c == 59 || c == 60 || c == 62 || c == 124 || c == 63 || c == 42
+}
+
+/// Recognise and normalise a single absolute path: drive absolute (`C:\...`, `D:\`) or UNC.
+pub fn normalize_typed_path(raw: str) -> Option<TypedPath> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let replaced = t.replace("/", "\\")
+    let p = replaced.trim()
+    if p.is_empty() { return .None }
+    let b: [u8] = p
+    for i in 0..b.len() {
+        let c = b[i]
+        if bad_path_char(c) { return .None }
+        if c == 58 && i != 1 { return .None }
+    }
+    if b.len() >= 2 && b[0] == 92 && b[1] == 92 {
+        if b.len() <= 2 { return .None }
+        let end = b.len()
+        while end > 2 && b[end - 1] == 92 { end -= 1 }
+        if end <= 2 { return .None }
+        let trailing = b.len() > 0 && b[b.len() - 1] == 92
+        let path = if end == b.len() { p.clone() } else { p[0..end].clone() }
+        return .Some(TypedPath { path: path, root: "", network: true, trailing: trailing })
+    }
+    if b.len() >= 2 && is_ascii_letter(b[0]) && b[1] == 58 {
+        let upper = if b[0] >= 97 && b[0] <= 122 { b[0] - 32 } else { b[0] }
+        if b.len() == 2 {
+            let path = ""
+            path.push_byte(upper)
+            path.push(":\\")
+            let root = path.clone()
+            return .Some(TypedPath { path: path, root: root, network: false, trailing: false })
+        }
+        if b[2] != 92 { return .None }
+        let trailing = b[b.len() - 1] == 92
+        let end = b.len()
+        while end > 3 && b[end - 1] == 92 { end -= 1 }
+        let path = ""
+        path.push_byte(upper)
+        path.push(p[1..end])
+        let root = ""
+        root.push_byte(upper)
+        root.push(":\\")
+        return .Some(TypedPath { path: path, root: root, network: false, trailing: trailing })
+    }
+    .None
+}
+
+/// Parse typed text: strip quotes, expand variables once, then recognise an absolute path.
+pub fn parse_typed_path(query: str, lookup: |str| -> Option<str>) -> Option<TypedPath> {
+    let cleaned = clean_query(query)
+    let expanded = expand_variables(cleaned, lookup) ?? { return .None }
+    normalize_typed_path(expanded)
+}
+
+/// Expand a short 8.3 path through `expand` only when it contains `~`, falling back to the
+/// original path when the call fails or returns nothing.
+pub fn expand_short_path(path: str, expand: |str| -> Option<str>) -> str {
+    if !path.contains("~") { return path.clone() }
+    if expand(path.clone()) is .Some(long) {
+        if !long.is_empty() { return long }
+    }
+    path.clone()
+}
+
+/// Decide whether a typed path exists and what it is. UNC paths and network drives are shown
+/// as folders without an existence check; every other drive checks at most once. A path that
+/// was allowed to be checked is expanded from 8.3 form only when it contains `~`.
+pub fn probe_typed(parsed: TypedPath, drive_type: |str| -> u32, expand: |str| -> Option<str>, check: |str| -> PathKind) -> TypedProbe {
+    probe_typed_mode(parsed, drive_type, expand, check, true)
+}
+
+/// The probe behind `probe_typed`. Listings skip the exact existence check because they show
+/// only the folder's contents; the drive gate and short-path expansion still apply.
+fn probe_typed_mode(parsed: TypedPath, drive_type: |str| -> u32, expand: |str| -> Option<str>, check: |str| -> PathKind, want_check: bool) -> TypedProbe {
+    if parsed.network { return TypedProbe { path: parsed.path.clone(), kind: .Folder, enumerable: false } }
+    let kind = drive_type(parsed.root)
+    if kind == DRIVE_REMOTE { return TypedProbe { path: parsed.path.clone(), kind: .Folder, enumerable: false } }
+    if kind == DRIVE_UNKNOWN || kind == DRIVE_NO_ROOT_DIR { return TypedProbe { path: parsed.path.clone(), kind: .Missing, enumerable: false } }
+    let path = expand_short_path(parsed.path.clone(), expand)
+    if !want_check {
+        return TypedProbe { path: path, kind: .Missing, enumerable: true }
+    }
+    let found = check(path.clone())
+    TypedProbe { path: path, kind: found, enumerable: true }
+}
+
+/// Fold `s` without trimming whitespace, so folder-name prefixes keep leading spaces.
+fn fold_full(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() { push_fold(mut out, c) }
+    out
+}
+
+/// Join a parent folder and a child name with one backslash.
+pub fn join_path(parent: str, name: str) -> str {
+    if parent.ends_with("\\") { "$parent$name" } else { "$parent\\$name" }
+}
+
+/// Split a normalised local path into the folder to enumerate and the typed partial. A trailing
+/// slash lists that folder with an empty partial; a bare drive root adds nothing.
+pub fn split_typed_path(parsed: TypedPath) -> Option<CompletionQuery> {
+    if parsed.network { return .None }
+    if is_drive_root(parsed.path) {
+        if parsed.trailing {
+            return .Some(CompletionQuery { parent: parsed.path.clone(), partial: "", listing: true })
+        }
+        return .None
+    }
+    if parsed.trailing {
+        return .Some(CompletionQuery { parent: parsed.path.clone(), partial: "", listing: true })
+    }
+    let b: [u8] = parsed.path
+    let n = b.len()
+    let at = n
+    while at > 0 {
+        at -= 1
+        if b[at] == 92 { break }
+    }
+    if at == 0 || b[at] != 92 || at + 1 >= n { return .None }
+    let partial = parsed.path[at + 1..n].clone()
+    let parent = if at == 2 && is_ascii_letter(b[0]) && b[1] == 58 {
+        parsed.path[0..3].clone()
+    } else {
+        parsed.path[0..at].clone()
+    }
+    .Some(CompletionQuery { parent: parent, partial: partial, listing: false })
+}
+
+/// The text Tab fills in for the selected row, or .None when Tab leaves the query alone.
+/// Ordinary rows fill their real path; typed-path rows keep what the user typed and replace
+/// only the last component, using the separator the user typed.
+pub fn tab_completion(query: str, hit: Hit) -> Option<str> {
+    if hit.kind != .Folder && hit.kind != .File { return .None }
+    if hit.target.is_empty() { return .None }
+    let folder = hit.kind == .Folder
+    if !hit.path_row { return .Some(completion_target(hit.target.clone(), folder)) }
+    let q = clean_query(query)
+    if q.is_empty() { return .Some(completion_target(hit.target.clone(), folder)) }
+    let b: [u8] = q
+    let n = b.len()
+    let sep = last_path_sep(b)
+    if sep < 0 {
+        // An exact row with no separator in the typed text: a drive (`D:`) or alias (`%appdata%`).
+        return .Some(if folder { "$q\\" } else { q })
+    }
+    let at = sep.to_u64()
+    let sep_char = b[at]
+    let leaf = path_leaf(hit.target.clone())
+    if leaf.contains("%") { return .Some(completion_target(hit.target.clone(), folder)) }
+    if at + 1 >= n {
+        // The typed text ends with a separator: a listing row, or an exact row whose path is the
+        // same folder (UNC and network roots). Never add a second separator.
+        if path_key(q.clone()) == path_key(hit.target.clone()) { return .Some(q) }
+        if leaf.is_empty() { return .Some(completion_target(hit.target.clone(), folder)) }
+        return .Some(with_sep("$q$leaf", folder, sep_char))
+    }
+    let partial = q[at + 1..n].clone()
+    if !leaf.is_empty() && lower_str(partial) == lower_str(leaf) {
+        return .Some(if folder { add_sep(q, sep_char) } else { q })
+    }
+    if leaf.is_empty() { return .Some(completion_target(hit.target.clone(), folder)) }
+    let prefix = q[0..at + 1].clone()
+    .Some(with_sep("$prefix$leaf", folder, sep_char))
+}
+
+fn completion_target(target: str, folder: bool) -> str {
+    if !folder { return target.clone() }
+    let b: [u8] = target
+    if b.is_empty() { return target.clone() }
+    let last = b[b.len() - 1]
+    if last == 92 || last == 47 { target.clone() } else { "$target\\" }
+}
+
+fn last_path_sep(b: [u8]) -> i64 {
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if b[i] == 92 || b[i] == 47 { return i.to_i64() }
+    }
+    -1
+}
+
+fn path_leaf(path: str) -> str {
+    let b: [u8] = path
+    let end = b.len()
+    while end > 0 && (b[end - 1] == 92 || b[end - 1] == 47) { end -= 1 }
+    if end == 0 { return "" }
+    let at = end
+    while at > 0 && b[at - 1] != 92 && b[at - 1] != 47 { at -= 1 }
+    path[at..end].clone()
+}
+
+fn add_sep(text: str, sep: u8) -> str {
+    if sep == 47 { "$text/" } else { "$text\\" }
+}
+
+fn with_sep(text: str, folder: bool, sep: u8) -> str {
+    if folder { add_sep(text, sep) } else { text }
+}
+
+/// Whether a folder entry can be offered as a completion: no `.`/`..`, no hidden+system entries.
+pub fn usable_entry(e: DirEntry) -> bool {
+    if e.name.is_empty() || e.name == "." || e.name == ".." { return false }
+    !(e.hidden && e.system)
+}
+
+struct CompletionCand { name: str, folded: str, folder: bool }
+
+/// Filter, order and cap completed entries: real-name prefix match, folders before files, each
+/// by folded name, with the exact typed row dropped when `exact_key` is its path key.
+pub fn complete_entries(query: CompletionQuery, entries: Vec<DirEntry>, exact_key: str) -> Vec<TypedPathHit> {
+    let needle = if query.listing { "" } else { fold_full(query.partial.clone()) }
+    let cands: Vec<CompletionCand> = []
+    for e in entries {
+        if !usable_entry(e) { continue }
+        let folded = fold_full(e.name.clone())
+        if !query.listing && !folded.starts_with(needle) { continue }
+        if !exact_key.is_empty() {
+            let path = join_path(query.parent.clone(), e.name.clone())
+            if path_key(path) == exact_key { continue }
+        }
+        cands.push(CompletionCand { name: e.name.clone(), folded: folded, folder: e.folder })
+    }
+    stable_sort_by(mut cands, { a, b =>
+        if a.folder != b.folder {
+            if a.folder { .Less } else { .Greater }
+        } else {
+            let c = a.folded.cmp(b.folded)
+            if c == .Equal { a.name.cmp(b.name) } else { c }
+        }
+    })
+    let out: Vec<TypedPathHit> = []
+    let limit = std.num.min(cands.len(), COMPLETION_LIMIT)
+    let highlight = if query.listing { "" } else { query.partial.clone() }
+    for i in 0..limit {
+        let c = cands[i]
+        let path = join_path(query.parent.clone(), c.name.clone())
+        out.push(TypedPathHit {
+            path: path,
+            name: c.name.clone(),
+            detail: query.parent.clone(),
+            folder: c.folder,
+            highlight: highlight.clone(),
+        })
+    }
+    out
+}
+
+/// Probe a typed path and enumerate its parent when the drive is local. A folder enumeration
+/// that hits the bound and has a typed partial is repeated with that partial as the pattern
+/// prefix, so a late match in a huge folder is still found. The exact row is omitted for a
+/// local trailing-slash listing; UNC paths and network drives are never enumerated.
+pub fn resolve_typed_path(
+    parsed: TypedPath,
+    drive_type: |str| -> u32,
+    expand: |str| -> Option<str>,
+    check: |str| -> PathKind,
+    enumerate: |str, str| -> DirEnumeration,
+) -> TypedPathResults {
+    let trailing = parsed.trailing
+    let probed = probe_typed_mode(parsed.clone(), drive_type, expand, check, !trailing)
+    let exact: Option<TypedPathHit> = .None
+    let exact_key = ""
+    if probed.kind != .Missing && !(trailing && probed.enumerable) {
+        let (name, detail) = typed_name_detail(probed.path.clone())
+        let highlight = if trailing || is_drive_root(probed.path) { "" } else { name.clone() }
+        exact = .Some(TypedPathHit { path: probed.path.clone(), name: name, detail: detail, folder: probed.kind == .Folder, highlight: highlight })
+        exact_key = path_key(probed.path.clone())
+    }
+    let siblings: Vec<TypedPathHit> = []
+    if probed.enumerable && !parsed.network {
+        let expanded = TypedPath { path: probed.path.clone(), root: parsed.root.clone(), network: false, trailing: trailing }
+        if split_typed_path(expanded) is .Some(query) {
+            let entries = enumerate(query.parent.clone(), "")
+            if entries.bound_hit && !query.listing && !query.partial.is_empty() {
+                entries = enumerate(query.parent.clone(), query.partial.clone())
+            }
+            siblings = complete_entries(query, entries.entries, exact_key)
+        }
+    }
+    TypedPathResults { exact: exact, siblings: siblings }
+}
+
+/// Return the cached typed path results for `query`, resolving only when the query changed.
+pub fn TypedPathCache.get(mut cache: TypedPathCache, query: str, resolve: |str| -> TypedPathResults) -> TypedPathResults {
+    if cache.query != query {
+        cache.query = query.clone()
+        cache.results = resolve(query)
+    }
+    cache.results.clone()
+}
+
+pub fn is_drive_root(path: str) -> bool {
+    let b: [u8] = path
+    b.len() == 3 && is_ascii_letter(b[0]) && b[1] == 58 && b[2] == 92
+}
+
+/// The arguments `explorer.exe` gets to show `path` in its folder. A drive root has no parent
+/// to select in, so open the root itself instead of `/select`.
+pub fn reveal_arguments(path: str) -> str {
+    if is_drive_root(path) { return path.clone() }
+    "/select,\"$path\""
+}
+
+/// The row name and detail (parent folder) for a typed absolute path.
+pub fn typed_name_detail(path: str) -> (str, str) {
+    if is_drive_root(path) { return (path.clone(), "") }
+    let b: [u8] = path
+    let n = b.len()
+    let at: u64 = n
+    while at > 0 {
+        at -= 1
+        if b[at] == 92 {
+            let name = if at + 1 < n { path[at + 1..n].clone() } else { path.clone() }
+            let detail = if at == 2 && n >= 3 && is_ascii_letter(b[0]) && b[1] == 58 {
+                path[0..3].clone()
+            } else if at == 1 && n >= 2 && b[0] == 92 && b[1] == 92 {
+                "\\\\"
+            } else if at == 0 {
+                ""
+            } else {
+                path[0..at].clone()
+            }
+            return (name, detail)
+        }
+    }
+    (path.clone(), "")
+}

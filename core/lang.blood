@@ -1,0 +1,871 @@
+/// Active languages, phrase words and compact localized name tables shared by every card type.
+namespace aorta
+
+/// Sentence positions in a phrase row.
+pub const SLOT_TO: u8 = 0
+pub const SLOT_IN: u8 = 1
+pub const SLOT_AT: u8 = 2
+pub const SLOT_NOW: u8 = 3
+pub const SLOT_TIME: u8 = 4
+pub const SLOT_NOON: u8 = 5
+pub const SLOT_MIDNIGHT: u8 = 6
+pub const SLOT_LOCAL: u8 = 7
+pub const SLOT_OF: u8 = 8
+pub const SLOT_OFF: u8 = 9
+pub const SLOT_HALF: u8 = 10
+pub const SLOT_QUARTER: u8 = 11
+pub const SLOT_PLUS: u8 = 12
+pub const SLOT_MINUS: u8 = 13
+pub const SLOT_TIMES: u8 = 14
+pub const SLOT_DIVIDED: u8 = 15
+pub const SLOT_SQUARED: u8 = 16
+pub const SLOT_CUBED: u8 = 17
+pub const SLOT_SQRT: u8 = 18
+pub const SLOT_WHAT_IS: u8 = 19
+pub const SLOT_HOW_MUCH_IS: u8 = 20
+pub const SLOT_CALCULATE: u8 = 21
+pub const SLOT_IS_WHAT_PCT: u8 = 22
+pub const SLOT_AS_PCT: u8 = 23
+pub const SLOT_COUNT: u64 = 24
+
+/// One row per language, `|` separated cells, `;` separated forms. Empty means "not sure, leave out".
+const PHRASE_TABLE: str = r#"en|to|in|at|now|time|noon|midnight|local;local time|of|off|half|quarter;one quarter|plus|minus|times|divided by|squared|cubed|sqrt|what is;what's;whats|how much is|calculate|is what % of|as % of
+pl|na;do|w;we|w;we|teraz|czas;godzina;która godzina|południe|północ|czas lokalny;lokalny|z;ze||połowa|ćwierć|plus;dodać|minus|razy|podzielić przez;podzielone przez|do kwadratu|do sześcianu|pierwiastek z;pierwiastek||ile to;ile jest|policz;oblicz|to ile % z|jako % z
+de|in;nach|in|in;um|jetzt|zeit;uhrzeit|mittag|mitternacht|ortszeit;lokale zeit|von||halb;hälfte|viertel|plus|minus|mal|geteilt durch|quadriert;zum quadrat||wurzel aus;wurzel|was ist|wie viel ist;wieviel ist|berechne;rechne;ausrechnen|ist wie viel % von|als % von
+fr|en;vers|en;dans|à|maintenant|heure|midi|minuit|heure locale;local|de;des||moitié;demi|quart|plus|moins|fois;multiplié par|divisé par|au carré;carré|au cube;cube|racine carrée de;racine carrée;racine de||combien fait;combien font;combien est|calcule;calculer|est combien % de|comme % de
+es|a;en|en|a;en|ahora|hora|mediodía|medianoche|hora local;local|de||mitad;medio|cuarto|más|menos|por;veces|dividido por;dividido entre|al cuadrado|al cubo|raíz cuadrada de;raíz cuadrada;raíz de|qué es;que es|cuánto es;cuanto es;cuánto son|calcula;calcular|es qué % de;es que % de|como % de
+it|in;a|in|a;in|adesso;ora|ora|mezzogiorno|mezzanotte|ora locale;locale|di||metà;mezzo|quarto|più|meno|per;volte|diviso per;diviso da|al quadrato|al cubo|radice quadrata di;radice quadrata;radice di|che cos'è;che cosa è|quanto fa;quanto è|calcola;calcolare|è quanto % di|come % di
+pt|em;para|em|em|agora|hora|meio-dia|meia-noite|hora local;local|de||metade;meio|quarto|mais|menos|vezes;por|dividido por|ao quadrado|ao cubo|raiz quadrada de;raiz quadrada;raiz de|o que é;que é|quanto é|calcule;calcular|é quanto % de|como % de
+nl|naar;in|in|om;in|nu|tijd|middag|middernacht|lokale tijd;lokaal|van||helft;half|kwart|plus|min|keer;maal|gedeeld door|in het kwadraat;gekwadrateerd||vierkantswortel;wortel van|wat is|hoeveel is|bereken;reken|is hoeveel % van|als % van
+cs|na;do|v;ve|v;ve|teď|čas|poledne|půlnoc|místní čas;místní|z;ze||polovina;půl|čtvrtina|plus|mínus|krát|děleno;vyděleno|na druhou|na třetí|druhá odmocnina;odmocnina|co je|kolik je;kolik to je|spočítej;vypočítej|je kolik % z|jako % z
+sk|na;do|v;vo|v;vo|teraz|čas|poludnie|polnoc|miestny čas;miestny|z;zo||polovica;pol|štvrtina|plus|mínus|krát|deleno|na druhú|na tretiu|druhá odmocnina;odmocnina|čo je|koľko je;koľko to je|vypočítaj;spočítaj|je koľko % z|ako % z
+uk|в;у;на|в;у|в;у|зараз|час|полудень|північ|місцевий час;місцевий|від;з||половина;пів|чверть|плюс|мінус|разів;помножити на|поділити на;ділити на|у квадраті|у кубі|квадратний корінь;корінь з|що таке|скільки буде;скільки це|порахуй;обчисли|це скільки % від|як % від
+ru|в;на|в|в|сейчас|время|полдень|полночь|местное время;местное|от;из||половина;пол|четверть|плюс|минус|раз;умножить на|разделить на;делить на|в квадрате|в кубе|квадратный корень;корень из|что такое|сколько будет;сколько это|посчитай;вычисли|это сколько % от|как % от
+sv|till;i|i|i;kl|nu|tid|middag|midnatt|lokal tid;lokal|av||hälften;halv|fjärdedel|plus|minus|gånger;ggr|delat med;dividerat med|i kvadrat;kvadrat|i kubik;kubik|kvadratroten ur;roten ur|vad är|hur mycket är|beräkna;räkna|är hur många % av|som % av
+da|til;i|i|i;kl|nu|tid|middag|midnat|lokal tid;lokal|af||halvdel;halv|fjerdedel|plus|minus|gange|delt med;divideret med|i anden;kvadreret|i tredje|kvadratroden af;roden af|hvad er|hvor meget er|beregn;regn|er hvor mange % af|som % af
+nb|til;i|i|i;kl|nå|tid|middag|midnatt|lokal tid;lokal|av||halvdel;halv|fjerdedel|pluss|minus|ganger|delt på;dividert med|i andre;kvadrert||kvadratroten av;roten av|hva er|hvor mye er|beregn;regn|er hvor mange % av|som % av
+fi||||nyt|aika|keskipäivä|keskiyö|paikallinen aika;paikallinen|||puoli|neljännes|plus|miinus|kertaa|jaettuna|toiseen||neliöjuuri|mikä on|paljonko on;kuinka paljon on|laske||
+hu||||most|idő|dél|éjfél|helyi idő;helyi|||fél|negyed|plusz|mínusz|szor|osztva|négyzet|köb|négyzetgyök|mi az|mennyi|számold;számolj||
+ro|în;la|în|la;în|acum|timp;ora|amiază|miezul nopții|ora locală;local|din||jumătate;jumate|sfert|plus|minus|ori;înmulțit cu|împărțit la;împărțit cu|la pătrat|la cub|rădăcina pătrată;rădăcină din|ce este|cât este;cât face|calculează|este cât % din|ca % din
+tr||||şimdi|saat|öğlen;öğle|gece yarısı|yerel saat;yerel|||yarım;yarısı|çeyrek|artı|eksi|çarpı;kere|bölü|kare|küp|karekök|nedir|ne kadar|hesapla||
+el|σε|σε|σε|τώρα|ώρα|μεσημέρι|μεσάνυχτα|τοπική ώρα;τοπική|από||μισό;μισή|τέταρτο|συν|μείον|επί;φορές|διαιρούμενο με;διά|στο τετράγωνο|στον κύβο|τετραγωνική ρίζα;ρίζα|τι είναι|πόσο κάνει;πόσο είναι|υπολόγισε|είναι πόσο % από|ως % από
+ja|に;へ|で;に|に;で|今;いま|時間;時刻|正午|真夜中;深夜|現地時間;ローカル|の||半分|四分の一|たす;足す;プラス|ひく;引く;マイナス|かける;掛ける;掛け|わる;割る|二乗;2乗;の2乗;の二乗|三乗;3乗;の3乗;の三乗|平方根;ルート;の平方根|||計算;計算して||
+ko|로;에|에서;에|에|지금|시간|정오|자정|현지 시간;로컬|의||반|4분의 1;사분의 일|더하기;플러스|빼기;마이너스|곱하기|나누기|제곱;의 제곱|세제곱;의 세제곱|제곱근;루트;의 제곱근||얼마|계산||
+zh|到;换成;換成|在|在|现在;現在|时间;時間|中午|午夜|本地时间;当地时间;本地時間;當地時間|的||一半;半|四分之一|加|减;減|乘以;乘|除以|平方;的平方|立方;的立方|平方根;根号;根號;的平方根||多少|计算;計算||"#
+
+pub struct PhraseRow {
+    lang: str
+    cells: Vec<Vec<str>>
+}
+
+/// Sorted, compact `folded name -> target` table. All names live in one blob.
+pub struct NameTable {
+    blob: str = ""
+    offsets: Vec<u32> = []
+    values: Vec<u32> = []
+    targets: Vec<str> = []
+    max_words: u32 = 0
+}
+
+/// Active languages, parsed phrase rows and localized name tables. English is always active.
+pub struct Lexicon {
+    locales: Vec<str> = []
+    icu_locales: Vec<str> = []
+    phrases: Vec<PhraseRow> = []
+    wrapper_firsts: str = ""
+    /// Bitmask of possible ASCII first letters per slot, bit 62 for other ASCII, bit 63 for non-ASCII.
+    slot_firsts: Vec<u64> = []
+    /// Bitmask of possible ASCII last letters per slot, bit 63 for non-ASCII.
+    slot_lasts: Vec<u64> = []
+    zone_cities: NameTable = NameTable {}
+    zone_names: NameTable = NameTable {}
+    currencies: NameTable = NameTable {}
+    units: NameTable = NameTable {}
+}
+
+/// The base language of a locale tag, e.g. `pl-PL` -> `pl`.
+pub fn base_language(tag: str) -> str {
+    let t = tag.trim()
+    let out: str = ""
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b == '-' || b == '_' { break }
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else if b >= 32 && b < 127 { out.push_byte(b) }
+    }
+    out
+}
+
+/// An ICU locale id from a Windows/BCP 47 tag, e.g. `zh-TW` -> `zh_TW`.
+pub fn icu_locale_id(tag: str) -> str {
+    let t = tag.trim()
+    let out: str = ""
+    for c in t.chars() {
+        let n: u32 = c
+        if n == 45 { out.push("_") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+fn parse_row(line: str) -> Option<PhraseRow> {
+    let parts = line.split("|")
+    if parts.len() != 25 { return .None }
+    let cells: Vec<Vec<str>> = []
+    for i in 1..25u64 {
+        let forms: Vec<str> = []
+        for raw in parts[i].split(";") {
+            let t = raw.trim()
+            if t.is_empty() { continue }
+            let folded = fold(t)
+            if folded.is_empty() { continue }
+            let dup = false
+            for old in forms {
+                if old == folded { dup = true; break }
+            }
+            if !dup { forms.push(move folded) }
+        }
+        cells.push(move forms)
+    }
+    .Some(PhraseRow { lang: parts[0].trim().clone(), cells: move cells })
+}
+
+fn push_unique_byte(mut out: str, b: u8) {
+    if b == 0 || b >= 128 { return }
+    for i in 0..out.len() {
+        if out.byte(i) == b { return }
+    }
+    out.push_byte(b)
+}
+
+/// Build a lexicon for the active locale tags, parsing only the rows we need.
+pub fn lexicon_for(tags: Vec<str>) -> Lexicon {
+    let locales: Vec<str> = []
+    let icu_locales: Vec<str> = []
+    for tag in tags {
+        let base = base_language(tag)
+        if base.is_empty() { continue }
+        let seen = false
+        for old in locales {
+            if old == base { seen = true; break }
+        }
+        if !seen { locales.push(move base) }
+        let icu = icu_locale_id(tag)
+        if !icu.is_empty() {
+            let seen_icu = false
+            for old in icu_locales {
+                if old == icu { seen_icu = true; break }
+            }
+            if !seen_icu { icu_locales.push(move icu) }
+        }
+    }
+    let has_en = false
+    for l in locales {
+        if l == "en" { has_en = true; break }
+    }
+    if !has_en {
+        locales.push("en")
+        icu_locales.push("en")
+    }
+    let phrases: Vec<PhraseRow> = []
+    for line in PHRASE_TABLE.split("\n") {
+        if line.is_empty() { continue }
+        let row_lang = base_language(line.split("|")[0])
+        if row_lang.is_empty() || row_lang == "en" { continue }
+        let wanted = false
+        for l in locales {
+            if l == row_lang { wanted = true; break }
+        }
+        if !wanted { continue }
+        if parse_row(line) is .Some(r) { phrases.push(move r) }
+    }
+    let wrapper_firsts: str = ""
+    let masks: [u64; 24] = [0u64; 24]
+    let lasts: [u64; 24] = [0u64; 24]
+    for i in 0..24u64 {
+        masks[i] = english_slot_mask(i.to_u8())
+        lasts[i] = english_slot_last_mask(i.to_u8())
+    }
+    for row in phrases {
+        for slot in [SLOT_WHAT_IS, SLOT_HOW_MUCH_IS, SLOT_CALCULATE] {
+            for form in row.cells[slot.to_u64()] {
+                if !form.is_empty() { push_unique_byte(mut wrapper_firsts, form.byte(0)) }
+            }
+        }
+        for slot in 0..24u64 {
+            if slot >= row.cells.len() { continue }
+            for form in row.cells[slot] {
+                if form.is_empty() { continue }
+                let fb = form.byte(0)
+                if fb < 128 {
+                    if fb >= 'a' && fb <= 'z' { masks[slot] = masks[slot] | bit_of(fb) }
+                    else { masks[slot] = masks[slot] | (1u64 << 62) }
+                } else {
+                    masks[slot] = masks[slot] | (1u64 << 63)
+                }
+                lasts[slot] = lasts[slot] | last_char_mask(form)
+            }
+        }
+    }
+    let slot_firsts: Vec<u64> = []
+    let slot_lasts: Vec<u64> = []
+    for i in 0..24u64 {
+        slot_firsts.push(masks[i])
+        slot_lasts.push(lasts[i])
+    }
+    Lexicon { locales: move locales, icu_locales: move icu_locales, phrases: move phrases, wrapper_firsts: move wrapper_firsts, slot_firsts: move slot_firsts, slot_lasts: move slot_lasts }
+}
+
+/// English words are built in and always active, so this has no phrase rows of its own.
+pub fn lexicon_english() -> Lexicon { Lexicon {} }
+
+fn bit_of(c: u8) -> u64 { 1u64 << (c - 'a').to_u64() }
+
+fn english_slot_mask(slot: u8) -> u64 {
+    match slot {
+        SLOT_TO => bit_of('t'),
+        SLOT_IN => bit_of('i'),
+        SLOT_AT => bit_of('a'),
+        SLOT_NOW => bit_of('n'),
+        SLOT_TIME => bit_of('t'),
+        SLOT_NOON => bit_of('n'),
+        SLOT_MIDNIGHT => bit_of('m'),
+        SLOT_LOCAL => bit_of('l'),
+        SLOT_OF => bit_of('o'),
+        SLOT_OFF => bit_of('o'),
+        SLOT_HALF => bit_of('h'),
+        SLOT_QUARTER => bit_of('q') | bit_of('o'),
+        SLOT_PLUS => bit_of('p'),
+        SLOT_MINUS => bit_of('m'),
+        SLOT_TIMES => bit_of('t'),
+        SLOT_DIVIDED => bit_of('d'),
+        SLOT_SQUARED => bit_of('s'),
+        SLOT_CUBED => bit_of('c'),
+        SLOT_SQRT => bit_of('s'),
+        SLOT_WHAT_IS => bit_of('w'),
+        SLOT_HOW_MUCH_IS => bit_of('h'),
+        SLOT_CALCULATE => bit_of('c'),
+        SLOT_IS_WHAT_PCT => bit_of('i'),
+        SLOT_AS_PCT => bit_of('a'),
+        _ => 0u64,
+    }
+}
+
+fn english_slot_last_mask(slot: u8) -> u64 {
+    match slot {
+        SLOT_TO => bit_of('o'),
+        SLOT_IN => bit_of('n'),
+        SLOT_AT => bit_of('t'),
+        SLOT_NOW => bit_of('w'),
+        SLOT_TIME => bit_of('e'),
+        SLOT_NOON => bit_of('n'),
+        SLOT_MIDNIGHT => bit_of('t'),
+        SLOT_LOCAL => bit_of('l') | bit_of('e'),
+        SLOT_OF => bit_of('f'),
+        SLOT_OFF => bit_of('f'),
+        SLOT_HALF => bit_of('f'),
+        SLOT_QUARTER => bit_of('r'),
+        SLOT_PLUS => bit_of('s'),
+        SLOT_MINUS => bit_of('s'),
+        SLOT_TIMES => bit_of('s'),
+        SLOT_DIVIDED => bit_of('y'),
+        SLOT_SQUARED => bit_of('d'),
+        SLOT_CUBED => bit_of('d'),
+        SLOT_SQRT => bit_of('t'),
+        SLOT_WHAT_IS => bit_of('s'),
+        SLOT_HOW_MUCH_IS => bit_of('s'),
+        SLOT_CALCULATE => bit_of('e'),
+        SLOT_IS_WHAT_PCT => bit_of('f'),
+        SLOT_AS_PCT => bit_of('f'),
+        _ => 0u64,
+    }
+}
+
+/// Bit for the folded final scalar of `s`, or bit 63 when it is not ASCII.
+fn last_char_mask(s: str) -> u64 {
+    if s.is_empty() { return 0u64 }
+    let last = s.byte(s.len() - 1)
+    if last < 128 {
+        let c = if last >= 'A' && last <= 'Z' { last + 32 } else { last }
+        if c >= 'a' && c <= 'z' { return bit_of(c) }
+        return 0u64
+    }
+    let start = std.text.char_start_before(s, s.len())
+    let d = std.text.decode_char(s, start)
+    let folded = fold_cp(d.c)
+    if folded < 128 {
+        let b = folded.to_u8()
+        if b >= 'a' && b <= 'z' { return bit_of(b) }
+        return 0u64
+    }
+    1u64 << 63
+}
+
+/// Cheap first-byte rejection before running the phrase matchers.
+pub fn slot_may_start(s: str, at: u64, lex: Lexicon, slot: u8) -> bool {
+    if at >= s.len() { return false }
+    let mask = if lex.slot_firsts.is_empty() {
+        english_slot_mask(slot)
+    } else if slot.to_u64() < lex.slot_firsts.len() {
+        lex.slot_firsts[slot.to_u64()]
+    } else { 0u64 }
+    let b = s.byte(at)
+    if b >= 128 {
+        if (mask & (1u64 << 63)) != 0 { return true }
+        let d = std.text.decode_char(s, at)
+        let folded = fold_cp(d.c)
+        if folded >= 128 { return false }
+        let fc = folded.to_u8()
+        if fc < 'a' || fc > 'z' { return false }
+        return (mask & bit_of(fc)) != 0
+    }
+    let c = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+    if c >= 'a' && c <= 'z' { return (mask & bit_of(c)) != 0 }
+    if b == 32 || b == 9 { return false }
+    (mask & (1u64 << 62)) != 0
+}
+
+fn match_english_slot(s: str, at: u64, slot: u8) -> Option<u64> {
+    match slot {
+        SLOT_TO => match_form_at(s, at, "to"),
+        SLOT_IN => match_form_at(s, at, "in"),
+        SLOT_AT => match_form_at(s, at, "at"),
+        SLOT_NOW => match_form_at(s, at, "now"),
+        SLOT_TIME => match_form_at(s, at, "time"),
+        SLOT_NOON => match_form_at(s, at, "noon"),
+        SLOT_MIDNIGHT => match_form_at(s, at, "midnight"),
+        SLOT_LOCAL => if match_form_at(s, at, "local time") is .Some(e) { .Some(e) } else { match_form_at(s, at, "local") },
+        SLOT_OF => match_form_at(s, at, "of"),
+        SLOT_OFF => match_form_at(s, at, "off"),
+        SLOT_HALF => match_form_at(s, at, "half"),
+        SLOT_QUARTER => if match_form_at(s, at, "quarter") is .Some(e) { .Some(e) } else { match_form_at(s, at, "one quarter") },
+        SLOT_PLUS => match_form_at(s, at, "plus"),
+        SLOT_MINUS => match_form_at(s, at, "minus"),
+        SLOT_TIMES => match_form_at(s, at, "times"),
+        SLOT_DIVIDED => match_form_at(s, at, "divided by"),
+        SLOT_SQUARED => match_form_at(s, at, "squared"),
+        SLOT_CUBED => match_form_at(s, at, "cubed"),
+        SLOT_SQRT => match_form_at(s, at, "sqrt"),
+        SLOT_WHAT_IS => if match_form_at(s, at, "what is") is .Some(e) { .Some(e) } else if match_form_at(s, at, "what's") is .Some(e) { .Some(e) } else { match_form_at(s, at, "whats") },
+        SLOT_HOW_MUCH_IS => match_form_at(s, at, "how much is"),
+        SLOT_CALCULATE => match_form_at(s, at, "calculate"),
+        SLOT_IS_WHAT_PCT => match_form_at(s, at, "is what % of"),
+        SLOT_AS_PCT => match_form_at(s, at, "as % of"),
+        _ => .None,
+    }
+}
+
+fn english_slot_ending_at(text: str, at: u64, slot: u8) -> bool {
+    if match_english_slot(text, at, slot) is .Some(e) && e == text.len() { return true }
+    false
+}
+
+fn row_slot_ending_at(text: str, at: u64, lex: Lexicon, slot: u8) -> bool {
+    for row in lex.phrases {
+        if slot.to_u64() >= row.cells.len() { continue }
+        for form in row.cells[slot.to_u64()] {
+            if match_form_at(text, at, form) is .Some(e) && e == text.len() { return true }
+        }
+    }
+    false
+}
+
+fn ascii_letter_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// True when the next char at `at` is not a letter that would continue the word.
+fn boundary_ok(s: str, at: u64) -> bool {
+    if at >= s.len() { return true }
+    let b = s.byte(at)
+    if b < 128 { return !ascii_letter_byte(b) }
+    if b >= 0xE3 { return true }
+    if b == 0xE2 { return true }
+    if b >= 0xF0 { return true }
+    false
+}
+
+fn char_is_letter_like(c: u32) -> bool {
+    if c < 128 { return ascii_letter_byte(c.to_u8()) }
+    c < 0x2E80
+}
+
+fn skip_spaces(s: str, at: u64) -> u64 {
+    let p = at
+    while p < s.len() {
+        let b = s.byte(p)
+        if b == 32 || b == 9 { p += 1 } else { break }
+    }
+    p
+}
+
+fn fold_char_at(s: str, at: u64) -> (u32, u64) {
+    let d = std.text.decode_char(s, at)
+    (fold_cp(d.c), at + d.len)
+}
+
+/// Match a folded phrase `form` at `at` in `s`, case- and accent-insensitively.
+/// Spaces between phrase words may be omitted before a CJK word, so `5の2乗` works.
+pub fn match_form_at(s: str, at: u64, form: str) -> Option<u64> {
+    let flen = form.len()
+    if flen == 0 { return .None }
+    let pos = at
+    let fi: u64 = 0
+    while fi < flen {
+        while fi < flen && form.byte(fi) == 32 { fi += 1 }
+        if fi >= flen { break }
+        let ws = fi
+        while fi < flen && form.byte(fi) != 32 { fi += 1 }
+        let token = form[ws..fi]
+        pos = skip_spaces(s, pos)
+        if token == "%" {
+            if pos >= s.len() || s.byte(pos) != '%' { return .None }
+            pos += 1
+            continue
+        }
+        let ti: u64 = 0
+        let cur = pos
+        while ti < token.len() {
+            if cur >= s.len() { return .None }
+            if !s.is_char_boundary(cur) { return .None }
+            let fb = token.byte(ti)
+            let sb = s.byte(cur)
+            if fb < 128 && sb < 128 {
+                let sl = if sb >= 'A' && sb <= 'Z' { sb + 32 } else { sb }
+                if sl != fb { return .None }
+                ti += 1
+                cur += 1
+                continue
+            }
+            let ft = std.text.decode_char(token, ti)
+            let fc: u32 = ft.c
+            let (sc, nxt) = fold_char_at(s, cur)
+            if sc != fc { return .None }
+            ti += ft.len
+            cur = nxt
+        }
+        if !boundary_ok(s, cur) { return .None }
+        pos = cur
+    }
+    if pos == at { return .None }
+    .Some(pos)
+}
+
+/// Match any form of `slot` in any active language, English first.
+pub fn match_slot(s: str, at: u64, lex: Lexicon, slot: u8) -> Option<u64> {
+    if !slot_may_start(s, at, lex, slot) { return .None }
+    if match_english_slot(s, at, slot) is .Some(e) { return .Some(e) }
+    for row in lex.phrases {
+        if slot.to_u64() >= row.cells.len() { continue }
+        for form in row.cells[slot.to_u64()] {
+            if match_form_at(s, at, form) is .Some(e) { return .Some(e) }
+        }
+    }
+    .None
+}
+
+/// Like `match_slot`, requiring a non-letter before the match.
+pub fn match_slot_bounded(s: str, at: u64, lex: Lexicon, slot: u8) -> Option<u64> {
+    if at > s.len() || !s.is_char_boundary(at) { return .None }
+    if at > 0 {
+        let prev = std.text.char_start_before(s, at)
+        let d = std.text.decode_char(s, prev)
+        let c: u32 = d.c
+        if char_is_letter_like(c) { return .None }
+    }
+    match_slot(s, at, lex, slot)
+}
+
+/// True when the whole trimmed string is one form of `slot`.
+pub fn slot_exact(s: str, lex: Lexicon, slot: u8) -> bool {
+    let text = s.trim()
+    if text.is_empty() { return false }
+    if !slot_may_start(text, 0, lex, slot) { return false }
+    if english_slot_ending_at(text, 0, slot) { return true }
+    for row in lex.phrases {
+        if slot.to_u64() >= row.cells.len() { continue }
+        for form in row.cells[slot.to_u64()] {
+            if match_form_at(text, 0, form) is .Some(e) {
+                if text[e..].trim().is_empty() { return true }
+            }
+        }
+    }
+    false
+}
+
+/// True when `s` starts with a form of `slot`.
+pub fn slot_starts(s: str, lex: Lexicon, slot: u8) -> bool {
+    match_slot(s, 0, lex, slot).is_some()
+}
+
+/// True when `s` is exactly one Unicode scalar.
+pub fn single_char(s: str) -> bool {
+    if s.is_empty() { return false }
+    let d = std.text.decode_char(s, 0)
+    d.len == s.len()
+}
+
+/// Most space-separated words any form of `slot` has; English's longest form has four.
+fn slot_max_form_words(lex: Lexicon, slot: u8) -> u64 {
+    let m: u64 = 4
+    for row in lex.phrases {
+        if slot.to_u64() < row.cells.len() {
+            for form in row.cells[slot.to_u64()] {
+                let w: u64 = 1
+                for i in 0..form.len() {
+                    if form.byte(i) == 32 { w += 1 }
+                }
+                if w > m { m = w }
+            }
+        }
+    }
+    m
+}
+
+/// Split `q` into `<prefix> <trailing form of slot>`; returns the trimmed prefix.
+pub fn slot_trailing_prefix(q: str, lex: Lexicon, slot: u8) -> Option<str> {
+    let text = q.trim()
+    if text.is_empty() { return .None }
+    let mask = if lex.slot_lasts.is_empty() {
+        english_slot_last_mask(slot)
+    } else if slot.to_u64() < lex.slot_lasts.len() {
+        lex.slot_lasts[slot.to_u64()]
+    } else { 0u64 }
+    if (mask & last_char_mask(text)) == 0u64 { return .None }
+    let max_words = slot_max_form_words(lex, slot)
+    let pos = text.len()
+    let seen: u64 = 0
+    while seen < max_words {
+        let e = pos
+        if e == 0 { break }
+        let st = e
+        while st > 0 && text.byte(st - 1) != 32 && text.byte(st - 1) != 9 { st -= 1 }
+        if st == e { break }
+        seen += 1
+        if st > 0 {
+            if english_slot_ending_at(text, st, slot) || row_slot_ending_at(text, st, lex, slot) {
+                let prefix = text[0..st].trim()
+                if !prefix.is_empty() { return .Some(prefix) }
+            }
+            // Skip the separator run before this word.
+            let back = st
+            while back > 0 && (text.byte(back - 1) == 32 || text.byte(back - 1) == 9) { back -= 1 }
+            pos = back
+        } else {
+            pos = 0
+        }
+    }
+    .None
+}
+
+pub fn is_local_word(s: str, lex: Lexicon) -> bool { slot_exact(s, lex, SLOT_LOCAL) }
+
+/// 0 = not a connector, 1 = to, 2 = locative (in/at).
+pub fn connector_kind(tok: str, lex: Lexicon) -> u8 {
+    if slot_exact(tok, lex, SLOT_TO) { return 1 }
+    if slot_exact(tok, lex, SLOT_IN) || slot_exact(tok, lex, SLOT_AT) { return 2 }
+    0
+}
+
+/// Whether `tok` is a one-letter prefix of an active connector, for incomplete input.
+pub fn connector_prefix(tok: str, lex: Lexicon) -> bool {
+    if tok.len() != 1 { return false }
+    let t = fold(tok)
+    if t.len() != 1 { return false }
+    let c = t.byte(0)
+    if c < 'a' || c > 'z' { return false }
+    if c == 't' || c == 'i' || c == 'a' { return true }
+    for row in lex.phrases {
+        for slot in [SLOT_TO, SLOT_IN, SLOT_AT] {
+            for form in row.cells[slot.to_u64()] {
+                if !form.is_empty() && form.byte(0) == c { return true }
+            }
+        }
+    }
+    false
+}
+
+fn protected_connector(key: str, lex: Lexicon) -> bool {
+    if key == "to" || key == "in" || key == "at" { return true }
+    for row in lex.phrases {
+        for slot in [SLOT_TO, SLOT_IN, SLOT_AT] {
+            for form in row.cells[slot.to_u64()] {
+                if form == key { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Static English names that localized tables must never shadow, gathered once.
+struct NameFilters {
+    zones: Set<str>,
+    units: Set<str>,
+    currencies: Set<str>,
+    iso: Set<str>,
+    coins: Set<str>,
+    connectors: Set<str>,
+}
+
+fn name_filter_currency_key(seg: str) -> str {
+    let b: [u8] = seg
+    let ascii = true
+    for c in b {
+        if c >= 128 { ascii = false; break }
+    }
+    if !ascii { return norm_words(seg) }
+    let out = std.text.with_capacity(b.len())
+    for i in 0..b.len() {
+        let c = b[i]
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    out
+}
+
+fn build_name_filters(lex: Lexicon) -> NameFilters {
+    let zones: Set<str> = Set.new()
+    for line in FIXED_ZONES.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("|")
+        if parts.len() != 4 { continue }
+        for alias in parts[0].split(";") { zones.insert(alias.clone()) }
+    }
+    for line in DYN_ZONES.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("|")
+        if parts.len() != 7 { continue }
+        for alias in parts[0].split(";") { zones.insert(alias.clone()) }
+    }
+    let units: Set<str> = Set.new()
+    let ub: [u8] = UNIT_ALIASES
+    let un = ub.len()
+    let ui: u64 = 0
+    while ui < un {
+        let end = ui
+        while end < un && ub[end] != 10 { end += 1 }
+        if end >= un { break }
+        if end > ui + 1 { units.insert(UNIT_ALIASES[ui..end - 1].clone()) }
+        ui = end + 1
+    }
+    let currencies: Set<str> = Set.new()
+    currencies.insert("pound")
+    currencies.insert("pounds")
+    for line in CURRENCY_DATA.split("\n") {
+        if line.is_empty() { continue }
+        let eq = line.find("=") ?? { continue }
+        let rest = line[eq + 1..line.len()].clone()
+        for seg in rest.split("|") {
+            let key = name_filter_currency_key(seg.clone())
+            if !key.is_empty() { currencies.insert(move key) }
+        }
+    }
+    let iso: Set<str> = Set.new()
+    for w in ISO_CODES.split(" ") {
+        if !w.is_empty() { iso.insert(lower_str(w)) }
+    }
+    let coins: Set<str> = Set.new()
+    for w in COIN_CODES.split(" ") {
+        if !w.is_empty() { coins.insert(lower_str(w)) }
+    }
+    let connectors: Set<str> = Set.new()
+    connectors.insert("to")
+    connectors.insert("in")
+    connectors.insert("at")
+    for row in lex.phrases {
+        for slot in [SLOT_TO, SLOT_IN, SLOT_AT] {
+            if slot.to_u64() < row.cells.len() {
+                for form in row.cells[slot.to_u64()] {
+                    if !form.is_empty() { connectors.insert(form.clone()) }
+                }
+            }
+        }
+    }
+    NameFilters { zones: move zones, units: move units, currencies: move currencies, iso: move iso, coins: move coins, connectors: move connectors }
+}
+
+/// Pack filtered localized names into a sorted lookup table. English names always win.
+/// `kind`: 0 = zone city/name, 1 = currency, 2 = unit.
+pub fn make_name_table(lex: Lexicon, kind: u8, raw: Vec<(str, str)>) -> NameTable {
+    // Normalize once, then group equal keys so the static-name exclusion checks run
+    // once per unique key instead of once per raw ICU form.
+    let normed: Vec<(str, str)> = Vec.with_capacity(raw.len())
+    for pair in raw {
+        let key = norm_words(pair.0)
+        if key.is_empty() || pair.1.is_empty() { continue }
+        normed.push((move key, pair.1.clone()))
+    }
+    normed.sort_by { a, b => a.0.cmp(b.0) }
+    let filters = build_name_filters(lex)
+    let blob: str = ""
+    let offsets: Vec<u32> = []
+    let values: Vec<u32> = []
+    let targets: Vec<str> = []
+    let tmap: Map<str, u32> = Map.new()
+    let max_words: u32 = 0
+    offsets.push(0u32)
+    let i: u64 = 0
+    while i < normed.len() {
+        let j = i + 1
+        while j < normed.len() && normed[j].0 == normed[i].0 { j += 1 }
+        let key = normed[i].0
+        let skip = filters.iso.contains(key) || filters.coins.contains(key)
+            || filters.units.contains(key) || filters.zones.contains(key)
+            || filters.currencies.contains(key) || filters.connectors.contains(key)
+            || (kind == 0 && (key == "local" || key == "utc" || key == "gmt" || key == "z"))
+        if !skip {
+            let ambiguous = false
+            let target = normed[i].1
+            let k = i + 1
+            while k < j {
+                if normed[k].1 != target { ambiguous = true }
+                k += 1
+            }
+            if !ambiguous {
+                let words: u32 = 1
+                for p in 0..key.len() {
+                    if key.byte(p) == 32 { words += 1 }
+                }
+                if words > max_words { max_words = words }
+                blob.push(key)
+                offsets.push(blob.len().to_u32())
+                let idx = if tmap.lookup(target) is .Some(v) {
+                    v
+                } else {
+                    let n = targets.len().to_u32()
+                    targets.push(target.clone())
+                    tmap.insert(target.clone(), n)
+                    n
+                }
+                values.push(idx)
+            }
+        }
+        i = j
+    }
+    NameTable { blob: move blob, offsets: move offsets, values: move values, targets: move targets, max_words }
+}
+
+pub fn name_table_max_words(t: NameTable) -> u32 { t.max_words }
+
+pub fn name_table_len(t: NameTable) -> u64 {
+    if t.offsets.len() == 0 { 0 } else { t.offsets.len() - 1 }
+}
+
+pub fn name_table_target(t: NameTable, idx: u64) -> str {
+    if idx < t.values.len() {
+        let v = t.values[idx].to_u64()
+        if v < t.targets.len() { return t.targets[v].clone() }
+    }
+    ""
+}
+
+fn key_slice(t: NameTable, i: u64) -> view str {
+    let a = t.offsets[i].to_u64()
+    let b = t.offsets[i + 1].to_u64()
+    t.blob[a..b]
+}
+
+fn cmp_slice_key(s: view str, key: str) -> i32 {
+    let n = s.len()
+    let m = key.len()
+    let lim = if n < m { n } else { m }
+    for i in 0..lim {
+        let a = s.byte(i)
+        let b = key.byte(i)
+        if a < b { return -1 }
+        if a > b { return 1 }
+    }
+    if n < m { -1 } else if n > m { 1 } else { 0 }
+}
+
+/// Look up a `norm_words` folded name in a table.
+pub fn lookup_name(t: NameTable, key: str) -> Option<str> {
+    let n = name_table_len(t)
+    if n == 0 || key.is_empty() { return .None }
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let cmp = cmp_slice_key(key_slice(t, mid), key)
+        if cmp < 0 {
+            lo = mid + 1
+        } else if cmp > 0 {
+            hi = mid
+        } else {
+            let v = t.values[mid].to_u64()
+            if v < t.targets.len() { return .Some(t.targets[v].clone()) }
+            return .None
+        }
+    }
+    .None
+}
+
+fn token_stem_ok(key: str, ks: u64, ke: u64, q: str, qs: u64, qe: u64) -> bool {
+    let klen = ke - ks
+    let qlen = qe - qs
+    if klen < 4 || qlen < klen { return false }
+    for i in 0..klen {
+        let b = key.byte(ks + i)
+        if b < 'a' || b > 'z' { return false }
+    }
+    for i in 0..qlen {
+        let b = q.byte(qs + i)
+        if b < 'a' || b > 'z' { return false }
+    }
+    let prefix: u64 = 0
+    while prefix < klen && key.byte(ks + prefix) == q.byte(qs + prefix) { prefix += 1 }
+    let need = if klen > 2 { klen - 2 } else { 0 }
+    let min_need = if need < 4 { 4 } else { need }
+    prefix >= min_need
+}
+
+fn word_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) != 32 { i += 1 }
+    i
+}
+
+fn stem_words_match(key: str, q: str) -> bool {
+    let ki: u64 = 0
+    let qi: u64 = 0
+    let different = false
+    while true {
+        while ki < key.len() && key.byte(ki) == 32 { ki += 1 }
+        while qi < q.len() && q.byte(qi) == 32 { qi += 1 }
+        if ki >= key.len() || qi >= q.len() {
+            return ki >= key.len() && qi >= q.len() && different
+        }
+        let ke = word_end(key, ki)
+        let qe = word_end(q, qi)
+        let klen = ke - ki
+        let qlen = qe - qi
+        if klen == qlen {
+            let same = true
+            for i in 0..klen {
+                if key.byte(ki + i) != q.byte(qi + i) { same = false; break }
+            }
+            if same { ki = ke; qi = qe; continue }
+        }
+        if !token_stem_ok(key, ki, ke, q, qi, qe) { return false }
+        different = true
+        ki = ke
+        qi = qe
+    }
+    false
+}
+
+/// Unique stem match against city names, used only after a locative connector.
+pub fn stem_zone_id(t: NameTable, query_norm: str) -> Option<str> {
+    let n = name_table_len(t)
+    if n == 0 || query_norm.is_empty() { return .None }
+    let found: Option<str> = .None
+    for i in 0..n {
+        let key = key_slice(t, i)
+        if stem_words_match(key, query_norm) {
+            let v = t.values[i].to_u64()
+            if v >= t.targets.len() { continue }
+            let target = t.targets[v].clone()
+            if found is .Some(old) {
+                if old != target { return .None }
+            } else {
+                found = .Some(target)
+            }
+        }
+    }
+    found
+}

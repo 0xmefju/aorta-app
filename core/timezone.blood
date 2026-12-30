@@ -1,0 +1,831 @@
+/// Time zone conversion: zone tables, parsing and pure card building.
+/// Windows supplies the real offsets; core takes an injected offset lookup.
+namespace aorta
+
+pub const FILETIME_UNIX_OFFSET: u64 = 11644473600
+
+/// Win32 SYSTEMTIME layout, used by the Windows time zone helpers.
+@repr(C)
+@derive(Copy)
+pub struct SystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+/// Win32 DYNAMIC_TIME_ZONE_INFORMATION layout.
+@repr(C)
+@derive(Copy)
+pub struct DynamicZoneInfo {
+    bias: i32,
+    standard_name: [u16; 32],
+    standard_date: SystemTime,
+    standard_bias: i32,
+    daylight_name: [u16; 32],
+    daylight_date: SystemTime,
+    daylight_bias: i32,
+    key_name: [u16; 128],
+    dynamic_daylight_time_disabled: bool,
+}
+
+/// Win32 TIME_ZONE_INFORMATION layout.
+@repr(C)
+@derive(Copy)
+pub struct ZoneInfo {
+    bias: i32,
+    standard_name: [u16; 32],
+    standard_date: SystemTime,
+    standard_bias: i32,
+    daylight_name: [u16; 32],
+    daylight_date: SystemTime,
+    daylight_bias: i32,
+}
+
+pub fn empty_system_time() -> SystemTime {
+    SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, milliseconds: 0 }
+}
+
+pub fn empty_dynamic_zone_info() -> DynamicZoneInfo {
+    DynamicZoneInfo {
+        bias: 0, standard_name: [0u16; 32], standard_date: empty_system_time(), standard_bias: 0,
+        daylight_name: [0u16; 32], daylight_date: empty_system_time(), daylight_bias: 0,
+        key_name: [0u16; 128], dynamic_daylight_time_disabled: false,
+    }
+}
+
+pub fn empty_zone_info() -> ZoneInfo {
+    ZoneInfo {
+        bias: 0, standard_name: [0u16; 32], standard_date: empty_system_time(), standard_bias: 0,
+        daylight_name: [0u16; 32], daylight_date: empty_system_time(), daylight_bias: 0,
+    }
+}
+
+/// Fixed abbreviations keep their literal offset all year. `tokens;aliases|SHORT|Name|minutes`.
+const FIXED_ZONES: str = "utc;coordinated universal time|UTC|Coordinated Universal Time|0\ngmt;greenwich mean time|GMT|Greenwich Mean Time|0\nz;zulu;zulu time|Z|Zulu Time|0\npst|PST|Pacific Standard Time|-480\npdt|PDT|Pacific Daylight Time|-420\nmst|MST|Mountain Standard Time|-420\nmdt|MDT|Mountain Daylight Time|-360\ncst|CST|Central Standard Time|-360\ncdt|CDT|Central Daylight Time|-300\nest|EST|Eastern Standard Time|-300\nedt|EDT|Eastern Daylight Time|-240\nakst|AKST|Alaska Standard Time|-540\nakdt|AKDT|Alaska Daylight Time|-480\nhst|HST|Hawaii Standard Time|-600\nast|AST|Atlantic Standard Time|-240\nadt|ADT|Atlantic Daylight Time|-180\nnst|NST|Newfoundland Standard Time|-210\nndt|NDT|Newfoundland Daylight Time|-150\nbrt|BRT|Brasilia Time|-180\nart|ART|Argentina Time|-180\nwet|WET|Western European Time|0\nwest|WEST|Western European Summer Time|60\ncet|CET|Central European Time|60\ncest|CEST|Central European Summer Time|120\neet|EET|Eastern European Time|120\neest|EEST|Eastern European Summer Time|180\nmsk|MSK|Moscow Standard Time|180\ntrt|TRT|Turkey Time|180\ngst|GST|Gulf Standard Time|240\nist|IST|India Standard Time|330\npkt|PKT|Pakistan Standard Time|300\nict|ICT|Indochina Time|420\nwib|WIB|Western Indonesian Time|420\nsgt|SGT|Singapore Time|480\nhkt|HKT|Hong Kong Time|480\nawst|AWST|Australian Western Standard Time|480\njst|JST|Japan Standard Time|540\nkst|KST|Korea Standard Time|540\nacst|ACST|Australian Central Standard Time|570\nacdt|ACDT|Australian Central Daylight Time|630\naest|AEST|Australian Eastern Standard Time|600\naedt|AEDT|Australian Eastern Daylight Time|660\nnzst|NZST|New Zealand Standard Time|720\nnzdt|NZDT|New Zealand Daylight Time|780\nbst|BST|British Summer Time|60"
+
+/// Daylight-aware zones: aliases|Windows zone id|standard offset|std short|dst short|std name|dst name.
+const DYN_ZONES: str = "et;eastern;eastern time;new york;boston;washington;miami;philadelphia;atlanta;detroit;toronto;montreal;new jersey;virginia;ohio;pennsylvania|Eastern Standard Time|-300|EST|EDT|Eastern Standard Time|Eastern Daylight Time\nct;central;central time;chicago;dallas;houston;new orleans;minneapolis;st louis;kansas city;nashville;memphis;milwaukee;texas;oklahoma;iowa;missouri|Central Standard Time|-360|CST|CDT|Central Standard Time|Central Daylight Time\nmt;mountain;mountain time;denver;salt lake city;albuquerque;el paso;colorado;utah;montana;wyoming;new mexico;calgary;edmonton|Mountain Standard Time|-420|MST|MDT|Mountain Standard Time|Mountain Daylight Time\npt;pacific;pacific time;los angeles;san francisco;seattle;san diego;portland;las vegas;vancouver;california;san jose;sacramento;washington state;oregon;british columbia|Pacific Standard Time|-480|PST|PDT|Pacific Standard Time|Pacific Daylight Time\nphoenix;arizona;tucson|US Mountain Standard Time|-420|MST|MST|Mountain Standard Time|Mountain Standard Time\nanchorage;alaska;fairbanks;juneau|Alaskan Standard Time|-540|AKST|AKDT|Alaskan Standard Time|Alaskan Daylight Time\nhonolulu;hawaii;maui|Hawaiian Standard Time|-600|HST|HST|Hawaiian Standard Time|Hawaiian Standard Time\natlantic;atlantic time;halifax;nova scotia;new brunswick;bermuda;prince edward island|Atlantic Standard Time|-240|AST|ADT|Atlantic Standard Time|Atlantic Daylight Time\nnewfoundland;st johns;saint johns|Newfoundland Standard Time|-210|NST|NDT|Newfoundland Standard Time|Newfoundland Daylight Time\nlondon;uk;united kingdom;england;scotland;edinburgh;manchester;birmingham;glasgow;cardiff;belfast;dublin;lisbon;portugal;ireland|GMT Standard Time|0|GMT|BST|Greenwich Mean Time|British Summer Time\nberlin;germany;amsterdam;netherlands;rome;italy;milan;munich;frankfurt;hamburg;cologne;vienna;austria;zurich;geneva;switzerland;stockholm;sweden;oslo;norway|W. Europe Standard Time|60|CET|CEST|Central European Standard Time|Central European Summer Time\nparis;madrid;brussels;copenhagen;barcelona;lyon;marseille;nice;toulouse;bordeaux;seville;malaga;valencia;bilbao;belgium;france;spain;denmark|Romance Standard Time|60|CET|CEST|Central European Standard Time|Central European Summer Time\nwarsaw;poland;krakow;gdansk;wroclaw;poznan;lodz;szczecin;lublin;katowice;bialystok;sarajevo;skopje;zagreb;croatia|Central European Standard Time|60|CET|CEST|Central European Standard Time|Central European Summer Time\nprague;budapest;bratislava;belgrade;ljubljana;czech;czechia;hungary;slovakia;serbia;slovenia|Central Europe Standard Time|60|CET|CEST|Central European Standard Time|Central European Summer Time\nhelsinki;kyiv;kiev;riga;sofia;tallinn;vilnius;finland;estonia;latvia;lithuania;bulgaria;ukraine|FLE Standard Time|120|EET|EEST|Eastern European Standard Time|Eastern European Summer Time\nathens;bucharest;greece;romania|GTB Standard Time|120|EET|EEST|Eastern European Standard Time|Eastern European Summer Time\nchisinau;moldova|E. Europe Standard Time|120|EET|EEST|Eastern European Standard Time|Eastern European Summer Time\nistanbul;ankara;izmir;turkey;antalya|Turkey Standard Time|180|TRT|TRT|Turkey Standard Time|Turkey Standard Time\nmoscow;saint petersburg|Russian Standard Time|180|MSK|MSK|Moscow Standard Time|Moscow Standard Time\njerusalem;tel aviv;israel|Israel Standard Time|120|Israel|Israel|Israel Standard Time|Israel Daylight Time\ncairo;alexandria;egypt|Egypt Standard Time|120|EET|EEST|Egypt Standard Time|Egypt Daylight Time\njohannesburg;cape town;durban;pretoria;south africa|South Africa Standard Time|120|SAST|SAST|South Africa Standard Time|South Africa Standard Time\nnairobi;mombasa;addis ababa;dar es salaam;kampala;kenya;tanzania;ethiopia;uganda|E. Africa Standard Time|180|EAT|EAT|East Africa Time|East Africa Time\nlagos;abuja;kinshasa;luanda;nigeria;angola;cameroon|W. Central Africa Standard Time|60|WAT|WAT|West Africa Time|West Africa Time\ntashkent;samarkand;uzbekistan|West Asia Standard Time|300|UZT|UZT|Uzbekistan Time|Uzbekistan Time\nkarachi;lahore;islamabad;pakistan|Pakistan Standard Time|300|PKT|PKT|Pakistan Standard Time|Pakistan Standard Time\nnew delhi;delhi;mumbai;bangalore;bengaluru;kolkata;chennai;madras;hyderabad;ahmedabad;pune;india|India Standard Time|330|IST|IST|India Standard Time|India Standard Time\nkathmandu;nepal|Nepal Standard Time|345|NPT|NPT|Nepal Time|Nepal Time\ndhaka;bangladesh|Bangladesh Standard Time|360|Dhaka|Dhaka|Bangladesh Standard Time|Bangladesh Standard Time\ncolombo;sri lanka|Sri Lanka Standard Time|330|SLST|SLST|Sri Lanka Standard Time|Sri Lanka Standard Time\nyangon;myanmar;burma|Myanmar Standard Time|390|MMT|MMT|Myanmar Time|Myanmar Time\nbangkok;hanoi;ho chi minh;vietnam;thailand|SE Asia Standard Time|420|ICT|ICT|Indochina Time|Indochina Time\njakarta|SE Asia Standard Time|420|WIB|WIB|Western Indonesian Time|Western Indonesian Time\nsingapore;kuala lumpur;malaysia|Singapore Standard Time|480|SGT|SGT|Singapore Time|Singapore Time\nbeijing;peking;shanghai;shenzhen;guangzhou;chengdu;chongqing;wuhan;xian;china|China Standard Time|480|China|China|China Standard Time|China Standard Time\nhong kong;hongkong|China Standard Time|480|HKT|HKT|Hong Kong Time|Hong Kong Time\ntaipei;taiwan|Taipei Standard Time|480|Taipei|Taipei|Taipei Standard Time|Taipei Standard Time\ntokyo;osaka;kyoto;sapporo;nagoya;japan|Tokyo Standard Time|540|JST|JST|Japan Standard Time|Japan Standard Time\nseoul;busan;incheon;south korea;korea|Korea Standard Time|540|KST|KST|Korea Standard Time|Korea Standard Time\nperth;western australia|W. Australia Standard Time|480|AWST|AWST|Australian Western Standard Time|Australian Western Standard Time\ndarwin;northern territory|AUS Central Standard Time|570|ACST|ACST|Australian Central Standard Time|Australian Central Standard Time\nadelaide;south australia|Cen. Australia Standard Time|570|ACST|ACDT|Australian Central Standard Time|Australian Central Daylight Time\nsydney;melbourne;canberra;wollongong;australian capital territory|AUS Eastern Standard Time|600|AEST|AEDT|Australian Eastern Standard Time|Australian Eastern Daylight Time\nbrisbane;gold coast;queensland|E. Australia Standard Time|600|AEST|AEST|Australian Eastern Standard Time|Australian Eastern Standard Time\nhobart;tasmania|Tasmania Standard Time|600|AEST|AEDT|Tasmania Standard Time|Tasmania Daylight Time\nauckland;wellington;christchurch;new zealand;nz|New Zealand Standard Time|720|NZST|NZDT|New Zealand Standard Time|New Zealand Daylight Time\nsuva;fiji|Fiji Standard Time|720|FJT|FJT|Fiji Time|Fiji Time\nnukualofa;tonga|Tonga Standard Time|780|TOT|TOT|Tonga Time|Tonga Time\napia;samoa|Samoa Standard Time|780|WST|WST|Samoa Time|Samoa Time\nreykjavik;iceland|Greenwich Standard Time|0|GMT|GMT|Greenwich Mean Time|Greenwich Mean Time\nargentina;buenos aires;cordoba;rosario|Argentina Standard Time|-180|ART|ART|Argentina Time|Argentina Time\nsao paulo;rio de janeiro;brasilia;fortaleza;recife|SA Eastern Standard Time|-180|BRT|BRT|Brasilia Time|Brasilia Time\nmontevideo;uruguay|Montevideo Standard Time|-180|UYT|UYT|Uruguay Time|Uruguay Time\nbogota;lima;quito;panama;colombia;peru;ecuador;jamaica|SA Pacific Standard Time|-300|PET|PET|SA Pacific Standard Time|SA Pacific Standard Time\nla paz;caracas;puerto rico;san juan;bolivia;venezuela;guyana|SA Western Standard Time|-240|AST|AST|SA Western Standard Time|SA Western Standard Time\nmexico city;guadalajara;monterrey;puebla|Central Standard Time (Mexico)|-360|CST|CST|Central Standard Time|Central Standard Time\ntijuana;mexicali|Pacific Standard Time (Mexico)|-480|PST|PDT|Pacific Standard Time|Pacific Daylight Time\ncasablanca;rabat;marrakech;morocco|Morocco Standard Time|0|Morocco|Morocco|Morocco Standard Time|Morocco Summer Time\ndubai;abu dhabi;muscat;uae;oman|Arabian Standard Time|240|GST|GST|Gulf Standard Time|Gulf Standard Time\nriyadh;kuwait;doha;qatar;bahrain;saudi arabia|Arab Standard Time|180|Arabia|Arabia|Arab Standard Time|Arab Standard Time\ntehran;iran|Iran Standard Time|210|IRST|IRST|Iran Standard Time|Iran Standard Time\ntbilisi|Georgian Standard Time|240|GET|GET|Georgia Standard Time|Georgia Standard Time\nbaku;azerbaijan|Azerbaijan Standard Time|240|AZT|AZT|Azerbaijan Standard Time|Azerbaijan Standard Time\nbaghdad;bagdad;iraq|Arabic Standard Time|180|Iraq|Iraq|Arabic Standard Time|Arabic Standard Time\nkabul;afghanistan|Afghanistan Standard Time|270|AFT|AFT|Afghanistan Time|Afghanistan Time\namman;jordan|Jordan Standard Time|180|Jordan|Jordan|Jordan Standard Time|Jordan Standard Time\nbeirut;lebanon|Middle East Standard Time|120|Beirut|Beirut|Middle East Standard Time|Middle East Daylight Time\nhavana;cuba|Cuba Standard Time|-300|CST|CDT|Cuba Standard Time|Cuba Daylight Time"
+
+/// How a zone gets its offset: literal, a UTC+... token, or a Windows zone id.
+@derive(Copy, Eq, Show)
+pub enum ZoneKind { Fixed, Offset, Dynamic }
+
+pub struct Zone {
+    kind: ZoneKind,
+    /// Literal offset for Fixed/Offset zones.
+    offset: i64,
+    /// Standard (non-daylight) offset, for picking the standard or daylight name.
+    std_offset: i64,
+    /// Windows zone id for Dynamic zones.
+    win_id: str,
+    name_std: str,
+    name_dst: str,
+    short_std: str,
+    short_dst: str,
+    two_letter: bool,
+    /// True when the query matched an unambiguous fixed abbreviation.
+    clear_abbrev: bool,
+}
+
+fn tz_parse_i64(s: str) -> Option<i64> {
+    let v = try { std.num.parse_i64(s.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    .Some(v)
+}
+
+fn tz_parse_digits(s: str, a: u64, b: u64) -> u64 {
+    let v: u64 = 0
+    for i in a..b {
+        v = v * 10 + (s.byte(i) - '0').to_u64()
+    }
+    v
+}
+
+fn tz_pad2(mut out: str, n: u64) {
+    if n < 10 { out.push_byte('0') }
+    std.text.push_u64(mut out, n)
+}
+
+fn tz_format_offset(minutes: i64) -> str {
+    let neg = minutes < 0
+    let a = if neg { -minutes } else { minutes }
+    let h = (a / 60).to_u64()
+    let m = (a % 60).to_u64()
+    let out = "UTC"
+    out.push(if neg { "-" } else { "+" })
+    std.text.push_u64(mut out, h)
+    if m != 0 {
+        out.push(":")
+        tz_pad2(mut out, m)
+    }
+    out
+}
+
+fn tz_make_dynamic(win_id: str, std_s: str, short_std: str, short_dst: str, name_std: str, name_dst: str, two: bool) -> Zone {
+    let std_off = tz_parse_i64(std_s) ?? 0
+    Zone {
+        kind: .Dynamic,
+        offset: std_off,
+        std_offset: std_off,
+        win_id: win_id.clone(),
+        name_std: name_std.clone(),
+        name_dst: name_dst.clone(),
+        short_std: short_std.clone(),
+        short_dst: short_dst.clone(),
+        two_letter: two,
+        clear_abbrev: false,
+    }
+}
+
+fn tz_fixed_from(short: str, name: str, offset: i64, clear: bool) -> Zone {
+    Zone {
+        kind: .Fixed,
+        offset,
+        std_offset: offset,
+        win_id: "",
+        name_std: name.clone(),
+        name_dst: name.clone(),
+        short_std: short.clone(),
+        short_dst: short.clone(),
+        two_letter: false,
+        clear_abbrev: clear,
+    }
+}
+
+/// Fixed-zone aliases that read as ordinary words are not clear abbreviations on their own.
+fn tz_alias_is_clear(alias: str) -> bool {
+    if alias.len() < 3 { return false }
+    for i in 0..alias.len() {
+        let b = alias.byte(i)
+        if b < 'a' || b > 'z' { return false }
+    }
+    alias != "art" && alias != "wet" && alias != "west" && alias != "zulu"
+}
+
+fn tz_parse_offset_zone(norm: str) -> Option<Zone> {
+    let n = norm.len()
+    let i = 0u64
+    if n >= 3 && (norm.starts_with("utc") || norm.starts_with("gmt")) { i = 3 }
+    while i < n && norm.byte(i) == 32 { i += 1 }
+    if i >= n { return .None }
+    let sign_byte = norm.byte(i)
+    if sign_byte != '+' && sign_byte != '-' { return .None }
+    let sign = if sign_byte == '+' { 1i64 } else { -1i64 }
+    i += 1
+    let hstart = i
+    while i < n && is_digit(norm.byte(i)) { i += 1 }
+    let hd = i - hstart
+    if hd < 1 || hd > 2 { return .None }
+    let hours = tz_parse_digits(norm, hstart, i)
+    let mins = 0u64
+    if i < n && norm.byte(i) == ':' {
+        i += 1
+        let mstart = i
+        while i < n && is_digit(norm.byte(i)) { i += 1 }
+        let md = i - mstart
+        if md < 1 || md > 2 { return .None }
+        mins = tz_parse_digits(norm, mstart, i)
+        if mins >= 60 { return .None }
+    }
+    while i < n && norm.byte(i) == 32 { i += 1 }
+    if i != n { return .None }
+    let total = (hours * 60 + mins).to_i64()
+    if total > 14 * 60 { return .None }
+    let offset = sign * total
+    let text = tz_format_offset(offset)
+    .Some(Zone {
+        kind: .Offset,
+        offset,
+        std_offset: offset,
+        win_id: "",
+        name_std: text.clone(),
+        name_dst: text.clone(),
+        short_std: text.clone(),
+        short_dst: text,
+        two_letter: false,
+        clear_abbrev: true,
+    })
+}
+
+fn tz_find_fixed(norm: str) -> Option<Zone> {
+    for line in FIXED_ZONES.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("|")
+        if parts.len() != 4 { continue }
+        for alias in parts[0].split(";") {
+            if alias == norm {
+                let off = tz_parse_i64(parts[3]) ?? 0
+                return .Some(tz_fixed_from(parts[1], parts[2], off, tz_alias_is_clear(alias)))
+            }
+        }
+    }
+    .None
+}
+
+fn tz_find_dynamic(norm: str) -> Option<Zone> {
+    for line in DYN_ZONES.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("|")
+        if parts.len() != 7 { continue }
+        for alias in parts[0].split(";") {
+            if alias == norm {
+                return .Some(tz_make_dynamic(parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], norm.len() == 2))
+            }
+        }
+    }
+    .None
+}
+
+fn tz_find_dynamic_by_id(id: str) -> Option<Zone> {
+    for line in DYN_ZONES.split("\n") {
+        if line.is_empty() { continue }
+        let parts = line.split("|")
+        if parts.len() != 7 { continue }
+        if parts[1] == id {
+            return .Some(tz_make_dynamic(parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], false))
+        }
+    }
+    .None
+}
+
+pub fn local_zone(loc: Locale) -> Zone {
+    let id = loc.zone_id.trim()
+    if id.is_empty() {
+        return tz_fixed_from("UTC", "Coordinated Universal Time", 0, false)
+    }
+    if id == "UTC" {
+        return tz_fixed_from("UTC", "Coordinated Universal Time", 0, false)
+    }
+    if tz_find_dynamic_by_id(id) is .Some(z) { return z }
+    let name = if loc.zone_name.trim().is_empty() { id.clone() } else { loc.zone_name.trim().clone() }
+    Zone {
+        kind: .Dynamic,
+        offset: 0,
+        std_offset: 0,
+        win_id: id.clone(),
+        name_std: name.clone(),
+        name_dst: name.clone(),
+        short_std: name.clone(),
+        short_dst: name,
+        two_letter: false,
+        clear_abbrev: false,
+    }
+}
+
+fn zone_from_win_id(id: str) -> Zone {
+    if tz_find_dynamic_by_id(id) is .Some(z) { return z }
+    Zone {
+        kind: .Dynamic, offset: 0, std_offset: 0, win_id: id.clone(),
+        name_std: id.clone(), name_dst: id.clone(), short_std: id.clone(), short_dst: id.clone(),
+        two_letter: false, clear_abbrev: false,
+    }
+}
+
+pub fn find_zone(s: str, loc: Locale) -> Option<Zone> {
+    find_zone_lang(s, loc, lexicon_english())
+}
+
+/// Zone lookup in the active languages; English aliases always come first.
+pub fn find_zone_lang(s: str, loc: Locale, lex: Lexicon) -> Option<Zone> {
+    let norm = norm_words(s)
+    if norm.is_empty() { return .None }
+    if is_local_word(s, lex) { return .Some(local_zone(loc)) }
+    if tz_parse_offset_zone(norm) is .Some(z) { return .Some(z) }
+    if tz_find_fixed(norm) is .Some(z) { return .Some(z) }
+    if tz_find_dynamic(norm) is .Some(z) { return .Some(z) }
+    if lookup_name(lex.zone_cities, norm) is .Some(id) { return .Some(zone_from_win_id(id)) }
+    if lookup_name(lex.zone_names, norm) is .Some(id) { return .Some(zone_from_win_id(id)) }
+    .None
+}
+
+/// Unique stem match against city names, only right after a locative connector.
+fn find_zone_target(s: str, loc: Locale, lex: Lexicon, locative: bool) -> Option<Zone> {
+    if find_zone_lang(s, loc, lex) is .Some(z) { return .Some(z) }
+    if !locative { return .None }
+    let norm = norm_words(s)
+    if norm.is_empty() { return .None }
+    if stem_zone_id(lex.zone_cities, norm) is .Some(id) { return .Some(zone_from_win_id(id)) }
+    .None
+}
+
+/// Parse a localized Windows zone display name, e.g. `(UTC+01:00) Sarajewo, Skopie, Warszawa, Zagrzeb`.
+pub fn parse_zone_display_cities(display: str) -> Vec<str> {
+    let text = display.trim()
+    if text.is_empty() || text.starts_with("@") { return [] }
+    let after = 0u64
+    let start = text.find(")") ?? 0
+    if start > 0 { after = start + 1 }
+    let rest = text[after..text.len()].trim()
+    if rest.is_empty() { return [] }
+    let out: Vec<str> = []
+    for part in rest.split(",") {
+        let t = part.trim()
+        if t.is_empty() { continue }
+        if t.contains("(") || t.contains(")") { continue }
+        out.push(t.clone())
+    }
+    out
+}
+
+pub fn zone_offset(z: Zone, utc_seconds: u64, lookup: |str, u64| -> i64 from { lookup }) -> i64 {
+    match z.kind {
+        .Fixed => z.offset,
+        .Offset => z.offset,
+        .Dynamic => if z.win_id.is_empty() { z.offset } else { lookup(z.win_id, utc_seconds) },
+    }
+}
+
+pub fn zone_standard_offset(z: Zone) -> i64 { z.std_offset }
+
+fn tz_unix_from_now(now: u64) -> i64 {
+    if now > FILETIME_UNIX_OFFSET { (now - FILETIME_UNIX_OFFSET).to_i64() } else { 0 }
+}
+
+fn tz_filetime_from_unix(secs: i64) -> u64 {
+    if secs >= -(FILETIME_UNIX_OFFSET.to_i64()) { (secs + FILETIME_UNIX_OFFSET.to_i64()).to_u64() } else { 0 }
+}
+
+/// FILETIME seconds (since 1601) for a UTC civil date and time.
+pub fn filetime_seconds(year: i64, month: i64, day: i64, hour: i64, minute: i64) -> u64 {
+    let unix = tz_days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60
+    (unix + FILETIME_UNIX_OFFSET.to_i64()).to_u64()
+}
+
+fn tz_floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0 && ((r < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+fn tz_days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = if yy >= 0 { yy / 400 } else { (yy - 399) / 400 }
+    let yoe = yy - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn tz_civil_from_days(z: i64) -> (i64, i64, i64) {
+    let zz = z + 719468
+    let era = if zz >= 0 { zz / 146097 } else { (zz - 146096) / 146097 }
+    let doe = zz - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = y + if m <= 2 { 1 } else { 0 }
+    (year, m, d)
+}
+
+fn tz_weekday_name(days: i64) -> str {
+    let names: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    let idx = (days + 3) % 7
+    let fixed = if idx < 0 { idx + 7 } else { idx }
+    names[fixed.to_u64()].clone()
+}
+
+fn tz_format_clock(hour: u8, minute: u8, hour24: bool) -> str {
+    let out = ""
+    if hour24 {
+        tz_pad2(mut out, hour.to_u64())
+        out.push(":")
+        tz_pad2(mut out, minute.to_u64())
+        return out
+    }
+    let h12 = if hour % 12 == 0 { 12u64 } else { (hour % 12).to_u64() }
+    std.text.push_u64(mut out, h12)
+    out.push(":")
+    tz_pad2(mut out, minute.to_u64())
+    out.push(if hour < 12 { " AM" } else { " PM" })
+    out
+}
+
+fn tz_zone_name(z: Zone, offset: i64) -> str {
+    if offset > z.std_offset && !z.name_dst.is_empty() { z.name_dst.clone() } else { z.name_std.clone() }
+}
+
+fn tz_zone_short(z: Zone, offset: i64) -> str {
+    if offset > z.std_offset && !z.short_dst.is_empty() { z.short_dst.clone() } else { z.short_std.clone() }
+}
+
+fn tz_zone_label(z: Zone, offset: i64) -> str {
+    let name = tz_zone_name(z, offset)
+    match z.kind {
+        .Offset => name,
+        _ => "$name, ${tz_format_offset(offset)}",
+    }
+}
+
+fn tz_duration(minutes: i64) -> str {
+    let t = if minutes < 0 { -minutes } else { minutes }
+    let h = t / 60
+    let m = t % 60
+    let out = ""
+    if h > 0 {
+        out.push("$h hour")
+        if h != 1 { out.push("s") }
+    }
+    if m > 0 {
+        if h > 0 { out.push(" ") }
+        out.push("$m minute")
+        if m != 1 { out.push("s") }
+    }
+    if out.is_empty() { out.push("0 minutes") }
+    out
+}
+
+fn tz_rate_line(target: Zone, target_offset: i64, source_offset: i64, day_diff: i64, result_days: i64) -> str {
+    let diff = target_offset - source_offset
+    let out = ""
+    if diff == 0 {
+        out.push("Same time")
+    } else {
+        let short = tz_zone_short(target, target_offset)
+        let dir = if diff > 0 { "ahead" } else { "behind" }
+        out.push("$short is ${tz_duration(diff)} $dir")
+    }
+    if day_diff == 1 {
+        out.push(" · next day, ${tz_weekday_name(result_days)}")
+    } else if day_diff == -1 {
+        out.push(" · previous day, ${tz_weekday_name(result_days)}")
+    } else if day_diff > 1 {
+        out.push(" · $day_diff days later, ${tz_weekday_name(result_days)}")
+    } else if day_diff < -1 {
+        let n = -day_diff
+        out.push(" · $n days earlier, ${tz_weekday_name(result_days)}")
+    }
+    out
+}
+
+struct TimeInput {
+    hour: u8,
+    minute: u8,
+    has_ampm: bool,
+    has_sep: bool,
+    word: bool,
+    used: u64,
+}
+
+fn tz_parse_time_at(s: str, at: u64, lex: Lexicon) -> Option<TimeInput> {
+    let pos = skip_ws_at(s, at)
+    if pos >= s.len() { return .None }
+    if match_slot(s, pos, lex, SLOT_NOON) is .Some(e) {
+        return .Some(TimeInput { hour: 12, minute: 0, has_ampm: true, has_sep: false, word: true, used: e })
+    }
+    if match_slot(s, pos, lex, SLOT_MIDNIGHT) is .Some(e) {
+        return .Some(TimeInput { hour: 0, minute: 0, has_ampm: true, has_sep: false, word: true, used: e })
+    }
+    if !is_digit(s.byte(pos)) { return .None }
+    let dstart = pos
+    let q = pos
+    while q < s.len() && is_digit(s.byte(q)) { q += 1 }
+    let dcount = q - dstart
+    if dcount == 0 || dcount > 2 { return .None }
+    let hour_val = tz_parse_digits(s, dstart, q)
+    let has_sep = false
+    let minute_val = 0u64
+    let cur = q
+    if cur < s.len() && (s.byte(cur) == ':' || s.byte(cur) == '.') {
+        if cur + 1 >= s.len() || !is_digit(s.byte(cur + 1)) { return .None }
+        let mstart = cur + 1
+        let mend = mstart
+        while mend < s.len() && is_digit(s.byte(mend)) { mend += 1 }
+        if mend - mstart > 2 { return .None }
+        minute_val = tz_parse_digits(s, mstart, mend)
+        if minute_val > 59 { return .None }
+        has_sep = true
+        cur = mend
+    }
+    let space_pos = skip_ws_at(s, cur)
+    let has_ampm = false
+    let used = cur
+    let hour24 = hour_val
+    if match_word_at(s, space_pos, "am") is .Some(e) {
+        has_ampm = true
+        used = e
+        if hour_val < 1 || hour_val > 12 { return .None }
+        if hour_val == 12 { hour24 = 0 } else { hour24 = hour_val }
+    } else if match_word_at(s, space_pos, "pm") is .Some(e) {
+        has_ampm = true
+        used = e
+        if hour_val < 1 || hour_val > 12 { return .None }
+        if hour_val == 12 { hour24 = 12 } else { hour24 = hour_val + 12 }
+    } else {
+        used = cur
+        if has_sep {
+            if hour_val > 23 {
+                if hour_val == 24 && minute_val == 0 { hour24 = 0 } else { return .None }
+            } else { hour24 = hour_val }
+        } else {
+            if hour_val > 24 { return .None }
+            if hour_val == 24 { hour24 = 0 } else { hour24 = hour_val }
+        }
+    }
+    .Some(TimeInput {
+        hour: hour24.to_u8(), minute: minute_val.to_u8(),
+        has_ampm, has_sep, word: false, used,
+    })
+}
+
+fn tz_word_count(s: str) -> u64 {
+    let n = s.len()
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        while i < n && (s.byte(i) == 32 || s.byte(i) == 9) { i += 1 }
+        if i >= n { break }
+        count += 1
+        while i < n && s.byte(i) != 32 && s.byte(i) != 9 { i += 1 }
+    }
+    count
+}
+
+/// Most space-separated words any zone name, alias or local phrase can have.
+fn tz_max_zone_words(lex: Lexicon) -> u64 {
+    let m: u64 = 3
+    let c = name_table_max_words(lex.zone_cities).to_u64()
+    if c > m { m = c }
+    let nm = name_table_max_words(lex.zone_names).to_u64()
+    if nm > m { m = nm }
+    for row in lex.phrases {
+        if SLOT_LOCAL.to_u64() < row.cells.len() {
+            for form in row.cells[SLOT_LOCAL.to_u64()] {
+                let w = tz_word_count(form)
+                if w > m { m = w }
+            }
+        }
+    }
+    m
+}
+
+/// Token byte spans, stopping after `cap` tokens; `seen < cap` means the whole string was read.
+fn tz_token_spans(r: str, cap: u64, mut starts: Vec<u64>, mut ends: Vec<u64>) {
+    let n = r.len()
+    let at: u64 = 0
+    while at < n && starts.len() < cap {
+        while at < n && (r.byte(at) == 32 || r.byte(at) == 9) { at += 1 }
+        if at >= n { break }
+        let st = at
+        while at < n && r.byte(at) != 32 && r.byte(at) != 9 { at += 1 }
+        starts.push(st)
+        ends.push(at)
+    }
+}
+
+fn tz_parse_zone_pair(rest: str, loc: Locale, lex: Lexicon) -> Option<(Zone, Option<Zone>)> {
+    let r = rest.trim()
+    let n = r.len()
+    if n == 0 { return .None }
+    let max_words = tz_max_zone_words(lex)
+    let cap = max_words * 2 + 1
+    let starts: Vec<u64> = Vec.with_capacity(cap)
+    let ends: Vec<u64> = Vec.with_capacity(cap)
+    tz_token_spans(r, cap, mut starts, mut ends)
+    let total = starts.len()
+    if total >= cap { return .None }
+    if total == 0 { return .None }
+    if total <= max_words {
+        if find_zone_lang(r, loc, lex) is .Some(z) { return .Some((z, .None)) }
+    }
+    if total < 2 || total > max_words * 2 { return .None }
+    let low = if total > max_words { total - max_words } else { 1 }
+    let j: u64 = std.num.min(total - 1, max_words)
+    while j >= low {
+        let prefix = r[0..ends[j - 1]].trim()
+        let suffix = r[starts[j]..n].trim()
+        if find_zone_lang(prefix, loc, lex) is .Some(z) {
+            if find_zone_lang(suffix, loc, lex) is .Some(t) { return .Some((z, .Some(t))) }
+        }
+        if j == low { break }
+        j -= 1
+    }
+    .None
+}
+
+fn tz_parse_source_target(rest: str, loc: Locale, lex: Lexicon) -> Option<(Zone, Option<Zone>)> {
+    let r = rest.trim()
+    let n = r.len()
+    if n == 0 { return .None }
+    let max_words = tz_max_zone_words(lex)
+    let cap = max_words + 1
+    let starts: Vec<u64> = Vec.with_capacity(cap)
+    let ends: Vec<u64> = Vec.with_capacity(cap)
+    tz_token_spans(r, cap, mut starts, mut ends)
+    let seen = starts.len()
+    if seen == 0 { return .None }
+    let exhaustive = seen < cap
+    if exhaustive {
+        if find_zone_lang(r, loc, lex) is .Some(z) { return .Some((z, .None)) }
+        if seen < 2 { return .None }
+    }
+    let j: u64 = if exhaustive { seen - 1 } else { max_words }
+    while j > 0 {
+        let prefix = r[0..ends[j - 1]].trim()
+        let suffix = r[starts[j]..n].trim()
+        if find_zone_lang(prefix, loc, lex) is .Some(z) {
+            let target = find_zone_lang(suffix, loc, lex)
+            return .Some((z, target))
+        }
+        j -= 1
+    }
+    .None
+}
+
+fn tz_split_trailing_now(q: str, lex: Lexicon) -> Option<str> {
+    slot_trailing_prefix(q, lex, SLOT_NOW)
+}
+
+fn tz_resolve_local(z: Zone, local_secs: i64, lookup: |str, u64| -> i64 from { lookup }) -> (i64, i64) {
+    match z.kind {
+        .Fixed => (local_secs - z.offset * 60, z.offset),
+        .Offset => (local_secs - z.offset * 60, z.offset),
+        .Dynamic => {
+            let day: i64 = 86400
+            let o1 = lookup(z.win_id, tz_filetime_from_unix(local_secs))
+            let u1 = local_secs - o1 * 60
+            let o2 = lookup(z.win_id, tz_filetime_from_unix(u1))
+            let prev = lookup(z.win_id, tz_filetime_from_unix(local_secs - day))
+            let next = lookup(z.win_id, tz_filetime_from_unix(local_secs + day))
+            // Try every offset in effect around the date; an ambiguous local time keeps the
+            // earliest UTC instant (the largest offset). Only round-tripping offsets count.
+            let cands: [i64; 4] = [o1, o2, prev, next]
+            let best_off: i64 = 0
+            let best_u: i64 = 0
+            let found = false
+            for idx in 0..4u64 {
+                let off = cands[idx]
+                let u = local_secs - off * 60
+                let ok = if idx == 0 { o2 == off } else { lookup(z.win_id, tz_filetime_from_unix(u)) == off }
+                if ok && (!found || off > best_off) {
+                    found = true
+                    best_off = off
+                    best_u = u
+                }
+            }
+            if found { return (best_u, best_off) }
+            // Spring-forward gap: keep the old forward mapping by the lower offset.
+            let hi = if o1 > o2 { o1 } else { o2 }
+            let lo = if o1 < o2 { o1 } else { o2 }
+            let u_hi = local_secs - hi * 60
+            let o_hi = lookup(z.win_id, tz_filetime_from_unix(u_hi))
+            if o_hi == hi { return (u_hi, hi) }
+            (local_secs - lo * 60, lo)
+        }
+    }
+}
+
+fn tz_build_typed(time: TimeInput, source: Zone, target: Zone, loc: Locale, now: u64, lookup: |str, u64| -> i64 from { lookup }) -> Card {
+    let unix = tz_unix_from_now(now)
+    let src_off_now = zone_offset(source, now, lookup)
+    let source_days = tz_floor_div(unix + src_off_now * 60, 86400)
+    let local_secs = source_days * 86400 + time.hour.to_i64() * 3600 + time.minute.to_i64() * 60
+    let resolved = tz_resolve_local(source, local_secs, lookup)
+    let utc_secs = resolved.0
+    let src_off_used = resolved.1
+    let tgt_off = zone_offset(target, tz_filetime_from_unix(utc_secs), lookup)
+    let result_secs = utc_secs + tgt_off * 60
+    let result_days = tz_floor_div(result_secs, 86400)
+    let result_sod = result_secs - result_days * 86400
+    let rh = (result_sod / 3600).to_u8()
+    let rm = ((result_sod % 3600) / 60).to_u8()
+    let left_time = tz_format_clock(time.hour, time.minute, !(time.has_ampm || time.word))
+    let right_time = tz_format_clock(rh, rm, loc.hour24)
+    let src_short = tz_zone_short(source, src_off_used)
+    let tgt_short = tz_zone_short(target, tgt_off)
+    let left_label = tz_zone_label(source, src_off_used)
+    let right_label = tz_zone_label(target, tgt_off)
+    let rate = tz_rate_line(target, tgt_off, src_off_used, result_days - source_days, result_days)
+    Card {
+        money: false, middle: ARROW,
+        left_value: "$left_time $src_short", left_label,
+        right_value: "$right_time $tgt_short", right_label,
+        rate_line: rate, others: [], copy: .Some(right_time),
+    }
+}
+
+fn tz_build_now(source: Zone, target: Zone, loc: Locale, now: u64, lookup: |str, u64| -> i64 from { lookup }) -> Card {
+    let unix = tz_unix_from_now(now)
+    let src_off = zone_offset(source, now, lookup)
+    let tgt_off = zone_offset(target, now, lookup)
+    let src_secs = unix + src_off * 60
+    let tgt_secs = unix + tgt_off * 60
+    let src_days = tz_floor_div(src_secs, 86400)
+    let src_sod = src_secs - src_days * 86400
+    let tgt_days = tz_floor_div(tgt_secs, 86400)
+    let tgt_sod = tgt_secs - tgt_days * 86400
+    let left_time = tz_format_clock((src_sod / 3600).to_u8(), ((src_sod % 3600) / 60).to_u8(), loc.hour24)
+    let right_time = tz_format_clock((tgt_sod / 3600).to_u8(), ((tgt_sod % 3600) / 60).to_u8(), loc.hour24)
+    let src_short = tz_zone_short(source, src_off)
+    let tgt_short = tz_zone_short(target, tgt_off)
+    let left_label = tz_zone_label(source, src_off)
+    let right_label = tz_zone_label(target, tgt_off)
+    let rate = tz_rate_line(target, tgt_off, src_off, tgt_days - src_days, tgt_days)
+    Card {
+        money: false, middle: ARROW,
+        left_value: "$left_time $src_short", left_label,
+        right_value: "$right_time $tgt_short", right_label,
+        rate_line: rate, others: [], copy: .Some(right_time),
+    }
+}
+
+/// A time zone conversion card, or nothing when the query is not a zone conversion.
+pub fn timezone_card(q: str, loc: Locale, now: u64, lookup: |str, u64| -> i64 from { lookup }) -> Option<Card> {
+    timezone_card_lang(q, loc, now, lexicon_english(), lookup)
+}
+
+/// Like `timezone_card` with the active languages and localized zone names.
+pub fn timezone_card_lang(q: str, loc: Locale, now: u64, lex: Lexicon, lookup: |str, u64| -> i64 from { lookup }) -> Option<Card> {
+    let text = q.trim()
+    if text.is_empty() { return .None }
+    let first = text.byte(0)
+    let starts_time = if is_digit(first) {
+        true
+    } else if lex.phrases.is_empty() {
+        let lower = if first >= 'A' && first <= 'Z' { first + 32 } else { first }
+        (lower == 't' && match_word_at(text, 0, "time").is_some())
+            || (lower == 'n' && (match_word_at(text, 0, "now").is_some() || match_word_at(text, 0, "noon").is_some()))
+            || (lower == 'm' && match_word_at(text, 0, "midnight").is_some())
+    } else {
+        slot_starts(text, lex, SLOT_TIME) || slot_starts(text, lex, SLOT_NOW) || slot_starts(text, lex, SLOT_NOON) || slot_starts(text, lex, SLOT_MIDNIGHT)
+    }
+    let trailing_now: Option<str> = tz_split_trailing_now(text, lex)
+    if !starts_time && trailing_now.is_none() { return .None }
+
+    let sp = split_target_lang(text, lex)
+    if !sp.has_connector {
+        if trailing_now is .Some(prefix) {
+            if find_zone_target(prefix, loc, lex, false) is .Some(zone) {
+                return .Some(tz_build_now(local_zone(loc), zone, loc, now, lookup))
+            }
+        }
+        if slot_starts(text, lex, SLOT_NOW) {
+            if match_slot(text, 0, lex, SLOT_NOW) is .Some(e) {
+                let rest = text[e..].trim()
+                if !rest.is_empty() {
+                    if find_zone_target(rest, loc, lex, false) is .Some(zone) {
+                        return .Some(tz_build_now(local_zone(loc), zone, loc, now, lookup))
+                    }
+                }
+            }
+        }
+    } else {
+        let left_sp = sp.left.trim()
+        let is_time_word = slot_exact(left_sp, lex, SLOT_TIME) || slot_exact(left_sp, lex, SLOT_NOW)
+        if is_time_word {
+            let target_text = sp.target.trim()
+            if target_text.is_empty() { return .None }
+            let target = if find_zone_target(target_text, loc, lex, sp.locative) is .Some(z) { z } else { return .None }
+            return .Some(tz_build_now(local_zone(loc), target, loc, now, lookup))
+        }
+    }
+
+    if sp.has_connector {
+        let left = sp.left.trim()
+        let time = if tz_parse_time_at(left, 0, lex) is .Some(t) { t } else { return .None }
+        let rest = left[time.used..].trim()
+        if !rest.is_empty() && left.byte(time.used) != 32 && left.byte(time.used) != 9 { return .None }
+        let src_opt: Option<Zone> = if rest.is_empty() {
+            .None
+        } else if find_zone_lang(rest, loc, lex) is .Some(z) {
+            .Some(z)
+        } else {
+            return .None
+        }
+        let target_text = sp.target.trim()
+        let target_opt: Option<Zone> = if target_text.is_empty() { .None } else { find_zone_target(target_text, loc, lex, sp.locative) }
+        let relaxed = time.has_ampm || time.has_sep
+        if src_opt is .Some(z) && z.two_letter && !(relaxed || target_opt.is_some()) { return .None }
+        if src_opt is .None && target_opt is .None { return .None }
+        let source = match src_opt { .Some(z) => z, .None => local_zone(loc) }
+        let target = match target_opt { .Some(z) => z, .None => local_zone(loc) }
+        return .Some(tz_build_typed(time, source, target, loc, now, lookup))
+    }
+
+    // No connector: `<time> <zone> [zone]`, or `<zone> now`.
+    let time = if tz_parse_time_at(text, 0, lex) is .Some(t) { t } else { return .None }
+    let rest = text[time.used..].trim()
+    if rest.is_empty() { return .None }
+    if text.byte(time.used) != 32 && text.byte(time.used) != 9 { return .None }
+    let relaxed = time.has_ampm || time.has_sep
+    let parsed = if relaxed { tz_parse_source_target(rest, loc, lex) } else { tz_parse_zone_pair(rest, loc, lex) }
+    let pair = if parsed is .Some(p) { p } else { return .None }
+    let source = pair.0
+    let target_opt = pair.1
+    if !relaxed && !source.clear_abbrev { return .None }
+    let target = match target_opt { .Some(z) => z, .None => local_zone(loc) }
+    .Some(tz_build_typed(time, source, target, loc, now, lookup))
+}
+
+/// The standard offset of a dynamic Windows zone id, used when no Windows lookup is supplied.
+pub fn standard_offset_for_zone_id(id: str) -> i64 {
+    if tz_find_dynamic_by_id(id) is .Some(z) { return z.std_offset }
+    0
+}

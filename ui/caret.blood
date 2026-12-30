@@ -85,6 +85,13 @@ pub struct CaretState {
     dpi: i32,
     old_proc: u64,
     composing: bool,
+    /// True while the edit text is being replaced in a batch that must not paint midway.
+    quiet: bool,
+    /// Boxed EditHistory owned by this edit; zero when allocation failed.
+    history: u64,
+    /// True while the edit is replaying history or running a recorded batch, so its messages
+    /// must not record new history steps.
+    history_off: bool,
     placed: bool,
     placed_dpi: i32,
     placed_theme: i64,
@@ -147,7 +154,7 @@ fn caret_raw(edit: u64) -> u64 needs { Win } { Win.window_long(edit, EDIT_STATE_
 fn empty_state() -> CaretState {
     CaretState {
         x: 0.0, target: 0.0, last_ns: 0, ready: false, animated: false, dpi: 96,
-        old_proc: 0, composing: false, placed: false, placed_dpi: 0, placed_theme: 0,
+        old_proc: 0, composing: false, quiet: false, history: 0, history_off: false, placed: false, placed_dpi: 0, placed_theme: 0,
         buf_dc: 0, buf_bmp: 0, buf_old: 0, buf_w: 0, buf_h: 0,
         base_dc: 0, base_bmp: 0, base_old: 0, base_valid: false, base_glass: 0, base_w: 0, base_h: 0,
         base_code: 0, base_dpi: 0, base_font: 0, base_len: 0, base_hash: 0,
@@ -185,11 +192,12 @@ fn free_buf(dc: u64, bmp: u64, old: u64) needs { Win } {
 }
 
 fn alloc_buf(w: i32, h: i32) -> (u64, u64, u64) needs { Win } {
-    let screen = Win.screen_dc(0)
-    let dc = Win.memory_dc(screen)
-    let bmp = Win.bitmap(screen, w, h)
-    let _ = Win.release_dc(0, screen)
-    if dc == 0 || bmp == 0 {
+    // DIB section: GDI+ renders several times faster into it than into a compatible bitmap.
+    let header = dib_header(w, h)
+    let bits: [u64; 1] = [0]
+    let dc = Win.memory_dc(0)
+    let bmp = Win.dib_section(0, header, 0, mut bits, 0, 0)
+    if dc == 0 || bmp == 0 || bits[0] == 0 {
         if bmp != 0 { let _ = Win.delete_object(bmp) }
         if dc != 0 { let _ = Win.delete_dc(dc) }
         return (0, 0, 0)
@@ -204,6 +212,7 @@ pub fn create_caret_state(edit: u64, old_proc: u64) needs { Win } {
     if raw == 0 { return }
     let s = empty_state()
     s.old_proc = old_proc
+    s.history = std.hot.box_new<EditHistory>(history_new())
     state_store(raw, s)
     let _ = Win.set_window_long(edit, EDIT_STATE_SLOT, raw.to_i64())
 }
@@ -228,6 +237,45 @@ pub fn edit_composing(edit: u64) -> bool needs { Win } {
     let raw = caret_raw(edit)
     if raw == 0 { return false }
     with_state_mut<bool>(raw) { s => s.composing }
+}
+
+/// Suppress the direct edit repaint while a batch of text and selection messages runs.
+pub fn edit_set_quiet(edit: u64, on: bool) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.quiet = on
+        true
+    } }
+}
+
+pub fn edit_quiet(edit: u64) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    with_state_mut<bool>(raw) { s => s.quiet }
+}
+
+/// The boxed EditHistory handle owned by the edit, or zero when there is none.
+pub fn edit_history_handle(edit: u64) -> u64 needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return 0 }
+    with_state_mut<u64>(raw) { s => s.history }
+}
+
+/// Stop or resume history recording for the edit's own messages.
+pub fn edit_set_history_off(edit: u64, off: bool) needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return }
+    let _ = with_state_mut<bool>(raw) { mut s => {
+        s.history_off = off
+        true
+    } }
+}
+
+pub fn edit_history_off(edit: u64) -> bool needs { Win } {
+    let raw = caret_raw(edit)
+    if raw == 0 { return false }
+    with_state_mut<bool>(raw) { s => s.history_off }
 }
 
 /// Forget the cached edit backdrop and paint signatures after the glass cache changes.
@@ -273,6 +321,7 @@ pub fn drop_caret_state(edit: u64) needs { Win } {
     let s = state_load(raw)
     if s.buf_dc != 0 || s.buf_bmp != 0 { free_buf(s.buf_dc, s.buf_bmp, s.buf_old) }
     if s.base_dc != 0 || s.base_bmp != 0 { free_buf(s.base_dc, s.base_bmp, s.base_old) }
+    if s.history != 0 { std.hot.box_drop<EditHistory>(s.history) }
     let _ = Win.global_free(raw)
 }
 

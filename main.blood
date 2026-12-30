@@ -1,7 +1,6 @@
 namespace aorta
 
 /// `--hidden` starts in the notification area without showing the window.
-/// `--time` measures startup, the disk scan and the app list, then exits.
 /// `--quit` asks a running copy to exit cleanly, waiting briefly for it.
 /// `--install` installs or updates Aorta silently and exits.
 pub fn main() -> u8 {
@@ -13,7 +12,6 @@ pub fn main() -> u8 {
                 if args.contains("--finish-uninstall") { return finish_uninstall_command(args) }
                 if args.contains("--uninstall") { return run_uninstall(args.contains("--quiet")) }
                 if setup_mode(args) { return run_install() }
-                if args.contains("--time") { return run_time() }
                 if args.contains("--quit") { return quit_running() }
                 run(args.contains("--hidden"))
             }
