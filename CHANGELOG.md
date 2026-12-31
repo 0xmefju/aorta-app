@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3 - 2026-12-31
+
+### Fixed
+
+- Removed the blank gap between Suggestions and the footer by capping Suggestions at 6 and raising the popup height slightly (`615×369` at 100% scaling), so all 6 suggestions plus the Apps section and at least one app fit together across every layout.
+
 ## 0.5.2 - 2026-12-31
 
 ### Changed

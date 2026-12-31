@@ -3,17 +3,17 @@ namespace aorta
 
 /// The popup's design size at 96 DPI.
 pub const WIDTH: i32 = 720
-pub const HEIGHT: i32 = 416
+pub const HEIGHT: i32 = 432
 
 /// The list content starts at the same height in Main and Compact: Main's first heading or
 /// Compact's first row after its 13px list padding. SplitDeck starts below its top slab and gap.
 pub const LIST_TOP: i32 = 77
-/// SplitDeck: top search slab 0..64, transparent gap 64..74, bottom slab 74..416.
+/// SplitDeck: top search slab 0..64, transparent gap 64..74, bottom slab 74..432.
 pub const SPLIT_TOP_HEIGHT: i32 = 64
 pub const SPLIT_GAP: i32 = 10
 pub const SPLIT_BOTTOM_TOP: i32 = 74
 pub const SPLIT_LIST_TOP: i32 = 84
-/// Collapsed Pill height; the full popup stays 720x416.
+/// Collapsed Pill height; the full popup stays 720x432.
 pub const PILL_COLLAPSED_HEIGHT: i32 = 64
 
 /// A length designed at 96 DPI in pixels at `dpi`, rounded to nearest.
@@ -114,8 +114,8 @@ pub fn row_height(theme: Theme) -> i32 {
 
 pub fn footer_top(theme: Theme) -> i32 {
     match theme {
-        .Compact | .SplitDeck => 376,
-        _ => 371,
+        .Compact | .SplitDeck => 392,
+        _ => 387,
     }
 }
 
@@ -461,10 +461,10 @@ pub const SCROLL_SETTLE_PX: f64 = 0.5
 pub const SCROLL_VISUAL_TAU_MS: f64 = 26.0
 pub const SCROLL_VISUAL_SETTLE: f64 = 0.008
 
-/// The theme cards are 156x114: four fit in one row inside the settings column with the
-/// 720:416 thumbnail ratio.
+/// The theme cards are 156x117: four fit in one row inside the settings column with the
+/// 720:432 thumbnail ratio.
 const OPTION_WIDTH: i32 = 156
-const OPTION_HEIGHT: i32 = 114
+const OPTION_HEIGHT: i32 = 117
 const OPTION_GAP: i32 = 11
 const SWATCH_HIT: i32 = 40
 const SWATCH_GAP: i32 = 10

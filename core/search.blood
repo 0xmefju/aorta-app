@@ -16,7 +16,7 @@ pub struct Hit { kind: Kind, name: str, detail: str, target: str, score: u32, su
 pub struct Use { count: u64, last: u64 }
 
 const APP_LIMIT: u64 = 30
-const SUGGESTION_LIMIT: u64 = 8
+const SUGGESTION_LIMIT: u64 = 6
 const FILE_LIMIT: u64 = 40
 const DAY: u64 = 86400
 /// An app gets this lift so a start-matching app can outrank an exact file name.
@@ -949,8 +949,8 @@ fn pick_before(a: SuggestionRank, b: SuggestionRank, apps: Vec<App>, files: File
     a.index < b.index
 }
 
-fn add_pick(mut top: [SuggestionRank; 8], n: u64, cand: SuggestionRank, apps: Vec<App>, files: FileIndex, locations: Vec<Location>) -> u64 {
-    if n >= SUGGESTION_LIMIT && !pick_before(cand, top[7], apps, files, locations) { return n }
+fn add_pick(mut top: [SuggestionRank; 6], n: u64, cand: SuggestionRank, apps: Vec<App>, files: FileIndex, locations: Vec<Location>) -> u64 {
+    if n >= SUGGESTION_LIMIT && !pick_before(cand, top[SUGGESTION_LIMIT - 1], apps, files, locations) { return n }
     let at = n
     for k in 0..n {
         if pick_before(cand, top[k], apps, files, locations) {
@@ -1007,7 +1007,7 @@ pub fn resolve_suggestions(apps: Vec<App>, files: FileIndex, locations: Vec<Loca
             usage_by_key.insert(key, Use { count: u.count, last: u.last })
         }
     }
-    let top: [SuggestionRank; 8] = [SuggestionRank { kind: 0, index: 0, recent: 0, count: 0, last: 0 }; 8]
+    let top: [SuggestionRank; 6] = [SuggestionRank { kind: 0, index: 0, recent: 0, count: 0, last: 0 }; 6]
     let n: u64 = 0
     if !recent_by_key.is_empty() {
         for i in 0..apps.len() {

@@ -1,7 +1,7 @@
 /// Flicklance: a keyboard launcher for Windows.
 Package {
     name: "flicklance"
-    version: "0.5.2"
+    version: "0.5.3"
     entry: "aorta.main"
     unloaded: ["installer/build.blood"]
     windows: Windows { icon: "assets/flicklance.ico", product: "Flicklance", description: "Flicklance" }

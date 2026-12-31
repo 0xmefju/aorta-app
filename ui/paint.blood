@@ -1760,7 +1760,7 @@ fn paint_page(dc: u64, g: u64, l: Look, ac: AccentColours, u: Ui, theme: Theme, 
     }
 }
 
-// Thumbnails are drawn as small GDI+ previews in the 720x416 coordinate space of the mockup.
+// Thumbnails are drawn as small GDI+ previews in the 720x432 coordinate space of the mockup.
 fn tx(v: i32, w: i32) -> i32 { (v * w + WIDTH / 2) / WIDTH }
 fn ty(v: i32, h: i32) -> i32 { (v * h + HEIGHT / 2) / HEIGHT }
 fn at_least_one(v: i32) -> i32 { if v < 1 { 1 } else { v } }
@@ -1808,14 +1808,14 @@ fn paint_thumb_main(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours
         let pcol = if selected { pal.path_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 690 - path_w[i], top + 16, path_w[i], 5, pcol, 1)
     }
-    thumb_logo(g, ox, oy, tw, th, 30, 382, 14, c.base, pal.logo_back)
-    thumb_box(g, ox, oy, tw, th, 52, 386, 70, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 450, 379, 38, 20, pal.key_bg, 4)
-    thumb_box(g, ox, oy, tw, th, 456, 386, 26, 5, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 494, 386, 28, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 538, 379, 68, 20, pal.key_bg, 4)
-    thumb_box(g, ox, oy, tw, th, 544, 386, 56, 5, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 612, 386, 78, 5, pal.footer, 1)
+    thumb_logo(g, ox, oy, tw, th, 30, 398, 14, c.base, pal.logo_back)
+    thumb_box(g, ox, oy, tw, th, 52, 402, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 450, 395, 38, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 456, 402, 26, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 494, 402, 28, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 538, 395, 68, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 544, 402, 56, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 612, 402, 78, 5, pal.footer, 1)
 }
 
 fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
@@ -1850,11 +1850,11 @@ fn paint_thumb_compact(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColo
         let mcol = if selected { pal.path_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 688 - meta_w[i], top + 11, meta_w[i], 5, mcol, 1)
     }
-    thumb_box(g, ox, oy, tw, th, 32, 390, 70, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 448, 389, 34, 6, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 488, 390, 30, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 536, 389, 64, 6, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 606, 390, 82, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 32, 406, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 448, 405, 34, 6, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 488, 406, 30, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 536, 405, 64, 6, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 606, 406, 82, 5, pal.footer, 1)
 }
 
 fn paint_thumb_split(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
@@ -1888,17 +1888,17 @@ fn paint_thumb_split(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColour
         let pcol = if selected { pal.path_sel } else { pal.path }
         thumb_box(g, ox, oy, tw, th, 690 - path_w[i], top + 16, path_w[i], 5, pcol, 1)
     }
-    thumb_logo(g, ox, oy, tw, th, 30, 387, 14, c.base, pal.logo_back)
-    thumb_box(g, ox, oy, tw, th, 52, 391, 70, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 450, 384, 38, 20, pal.key_bg, 4)
-    thumb_box(g, ox, oy, tw, th, 456, 391, 26, 5, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 494, 391, 28, 5, pal.footer, 1)
-    thumb_box(g, ox, oy, tw, th, 538, 384, 68, 20, pal.key_bg, 4)
-    thumb_box(g, ox, oy, tw, th, 544, 391, 56, 5, pal.key_fg, 1)
-    thumb_box(g, ox, oy, tw, th, 612, 391, 78, 5, pal.footer, 1)
+    thumb_logo(g, ox, oy, tw, th, 30, 403, 14, c.base, pal.logo_back)
+    thumb_box(g, ox, oy, tw, th, 52, 407, 70, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 450, 400, 38, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 456, 407, 26, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 494, 407, 28, 5, pal.footer, 1)
+    thumb_box(g, ox, oy, tw, th, 538, 400, 68, 20, pal.key_bg, 4)
+    thumb_box(g, ox, oy, tw, th, 544, 407, 56, 5, pal.key_fg, 1)
+    thumb_box(g, ox, oy, tw, th, 612, 407, 78, 5, pal.footer, 1)
 }
 
-/// Collapsed Pill preview: one slim full-radius bar centred vertically in the 720x416 space.
+/// Collapsed Pill preview: one slim full-radius bar centred vertically in the 720x432 space.
 fn paint_thumb_pill(g: u64, ox: i32, oy: i32, tw: i32, th: i32, c: AccentColours, pal: Palette) needs { Win } {
     let top = (HEIGHT - PILL_COLLAPSED_HEIGHT) / 2
     thumb_logo(g, ox, oy, tw, th, 26, top + 21, 22, c.base, pal.logo_back)
